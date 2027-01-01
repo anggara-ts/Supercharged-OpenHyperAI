@@ -15,6 +15,9 @@ Skill["sAllyUnitAbilityIndex"] = {
 	["dazzle_shadow_wave"] = true,
 	["ogre_magi_bloodlust"] = true,
 	["lich_frost_shield"] = true,
+	-- AbilityUnitTargetTeam DOTA_UNIT_TARGET_TEAM_FRIENDLY (local/game-data/2026-12-11 npc_dota_hero_wisp.txt); live
+	-- game 213: Puck spent Phase Shift on her ally Io's Tether.
+	["wisp_tether"] = true,
 }
 Skill["sProjectileAbilityIndex"] = {
 	["chaos_knight_chaos_bolt"] = true,

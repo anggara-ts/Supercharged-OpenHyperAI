@@ -392,6 +392,18 @@ T.test(
 	end
 )
 
+T.test("duel: a held take read while its hero is in the fog (Puck's fog-chase Jaunt, game 344)", function()
+	local R = rules()
+	-- Game 344 t=576: Primal Beast `duel-gap held=take kept=- why=none-near age=0.4`: the hold stays on, no verdict.
+	local held = { verdict = "take", at = 575.6, hp = 0.91, target = "wisp" }
+	T.eq(R.GapKeep(held, 576, 0.86, 0, false), nil, "the gap read gives none")
+	T.eq(R.HeldTake(held, 576, 0.86), true, "the hold is still on")
+	T.eq(R.HeldTake(held, 575.6 + R.VERDICT_HOLD_SECONDS + 0.1, 0.86), false, "run out (t=579 expired)")
+	T.eq(R.HeldTake(held, 576, 0.91 - R.REVISIT_DROP), false, "HP fell REVISIT_DROP")
+	T.eq(R.HeldTake({ verdict = "leave", at = 576, hp = 0.9, target = "wisp" }, 576, 0.9), false, "a leave")
+	T.eq(R.HeldTake(nil, 576, 0.9), false, "nothing held")
+end)
+
 -- Games 114-115 (build 100b45d): the estimates read team-wins against a lone hero who killed the team.
 T.test("duel: measured HP loss caps toDie and the team's damage (games 114-115, Bristleback t=2268-2274)", function()
 	local R = rules()

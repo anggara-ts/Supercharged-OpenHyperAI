@@ -145,6 +145,9 @@ local CONSTANTS = {
 	BARRACKS_BOT_RANGED = 5,
 	DOTA_ABILITY_BEHAVIOR_NO_TARGET = 4,
 	DOTA_ABILITY_BEHAVIOR_UNIT_TARGET = 8,
+	-- The game's value (docs/BOT_API_RUNTIME.md, the [SHy-API] dump). A fabricated number could carry the PASSIVE bit
+	-- (2), and the passive-proc filter (DodgeRules.PassiveProc, #621) then dropped a unit-target test projectile.
+	ABILITY_BEHAVIOR_UNIT_TARGET = 8,
 	DOTA_ABILITY_BEHAVIOR_POINT = 16,
 	DOTA_ABILITY_BEHAVIOR_AOE = 32,
 	DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE = 64,
@@ -327,6 +330,10 @@ function AbilityImpl:GetName()
 end
 function AbilityImpl:GetCaster()
 	return self._caster
+end
+-- AbilityUnitTargetTeam (0 unless a test sets _targetTeam; 1 = DOTA_UNIT_TARGET_TEAM_FRIENDLY).
+function AbilityImpl:GetTargetTeam()
+	return self._targetTeam or 0
 end
 function AbilityImpl:IsTalent()
 	return string.find(self._name, "^special_bonus") ~= nil
