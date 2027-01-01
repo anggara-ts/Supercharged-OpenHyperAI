@@ -442,8 +442,11 @@ Every second five-minute window is shown; the ones between read up to 2.9 ms low
   (18.9 ms gives 55 FPS, 28.1 ms gives 38).
 - **The long frames are ours**: 4 against 1,232 of 45 ms or longer, 2,828 against 41,645 of 33.4 ms or longer.
 - **The light frames cost more with our bots, and more as the game goes on** (5.7 to 7.5 ms against a flat 4.6 to
-  5.1; GPU 11.6 to 13.6 ms a frame against 9.4 to 10.5). Not known whether that is the seat (played against
-  spectated), the camera, or more units and effects with our bots and those heroes.
+  5.1; GPU 11.6 to 13.6 ms a frame against 9.4 to 10.5). The seat explains little of it: game 257 (2026-12-26, ten
+  of our bots, spectated, 45 minutes, the same video settings) starts at 5.1 ms like the control and reaches 7.0 to
+  7.1 ms from minute 35 on like game 343, its GPU time going from 9.9 to 12.0 ms. Its tick frame is 20.5 to 28.9 ms.
+  So the growth comes with our bots or with their heroes: both games of ours had Naga Siren, Techies and Invoker,
+  and the control had no hero with illusions or mines.
 
 The CPU recordings at the same game minutes, main thread, ms a second:
 
@@ -539,9 +542,9 @@ A slow game is not always the scripts. Check these first:
   them, the first behind an A/B switch.
 - Name the engine's share by function: the engine's profiler switches on a headless server. The trace above has
   module names only.
-- A game of ours that the maintainer spectates the way the control game of 2027-01-01 was, with the capture
-  running: is the light frames' extra cost with our bots (0.6 to 2.4 ms) the seat and the camera, or units and
-  effects our bots make?
+- A game of ours with the ten heroes of the control game of 2027-01-01 (Luna, Necrophos, Viper, Pudge, Sand King,
+  Dazzle, Bane, Lich, Kunkka, Phantom Assassin), spectated, with the capture running: is the light frames' growth
+  with our bots (up to 2.4 ms) what our bots do, or the heroes of our test lineups?
 - The about 2 ms a tick of server work outside our timers: which orders or units cause it.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.

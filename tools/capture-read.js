@@ -41,7 +41,8 @@ function captureSecond(stamp) {
 	const [h, m, s] = stamp.split(":").map(Number);
 	const d = new Date(endDate);
 	d.setHours(h, m, s, 0);
-	return (d.getTime() - startMs) / 1000;
+	const second = (d.getTime() - startMs) / 1000;
+	return second > length + 60 ? second - 86400 : second; // a stamp from the evening before the capture's end
 }
 const horn = captureSecond(times[0]);
 const end = times[1] ? captureSecond(times[1]) : length;
