@@ -2780,6 +2780,55 @@ local function AegisHumanHold(bot, state, dist)
 		})
 	)
 end
+-- The guard is off for this bot: an enemy hero within 1600 of it (RoshanGuardSpot), so it does not step out and Valve's
+-- item mode may take the Aegis for it (#119 item 9, game 374, t=2213-2214: none of the four Dire allies 171-295 from the
+-- Aegis printed aegis-guard, an enemy was seen about 1300 away (`rally-threat seenDist=1257-1372`, the claim's
+-- `enemy=-`: past CONTEST_RADIUS), and Beastmaster took it in item mode, `aegis-stay ... mode=21`). The guard and the
+-- contest now meet: a guard that is off for an enemy turns the contest on (RoshanDropRules.AegisClaimer), so the claim
+-- goes to the nearest ally that can take it, one with a free main slot first (RoshanDropRules.FreeSlotFirst).
+-- [SHy-ROSH] t= <hero> aegis-unguarded why=enemy enemy=<hero> enemyDist= aegisDist= dist= claimer= : once per bot per
+-- Aegis (enemyDist from the bot, aegisDist from the Aegis to that enemy, dist from the bot to the Aegis).
+local function AegisGuardOff(bot, spot, owner)
+	local state = aegisClaims[GetTeam()]
+	if state == nil or state.reported then
+		return
+	end
+	local now = DotaTime()
+	state.contestUntil = math.max(state.contestUntil or -1, now + RoshanDropRules.CONTEST_SECONDS)
+	local enemy, enemyDist = nil, math.huge
+	for _, hero in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
+		if hero ~= nil and not hero:IsNull() then
+			local dist = GetUnitToUnitDistance(bot, hero)
+			if dist < enemyDist then
+				enemy, enemyDist = hero, dist
+			end
+		end
+	end
+	local aegisDist = enemy ~= nil and GetUnitToLocationDistance(enemy, spot) or -1
+	-- The claim line's enemy= field: the AegisContestEnemy sighting goes first (it is within CONTEST_RADIUS).
+	if enemy ~= nil and now - (state.enemyAt or -99) > RoshanDropRules.CONTEST_SECONDS then
+		state.enemyName, state.enemyDist, state.enemyAt = HeroShort(enemy), aegisDist, now
+	end
+	state.guardOffLogged = state.guardOffLogged or {}
+	local id = bot:GetPlayerID()
+	if state.guardOffLogged[id] then
+		return
+	end
+	state.guardOffLogged[id] = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s aegis-unguarded why=enemy enemy=%s enemyDist=%.0f aegisDist=%.0f dist=%.0f claimer=%s",
+			now,
+			HeroShort(bot),
+			enemy ~= nil and HeroShort(enemy) or "-",
+			enemy ~= nil and enemyDist or -1,
+			aegisDist,
+			GetUnitToLocationDistance(bot, spot),
+			owner ~= nil and HeroShort(owner) or "-"
+		)
+	)
+end
 -- Returns location, what, owner: what is "aegis" (step out of the guard radius), "aegis-wait" (a human holds the
 -- claim: wait near it, RoshanDropRules.HumanHold) or the name of an item put down for a Roshan item.
 local function RoshanGuardSpot(bot)
@@ -2837,7 +2886,13 @@ local function RoshanGuardSpot(bot)
 			end
 		end
 	end
-	if spot == nil or EnemyHeroesNear(bot, 1600) then
+	if spot == nil then
+		return nil
+	end
+	if EnemyHeroesNear(bot, 1600) then
+		if what == "aegis" then
+			AegisGuardOff(bot, spot, owner)
+		end
 		return nil
 	end
 	return spot, what, owner
@@ -2895,16 +2950,22 @@ local function AegisTakenCheck()
 	elseif taker.IsBot ~= nil and not taker:IsBot() then
 		result = "match=human"
 	end
+	-- The taker's mode half a second on (#119 item 9: game 374's taker was in 21, Valve's item mode).
+	local takerMode = taker ~= nil and taker:GetActiveMode() or -1
+	if type(takerMode) ~= "number" then
+		takerMode = -1
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s aegis-taken hero=%s claimer=%s %s why=%s",
+			"[SHy-ROSH] t=%.0f %s aegis-taken hero=%s claimer=%s %s why=%s mode=%d",
 			DotaTime(),
 			taker ~= nil and HeroShort(taker) or "team",
 			taker ~= nil and HeroShort(taker) or "none",
 			claimer ~= nil and HeroShort(claimer) or "none",
 			result,
-			state.why or "-"
+			state.why or "-",
+			takerMode
 		)
 	)
 end

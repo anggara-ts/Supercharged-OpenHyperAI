@@ -268,6 +268,24 @@ local function Nearer(a, b)
 	return (a.id or 99) < (b.id or 99)
 end
 
+-- In a contest a taker with a free main slot goes before one that has to put an item aside first, when it is at most
+-- CONTEST_STEP further from the Aegis (#119 item 9, game 374, t=2213-2214): Riki had the claim (most kills, 184 from
+-- the Aegis, no free main slot: two room drops, about 2 s) and Beastmaster, about as near with a free main slot, took
+-- it through Valve's item mode a second later (`[SHy-RETREAT] beastmaster aegis-stay ... mode=21`, then `aegis-taken
+-- hero=beastmaster claimer=riki match=no`). An enemy hero was in sight of the allies at the pit, so none of them
+-- stepped out (item.lua RoshanGuardSpot), and the engine's item mode gives the Aegis to the first hero there with a
+-- main slot for it (7.42 items.txt, item_aegis: AllowedInBackpack 0). Judgement, inside the 2026-12-25 contest decision
+-- ("the nearest ally with a free slot takes it"): 150 is CONTEST_STEP, half a second of walking, less than a room drop.
+-- True: a goes before b for that reason (both passed ContestCanTake).
+function RoshanDropRules.FreeSlotFirst(a, b)
+	return a ~= nil
+		and b ~= nil
+		and a ~= b
+		and a.freeSlot == true
+		and b.freeSlot ~= true
+		and (a.dist or math.huge) - (b.dist or math.huge) <= RoshanDropRules.CONTEST_STEP
+end
+
 -- Who takes the Aegis: the claim rule (ClaimByRule above: cands, o and what it returns), with the contest on top.
 -- For the contest a cands entry also carries disabled (what holds the hero now: "cyclone", "stun", "hex", "root" or
 -- "sleep"; nil when it can act), and o carries contest (true while an enemy hero was seen within CONTEST_RADIUS of the
@@ -281,6 +299,9 @@ end
 --   handover   the claim rule hands the claim over (the claimer so far has to leave) and another ally than its
 --              successor is the nearest: that one takes over. The caller excludes the old claimer as before.
 --   kept       the claimer so far can take it and the nearest is not more than CONTEST_STEP nearer.
+-- "The nearest" in a contest: the nearest taker, or a taker with a free main slot at most CONTEST_STEP further when the
+-- nearest has to put an item aside (FreeSlotFirst). Against such a taker, neither the pick's own walk nor `kept` holds
+-- the claim for a pick or claimer that has to put an item aside.
 function RoshanDropRules.AegisClaimer(cands, o)
 	o = o or {}
 	local pick, why, leaving, passed = ClaimByRule(cands, o)
@@ -300,18 +321,38 @@ function RoshanDropRules.AegisClaimer(cands, o)
 			nearest = c
 		end
 	end
+	-- A taker with a free main slot about as near goes before a nearest that has to put an item aside.
+	local free = nil
+	for _, c in ipairs(cands) do
+		if
+			c.freeSlot == true
+			and RoshanDropRules.ContestCanTake(c, o.excluded)
+			and (free == nil or Nearer(c, free))
+		then
+			free = c
+		end
+	end
+	if RoshanDropRules.FreeSlotFirst(free, nearest) then
+		nearest = free
+	end
 	if nearest == nil or nearest == pick then
 		return pick, why, leaving, passed
 	end
 	-- The pick goes for it itself (it is only left out of the takers for a full bag, or it ties with the nearest):
 	-- the claim does not move away from the Aegis.
-	if held == nil and not pick.retreating and nearest.dist >= (pick.dist or math.huge) then
+	if
+		held == nil
+		and not pick.retreating
+		and nearest.dist >= (pick.dist or math.huge)
+		and not RoshanDropRules.FreeSlotFirst(nearest, pick)
+	then
 		return pick, why, leaving, passed
 	end
 	if
 		current ~= nil
 		and RoshanDropRules.ContestCanTake(current, o.excluded)
 		and current.dist - nearest.dist <= RoshanDropRules.CONTEST_STEP
+		and not RoshanDropRules.FreeSlotFirst(nearest, current)
 	then
 		return current, "kept"
 	end

@@ -1330,6 +1330,66 @@ T.test("aegis guard: an ally that is not the claimer keeps away from the Aegis",
 	T.eq(printed("aegis%-guard what=aegis owner="), 1, "logged")
 end)
 
+-- #119 item 9, game 374, t=2213-2214: an enemy hero about 1300 from the Aegis (past the contest's 1200) kept every ally
+-- at the pit from stepping out, and Valve's item mode gave the Aegis to one of them. The guard that is off for an enemy
+-- now turns the contest on, so the claim goes to the nearest ally that can take it.
+T.test("aegis guard: an enemy hero in sight of an ally at the Aegis turns the contest on", function()
+	local unit, Item, team, loc, printed, short = claimScene({ 0, 0, 0, 0, 0 })
+	local mySlot = nil
+	for slot, ally in ipairs(team) do
+		if ally == unit then
+			mySlot = slot
+		end
+	end
+	local kills = {}
+	for slot, ally in ipairs(team) do
+		kills[ally:GetPlayerID()] = slot == mySlot and 0 or slot
+	end
+	_G.GetHeroKills = function(pid)
+		return kills[pid] or 0
+	end
+	unit._loc = loc
+	local enemy, enemyName = enemyAtAegis(unit, loc, 9000)
+	Stub.time = 1869
+	local claimer = nil
+	for slot = 1, 5 do
+		if Item.ShouldClaimRoshanDrop(team[slot], loc, "item_aegis") then
+			claimer = slot
+		end
+	end
+	T.ok(claimer ~= nil and claimer ~= mySlot, "another ally has the claim")
+	-- The claimer 600 from the Aegis (as Riki, still putting items aside), an enemy hero 1300 from it (past 1200).
+	team[claimer]._loc = Vector(loc.x - 600, loc.y, loc.z)
+	enemy._loc = Vector(loc.x + 1300, loc.y, loc.z)
+	Stub.time = 1870
+	T.ok(Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "1300 from the Aegis is no contest: kept")
+	T.ok(Item.RoshanDropDesire(unit) < 1, "an enemy hero 1300 away: no guard desire")
+	T.ok(not Item.TryGuardRoshanDrop(unit), "and no step out")
+	T.eq(
+		printed(
+			"aegis%-unguarded why=enemy enemy="
+				.. enemyName
+				.. " enemyDist=1300 aegisDist=1300 dist=0 claimer="
+				.. short(claimer)
+		),
+		1,
+		"logged"
+	)
+	Item.RoshanDropDesire(unit)
+	T.eq(printed("aegis%-unguarded"), 1, "once per bot per Aegis")
+	Stub.time = 1871
+	T.ok(not Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "the contest is on: the claimer loses it")
+	T.eq(
+		printed("aegis%-claim hero=.* why=contest .*released=" .. short(claimer) .. ":contest .* enemy=" .. enemyName),
+		1,
+		"the take-over line names the enemy hero"
+	)
+	-- The enemy hero leaves: no new sighting, the contest ends after 3 s and the claim stays where it went.
+	enemy._loc = Vector(loc.x + 9000, loc.y, loc.z)
+	Stub.time = 1875
+	T.ok(not Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "no way back after the contest")
+end)
+
 T.test("roshan drop: a backpack item moved into the freed slot goes down next, not a main item", function()
 	-- Game 100, 51:13-51:16: Dark Willow put her Tranquil Boots down for the Aegis, a backpack item took the slot,
 	-- and 3s later she put her Blink down too.

@@ -302,6 +302,60 @@ T.test("aegis contest: with an enemy hero at the Aegis the nearest ally that can
 	T.eq(why, "kept", "why")
 end)
 
+-- #119 item 9, game 374, t=2213-2214: Riki (most kills, pos 2, 184 from the Aegis, no free main slot) had the claim,
+-- Beastmaster (pos 3, about as near, a free main slot) took it through Valve's item mode a second later. In a contest a
+-- taker with a free main slot within CONTEST_STEP goes first (RoshanDropRules.FreeSlotFirst).
+T.test("aegis contest: a taker with a free main slot goes before a claimer that has to put an item aside", function()
+	local R = rules()
+	local function team(beastDist)
+		return {
+			cand(11, 5, 2, 184, { kills = 5, hp = 0.46 }),
+			cand(12, 2, 3, beastDist, { kills = 2, freeSlot = true }),
+			cand(13, 1, 4, 209, { kills = 1 }),
+			cand(14, 2, 1, 295, { kills = 1 }),
+			cand(15, 1, 5, 277),
+		}
+	end
+	local pick, why = R.AegisClaimer(team(171))
+	T.eq(pick.id, 11, "no contest: the most kills, a room drop for it (maintainer, 2026-12-13)")
+	T.eq(why, "most-kills", "why")
+	T.eq(R.AegisClaimer(team(171), { current = 11 }).id, 11, "no contest: the claimer keeps it")
+	for _, beastDist in ipairs({ 171, 197 }) do
+		local what = string.format("Beastmaster %d from the Aegis", beastDist)
+		local lost, loser
+		pick, why, lost, loser = R.AegisClaimer(team(beastDist), { contest = true })
+		T.eq(pick.id, 12, what .. ", a first claim in a contest: the free main slot")
+		T.eq(why, "contest", what .. ": why")
+		T.eq(loser, nil, what .. ": nobody held it before")
+		pick, why, lost, loser = R.AegisClaimer(team(beastDist), { current = 11, contest = true })
+		T.eq(pick.id, 12, what .. ": the claimer that has to put an item aside loses it")
+		T.eq(why, "contest", what .. ": why")
+		T.eq(lost, "contest", what .. ": what it lost it to")
+		T.eq(loser.id, 11, what .. ": who lost it")
+		pick, why = R.AegisClaimer(team(beastDist), { current = 12, contest = true })
+		T.eq(pick.id, 12, what .. ": and keeps it")
+		T.eq(why, "kept", what .. ": why")
+	end
+	-- More than CONTEST_STEP further: the claimer keeps it.
+	pick, why = R.AegisClaimer(team(184 + 151), { current = 11, contest = true })
+	T.eq(pick.id, 11, "the free main slot 151 further: kept")
+	T.eq(why, "kept", "why")
+	T.eq(R.AegisClaimer(team(184 + 151), { contest = true }).id, 11, "and no first claim for it either")
+	-- The claimer has a free main slot too: the nearest rule as before.
+	local both = team(171)
+	both[1].freeSlot = true
+	pick, why = R.AegisClaimer(both, { current = 11, contest = true })
+	T.eq(pick.id, 11, "both have a free main slot, 13 apart: kept")
+	T.eq(why, "kept", "why")
+	-- A taker with a free main slot that can't take it in a contest does not count.
+	local retreating = team(171)
+	retreating[2].retreating = true
+	T.eq(R.AegisClaimer(retreating, { current = 11, contest = true }).id, 11, "the free main slot is retreating")
+	T.ok(R.FreeSlotFirst({ freeSlot = true, dist = 334 }, { dist = 184 }), "150 further still goes first")
+	T.ok(not R.FreeSlotFirst({ freeSlot = true, dist = 335 }, { dist = 184 }), "151 further does not")
+	T.ok(not R.FreeSlotFirst({ dist = 100 }, { dist = 184 }), "no free main slot: no")
+end)
+
 T.test("aegis contest: the claimer keeps the claim unless an ally is clearly nearer", function()
 	local R = rules()
 	local function ask(claimerDist, allyDist)
