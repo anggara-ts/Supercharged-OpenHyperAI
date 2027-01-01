@@ -691,6 +691,96 @@ T.test("tower hold walk: the step walks back down the lane, logs the skip and th
 	T.eq(#moves, 2)
 end)
 
+T.test("tower hold walk: what moved the bot nearer the tower (#419 item 4)", function()
+	local R = rules()
+	-- Faster than 1.5x the move speed + 50: no walk (game 316 t=2722-2723, Invoker 578 -> 214 in about a second at
+	-- about 340 speed, an Onslaught on him at t=2722).
+	T.eq(R.HoldWalkCloser({ gain = 212, secs = 0.25, speed = 300, ordered = true }), "shove", "848/s at 300 speed")
+	T.eq(R.HoldWalkCloser({ gain = 100, secs = 0.5, speed = 300, ordered = false }), "refused", "no order out")
+	T.eq(R.HoldWalkCloser({ gain = 20, secs = 0.5, speed = 300, ordered = true, glyph = true }), "glyph")
+	T.eq(R.HoldWalkCloser({ gain = 20, secs = 0.5, speed = 300, ordered = true }), "walk")
+	-- The item think runs about 30 times a second: a slow walk gains a few units per think and still counts.
+	T.eq(R.HoldWalkCloser({ gain = 4, secs = 1 / 30, speed = 300, ordered = true }), "walk", "120/s at 300 speed")
+	T.eq(R.HoldWalkCloser({ gain = 25, secs = 1 / 30, speed = 300, ordered = true }), "shove", "750/s at 300 speed")
+	T.eq(R.HoldWalkCloser({ gain = -50, secs = 0.5, speed = 300, ordered = true }), nil, "farther: nothing")
+	-- Two thinks in one frame: no division by zero, the gain counts at 1/30 s.
+	T.eq(R.HoldWalkCloser({ gain = 10, secs = 0, speed = 300, ordered = true }), "walk", "10 in 1/30 s is 300/s")
+end)
+
+T.test("tower hold walk: the end line counts each mover's distance (#419 item 4)", function()
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_sniper" })
+	local Walk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+	local bot = GetBot()
+	local tower = Stub.newUnit({
+		name = "npc_dota_badguys_tower2_top",
+		team = GetOpposingTeam(),
+		loc = Vector(0, 3000, 0),
+	})
+	tower.GetAttackTarget = function()
+		return bot
+	end
+	tower.GetBoundingRadius = function()
+		return 144
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	local stunned = false
+	bot.IsStunned = function()
+		return stunned
+	end
+	local moves = 0
+	bot.Action_MoveToLocation = function()
+		moves = moves + 1
+	end
+	bot.Action_MoveDirectly = function()
+		moves = moves + 1
+	end
+	bot._towerChaseHold = {
+		tower = tower,
+		loc = tower:GetLocation(),
+		name = tower:GetUnitName(),
+		range = 700,
+		margin = 200,
+		why = "low-hp",
+	}
+	local function step(t, x)
+		Stub.time = t
+		bot._loc = Vector(x, 3000, 0)
+		return Walk.Step(bot)
+	end
+	T.eq(step(1481, -812), true, "the walk-out starts")
+	T.eq(step(1481.25, -600), true, "shoved 212 nearer in 0.25 s")
+	stunned = true
+	T.eq(step(1482, -600), false, "stunned: no order")
+	T.eq(step(1482.5, -500), false, "moved 100 nearer with no order out")
+	stunned = false
+	T.eq(step(1483, -470), true, "30 more: the last think gave no order")
+	T.eq(step(1484, -450), true, "20 walked with our order out")
+	bot._glyphLeaveOn = tower
+	T.eq(step(1485, -480), true, "the Glyph walk-out comes on; 30 farther")
+	T.eq(step(1485.5, -450), true, "30 nearer again, but no nearer than before: not counted")
+	T.eq(step(1486, -440), true, "10 nearer than ever with the Glyph walk-out on")
+	bot._glyphLeaveOn = nil
+	T.eq(step(1487, -1060), false, "past the exit")
+	local endLine = nil
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "tower-hold-walk-end why=out", 1, true) then
+			endLine = line
+		end
+	end
+	T.ok(endLine ~= nil, "end line")
+	local function has(text)
+		T.ok(endLine ~= nil and string.find(endLine, text, 1, true) ~= nil, text)
+	end
+	has("closer=372")
+	-- 212 + 130 + 10 + 20 = 372: the counts add up to closer=.
+	has("byShove=212 byRefused=130 byGlyph=10 byWalk=20 refusedThinks=2")
+	has("maxApproach=848 moveSpeed=300 behind=0 lastAgo=1.0")
+	T.ok(moves >= 7, "the move orders went out on the thinks that could move")
+end)
+
 T.test("tower hold walk: a jump only farther from the tower and nearer home (game 242, Puck)", function()
 	local R = rules()
 	-- Game 242, t=1456 (Radiant): Puck at -5439,5433, 624 from Dire's top T1 (about -5275,6036) and 11828 from our

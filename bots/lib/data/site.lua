@@ -100,6 +100,9 @@ local Rune = Dota.Rune
 local Shop = Dota.Shop
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+-- #116: the Madstone a bot still needs lifts quick camps in the pick (MadstoneRules.CampBonus).
+local Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+local MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 local HasItem = Utils.HasItem
 local GetLocationToLocationDistance = Utils.GetLocationToLocationDistance
 local GetOffsetLocationTowardsTargetLocation = Utils.GetOffsetLocationTowardsTargetLocation
@@ -666,8 +669,13 @@ end
 -- The camp gate (FarmRules.CampAllowed, #140): the camp type's level, ancient armor, HP to start, and in the laning
 -- phase small / medium camps near the bot between waves only. laneCreeps: lane creeps of either team near the bot
 -- (nil: counted here). gateDist: the distance the laning-phase limit reads (nil: the bot's own); laneDist: that limit
--- (nil: FarmRules.LANE_CAMP_DIST). Returns ok and why.
+-- (nil: FarmRules.LANE_CAMP_DIST). The laning phase is the bot's own flag (#352: until a T1 of its lane falls, at most
+-- 15:00); before the horn, or with no flag yet, FarmRules' clock as before. Returns ok and why.
 Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
+	local lanePhase = bot.isInLanePhase
+	if DotaTime() < 0 then
+		lanePhase = nil
+	end
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
 			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
@@ -682,15 +690,18 @@ Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
 		dist = gateDist or GetUnitToLocationDistance(bot, camp.cattr.location),
 		laneDist = laneDist,
 		laneCreeps = laneCreeps,
+		lanePhase = lanePhase,
 	})
 end
 -- The camp worth the most gold per second (FarmRules.CampScore / PickBest, #140; maintainer, live game 180: "can we
 -- also make bot choose which camp to farm?"), among the allowed camps no farming ally is nearer to. An enemy camp's
 -- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
 -- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
--- secondKey, secondScore } (nil, nil: no camp). laneCreeps: the lane creeps the laning-phase limit counts (nil: the
--- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves). gateDistOf(camp) / laneDist:
--- the laning-phase distance and limit for Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
+-- secondKey, secondScore, madstone } (nil, nil: no camp). #116: while the bot still needs Madstone for the open
+-- neutral tier, each camp's score gets MadstoneRules.CampBonus (madstone = the picked camp's bonus). laneCreeps:
+-- the lane creeps the laning-phase limit counts (nil: the ones near the bot; lane_pushed.lua passes 0: its own
+-- pushed wave is why the core leaves). gateDistOf(camp) / laneDist: the laning-phase distance and limit for
+-- Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
 Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateDistOf, laneDist)
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
@@ -698,6 +709,7 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateD
 	end
 	local speed = bot:GetCurrentMovementSpeed()
 	local dps = bot:GetAttackDamage() / math.max(0.3, bot:GetSecondsPerAttack() or 1.7)
+	local need, cost = Madstone.Need(bot)
 	local cands, campOf = {}, {}
 	for _, camp in ipairs(camps or {}) do
 		local loc = camp.cattr ~= nil and camp.cattr.location or nil
@@ -712,13 +724,23 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateD
 			end
 			local score, gold, walk, kill =
 				FarmRules.CampScore({ type = CampData(camp).type, dist = dist, speed = speed, dps = dps })
+			local campType = FarmRules.CampType(CampData(camp).type)
+			local bonus = MadstoneRules.CampBonus({
+				score = score,
+				walk = walk,
+				kill = kill,
+				type = campType,
+				need = need,
+				cost = cost,
+			})
 			cands[#cands + 1] = {
 				key = keyOf(camp),
-				score = score,
+				score = score + bonus,
 				gold = gold,
 				walk = walk,
 				kill = kill,
-				type = FarmRules.CampType(CampData(camp).type),
+				type = campType,
+				madstone = bonus,
 			}
 			campOf[#cands] = camp
 		end
@@ -746,7 +768,7 @@ Site.PickValueCamp = function(bot, camps, pick)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
+				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s madstone=+%.2f",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(info.key),
@@ -756,7 +778,8 @@ Site.PickValueCamp = function(bot, camps, pick)
 				info.walk,
 				info.kill,
 				bot:GetLevel(),
-				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-"
+				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-",
+				info.madstone or 0
 			)
 		)
 	end
@@ -1062,9 +1085,6 @@ Site.GetAroundAllyCount = function(bot, radius)
 		end
 	end
 	return allyCount
-end
-Site.IsInLaningPhase = function()
-	return IsModeTurbo() and DotaTime() < 8 * 60 or DotaTime() < 12 * 60
 end
 -- Farm rules wait for the hero's must-have items (#38, maintainer 2026-11-20). The items come from match data
 -- (bots/lib/data/must_have_items.lua, written by tools/item-builds/generate.js): per core position, the items of the
