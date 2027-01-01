@@ -109,6 +109,8 @@ local chaosBoltAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAb
 local realityRiftAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "chaos_knight")
 local phantasmAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "chaos_knight")
 local talent6 = SafeAbility(bot:GetAbilityByName(sTalentList[6]), "sTalentList[6]", "chaos_knight")
+local armageddonAbility =
+	SafeAbility(bot:GetAbilityByName("chaos_knight_armageddon"), "chaos_knight_armageddon", "chaos_knight")
 local armletItem = nil
 local chaosBoltDesire, chaosBoltTarget = 0
 local realityRiftDesire, realityRiftTarget = 0
@@ -116,6 +118,7 @@ local phantasmDesire = 0
 local botTarget
 local hpRatio, nearbyEnemies
 function X.SkillsComplement()
+	X.LogArmageddonResult()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
@@ -144,6 +147,121 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnEntity(chaosBoltAbility, chaosBoltTarget)
 		return
 	end
+	local armageddonWhy, armageddonLocation, armageddonTarget = X.ConsiderArmageddon()
+	if armageddonWhy ~= nil then
+		X.NoteArmageddonCast(armageddonWhy, armageddonLocation, armageddonTarget)
+		bot:Action_UseAbilityOnLocation(armageddonAbility, armageddonLocation)
+		return
+	end
+end
+-- Ahead, Armageddon (7.42 innate, #47 static check 2027-01-01: never activated). 7052 game files,
+-- npc_dota_hero_chaos_knight.txt chaos_knight_armageddon: point, directional, ROOT_DISABLES, AbilityCastPoint 0.4,
+-- AbilityCooldown 30, AbilityManaCost 50, charge_speed_multiplier 2, max_charge_time 1.0 (the windup),
+-- illusion_radius 1300; abilities_english.txt: "While at least one of Chaos Knight's phantasms is alive, Ahead,
+-- Armageddon can be activated to charge over terrain ... Chaos Knight and the illusions will attack units they
+-- charge over. Can only be activated once per cast of Phantasm"; stunned, hexed, feared, taunted or rooted during the
+-- windup cancels it. The files give no charge length, so CHARGE_REACH is a guess (unverified), and whether a bot's
+-- point order runs the windup and the release is unverified too: [SHy-CK] armageddon-result, ~2 s after the cast,
+-- prints how far he moved (moved=) and, for a chase, the distance left to the target (gap=).
+-- Used while a Phantasm illusion of his is alive within illusion_radius:
+--   chase   the target runs (Fu.IsChasingTarget), is out of reach of his attack and within CHARGE_REACH, and the
+--           fight there is not lost (as many of ours as theirs near the target);
+--   escape  retreating under 50% HP with an enemy hero within 700 chasing him, hit by a hero in the last 2 s: he
+--           charges toward our fountain.
+-- [SHy-CK] t= chaos_knight armageddon-cast why=chase|escape target= dist= illusions= (one per cast; the cooldown is
+-- 30 s).
+X.ARMAGEDDON_CHARGE_REACH = 1400
+function X.PhantasmIllusionsNear()
+	local count = 0
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if
+			unit ~= nil
+			and not unit:IsNull()
+			and unit:IsAlive()
+			and unit:IsIllusion()
+			and unit:GetUnitName() == "npc_dota_hero_chaos_knight"
+			and GetUnitToUnitDistance(bot, unit) <= 1300
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+function X.ConsiderArmageddon()
+	if not Fu.CanCastAbility(armageddonAbility) or bot:IsRooted() then
+		return nil
+	end
+	if X.PhantasmIllusionsNear() == 0 then
+		return nil
+	end
+	if Fu.IsGoingOnSomeone(bot) and Fu.IsValidHero(botTarget) and not Fu.IsSuspiciousIllusion(botTarget) then
+		local dist = GetUnitToUnitDistance(bot, botTarget)
+		if
+			dist > bot:GetAttackRange() + 250
+			and dist <= X.ARMAGEDDON_CHARGE_REACH
+			and Fu.IsChasingTarget(bot, botTarget)
+			and not Fu.IsDisabled(botTarget)
+		then
+			local oursNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
+			local theirsNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
+			if #oursNearTarget >= #theirsNearTarget then
+				return "chase", botTarget:GetExtrapolatedLocation(armageddonAbility:GetCastPoint() + 0.5), botTarget
+			end
+		end
+	end
+	if Fu.IsRetreating(bot) and hpRatio < 0.5 and bot:WasRecentlyDamagedByAnyHero(2) then
+		for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 700, true, BOT_MODE_NONE)) do
+			if
+				Fu.IsValidHero(enemyHero)
+				and not Fu.IsSuspiciousIllusion(enemyHero)
+				and Fu.IsChasingTarget(enemyHero, bot)
+			then
+				return "escape",
+					Fu.Site.GetXUnitsTowardsLocation(bot, Fu.GetTeamFountain(), X.ARMAGEDDON_CHARGE_REACH),
+					enemyHero
+			end
+		end
+	end
+	return nil
+end
+function X.NoteArmageddonCast(why, location, target)
+	bot._armageddonCast = {
+		t = DotaTime(),
+		why = why,
+		from = bot:GetLocation(),
+		target = target,
+	}
+	print(
+		string.format(
+			"[SHy-CK] t=%.0f chaos_knight armageddon-cast why=%s target=%s dist=%.0f aim=%.0f illusions=%d",
+			DotaTime(),
+			why,
+			target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			target ~= nil and GetUnitToUnitDistance(bot, target) or -1,
+			GetUnitToLocationDistance(bot, location),
+			X.PhantasmIllusionsNear()
+		)
+	)
+end
+function X.LogArmageddonResult()
+	local cast = bot._armageddonCast
+	if cast == nil or DotaTime() < cast.t + 2 then
+		return
+	end
+	bot._armageddonCast = nil
+	local target = cast.target
+	local targetOk = target ~= nil and not target:IsNull() and target:IsAlive() and target:CanBeSeen()
+	print(
+		string.format(
+			"[SHy-CK] t=%.0f chaos_knight armageddon-result why=%s moved=%.0f gap=%s cd=%.0f alive=%s",
+			DotaTime(),
+			cast.why,
+			GetUnitToLocationDistance(bot, cast.from),
+			targetOk and string.format("%.0f", GetUnitToUnitDistance(bot, target)) or "-",
+			armageddonAbility:GetCooldownTimeRemaining(),
+			tostring(bot:IsAlive())
+		)
+	)
 end
 function X.ConsiderQ()
 	if not chaosBoltAbility:IsFullyCastable() then
