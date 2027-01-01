@@ -26,6 +26,8 @@ local ALLOWED = {
 	ability_capture = "npc_abilities.txt; the outpost mode probes for it, missing since 7.42 (#111)",
 	life_stealer_control = "defined in npc_dota_hero_life_stealer.txt but on no slot (an Infest sub-spell);"
 		.. " hero_life_stealer.lua looks for it on the host creep, then on himself, and checks for nil",
+	antimage_counterspell_ally = "defined in npc_dota_hero_antimage.txt (7052) but on no slot (the Shard adds it;"
+		.. " sweep games: no slot 3 at load); hero_antimage.lua reads it each think and checks for nil (#47)",
 }
 
 local function knownAbilities()
