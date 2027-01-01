@@ -133,7 +133,8 @@ for _, case in ipairs(PICKED) do
 			string.find(found[1], " lina special-unit-controlled why=" .. case[3] .. " name=", 1, true) ~= nil,
 			found[1]
 		)
-		T.ok(string.find(found[1], " pid=" .. case[2].pid .. " dist=100 ", 1, true) ~= nil, found[1])
+		T.ok(string.find(found[1], " pid=" .. case[2].pid .. " owner=", 1, true) ~= nil, found[1])
+		T.ok(string.find(found[1], " dist=100 range=", 1, true) ~= nil, found[1])
 		T.ok(string.find(found[1], " hp=500/500", 1, true) ~= nil, found[1])
 		-- the same creep again within 5 s: picked, not printed again
 		T.stub.time = T.stub.time + 1

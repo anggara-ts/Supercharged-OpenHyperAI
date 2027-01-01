@@ -134,8 +134,8 @@ end
 --     every persuaded creep, and each of those read IsDominated() true as well;
 --   - the enemy lane creep or neutral Lifestealer's Infest takes reads his team and his player ID but
 --     IsDominated() false, and carries no modifier of his. A lane creep or neutral with a player ID and no
---     domination was only ever his host; nobody's creep reads -1. His own lane creep as host is not controlled and
---     reads like any lane creep: it cannot be told and stays out.
+--     domination was only ever his host; nobody's creep reads -1. His own lane creep as host mostly keeps -1 (6 of
+--     9 older lines, 2026-12): then it reads like any lane creep, cannot be told and stays out.
 -- So: a lane creep or neutral (by name) with a player ID, or any other creep that reads IsDominated(). One engine
 -- call per unit. Returns "dominated", "host" or nil.
 X.CONTROLLED_NAME_PARTS = { "creep_goodguys", "creep_badguys", "goodguys_siege", "badguys_siege", "npc_dota_neutral_" }
@@ -167,8 +167,9 @@ function X.ControlledCreepKind(unit, unitName)
 	end
 	return nil
 end
--- [SHy-ROAM] t= <hero> special-unit-controlled why=dominated|host name= pid=<the controller's player ID> dist= range=
--- hp=<left>/<max>: the bot picked an enemy's controlled creep in attack range (desire 0.5), once per 5 s per creep.
+-- [SHy-ROAM] t= <hero> special-unit-controlled why=dominated|host name= pid=<the controller's player ID>
+-- owner=<his hero> dist= range= hp=<left>/<max>: the bot picked an enemy's controlled creep in attack range (desire
+-- 0.5), once per 5 s per creep. why=host with an owner other than Lifestealer would show the host test is wrong.
 function X.LogControlledCreep(unit, unitName, why)
 	local now = DotaTime()
 	if unit == bot._controlledLogUnit and now < (bot._controlledLogAt or -99) then
@@ -176,14 +177,18 @@ function X.LogControlledCreep(unit, unitName, why)
 	end
 	bot._controlledLogUnit = unit
 	bot._controlledLogAt = now + 5
+	local playerId = unit:GetPlayerID()
+	local okOwner, ownerName = pcall(GetSelectedHeroName, playerId)
+	local owner = okOwner and type(ownerName) == "string" and (string.gsub(ownerName, "npc_dota_hero_", "")) or "?"
 	print(
 		string.format(
-			"[SHy-ROAM] t=%.0f %s special-unit-controlled why=%s name=%s pid=%s dist=%.0f range=%d hp=%d/%d",
+			"[SHy-ROAM] t=%.0f %s special-unit-controlled why=%s name=%s pid=%s owner=%s dist=%.0f range=%d hp=%d/%d",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			why,
 			(string.gsub(unitName, "npc_dota_", "")),
-			tostring(unit:GetPlayerID()),
+			tostring(playerId),
+			owner,
 			GetUnitToUnitDistance(bot, unit),
 			bot:GetAttackRange(),
 			unit:GetHealth(),
