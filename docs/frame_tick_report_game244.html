@@ -882,6 +882,23 @@ footer.end {
 		<span>Written 2026-12-24, section 3 revised 2026-12-25</span>
 	</div>
 	<div class="note" style="margin-top:14px">
+		<div class="h">What later work changed (added 2027-01-01)</div>
+		<p>This report is the state of 2026-12-24 and 25 and is kept as written. Later measurements on issue #543 settled or replaced the points below. The current state is <code>docs/TICK_AND_PERFORMANCE.md</code>.</p>
+		<ul>
+			<li><b>Video settings.</b> They were changed on 2026-12-25. Every capture in this report is from before: the GPU needs 6 to 8 ms a frame here and 10 to 17 ms since. Frame times and FPS of later games do not compare with these.</li>
+			<li><b>The ceiling (section 1).</b> Measured directly on 2027-01-01: ten of Valve's bots on the present settings ran at 59.8 FPS early and 55 FPS after an hour, with 4 frames of 45 ms or longer in 70 minutes. Our game of the evening before ran at 50.5 FPS falling to 38.</li>
+			<li><b>Where the FPS starts to fall (sections 1 and 2).</b> In those two games the FPS follows the CPU time of the tick frame on one curve: 60 FPS holds to about 14 ms, and above 17 ms a millisecond costs 1.6 to 1.8 FPS. That is why a fight or a sunrise hardly shows with Valve's bots (14 to 19 ms) and shows with ours (24 to 29 ms).</li>
+			<li><b>"From the outside it cannot be split further" (section 2).</b> A CPU recording of a lobby game splits the tick frame by module: the server module 7.4 to 8.2 ms a tick, <code>client.dll</code> at most 5, the Lua VM 2.9 to 4.2.</li>
+			<li><b>Whether the game compiles our Lua (P3, section 9).</b> It does not: none of 288,688 CPU samples lies in compiled code. The game interprets the scripts.</li>
+			<li><b>P5, two clocks in the item think.</b> Done as the calm rule (PR #673): 0.60 ms a tick less on a headless server (10.9%) and 0.27 ms in a lobby, against the estimate of up to 0.8 ms here. No FPS gain that can be told.</li>
+			<li><b>P13 and M4, repeated move orders.</b> Dropped on 2026-12-25: orders given again on every think were checked with three other suspects, and none explains the growth of the engine's share.</li>
+			<li><b>M5, the floor game.</b> Done on 2026-12-29 (<code>docs/sunrise_control_runs.html</code>): ten idle heroes cost 2.7 to 4.7 ms a tick on a headless server and hold 60.0 FPS in a lobby.</li>
+			<li><b>M2 and M3, the tools.</b> <code>[SHy-PERFALL]</code> names every timed entry point (<code>tools/perf-split.js</code>), <code>[SHy-PERFSEC]</code> gives the script time per game second (<code>tools/perf-seconds.js</code>), and <code>tools/capture-read.js</code> reads a capture without any line of ours.</li>
+			<li><b>M7, the step at sunrise (section 10).</b> It needs bots that are out and acting: no step with idle heroes, +0.4 ms a tick with Valve's bots on a headless server, +1.7 ms on a lobby tick frame with Valve's bots on the present settings.</li>
+			<li><b>The Lua memory (section 4).</b> The collector's longest step grows over a game because of a leak in the bot API: <code>GetIncomingTrackingProjectiles()</code> keeps about 320 bytes for every projectile it returns. One read per unit per frame now saves 37 to 41% of those.</li>
+		</ul>
+	</div>
+	<div class="note" style="margin-top:14px">
 		<div class="h">How to read this report</div>
 		<p>Every section stands alone: it says what it is based on and ends with its own suggestions. Each suggestion has an ID (for example <code>P3</code>), so you can pick single ones. The same three labels are used everywhere:</p>
 		<ul>

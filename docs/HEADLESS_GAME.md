@@ -97,8 +97,11 @@ Yes, as far as the bots can tell (checked against the lobby game 257 of the same
   match trace) and by `pause_diff.lua`, which calls a think gap a pause when wall time runs ahead of game time: at a
   timescale above 1 it can miss a pause, never invent one. No script uses the engine's asynchronous path query
   (`GeneratePath`), whose answer could come back after more ticks in a sped-up game.
-- **Script cost per tick is comparable.** `[SHy-PERF]` ms are CPU time per game second; the first 11 minutes read about
-  24-25 ms/s per bot headless and about 20 ms/s in game 257 (few samples, other load on the laptop). Each bot's first
+- **Script cost per tick compares between headless games run the same way, not with a lobby game.** `[SHy-PERF]` ms
+  are CPU time per game second. For the same code and heroes the timed script reads 11 to 23% higher in a lobby than
+  on one headless server, and two servers side by side read about 1.5 times as much as one (#543, 2026-12-29;
+  `docs/TICK_AND_PERFORMANCE.md`, "Words and meters"). The first read went the other way, about 24-25 ms/s per bot
+  headless against about 20 ms/s in game 257 (few samples, other load on the laptop). Each bot's first
   over-budget window after the pre-game start reads about 10x (`ItemUsageThink=.../3002`): the game clock goes from
   -5 back to -90 when pre-game starts, so that "10 s" window covers about 100 game seconds. Ignore it.
 - Commonly repeated advice that does not apply here: `fps_max` and graphics settings (a dedicated server draws
@@ -146,4 +149,5 @@ stubs and the sampler):
   Steam for a Dota update before trusting a game's numbers against the live patch.
 - A client does not join such a server (maintainer, 2026-12-28: "i never made to connect a client to separate server.
   the dota still need the game coordinator even in a local host lobby"). So a headless game cannot be watched, and
-  the client's share of a lobby frame cannot be measured by pointing a client at one (#543).
+  the client's share of a lobby frame cannot be measured by pointing a client at one (#543). A CPU recording of a
+  lobby game names it by module instead (`tools/cpu-trace.bat`).

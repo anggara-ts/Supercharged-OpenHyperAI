@@ -829,6 +829,15 @@ details summary { cursor: pointer; margin-bottom: 8px; }
 		<span>Two lobby games with a capture, 21:55 and 22:27</span>
 		<span>Issue #543</span>
 	</div>
+	<div class="note" style="margin-top:14px">
+		<div class="h">What later work changed (added 2027-01-01)</div>
+		<p>This report is the state of 2026-12-29 and is kept as written. The current state is <code>docs/TICK_AND_PERFORMANCE.md</code>.</p>
+		<ul>
+			<li><b>The lobby game with Valve's bots on the present video settings (section 9) was played on 2027-01-01</b>: ten of Valve's bots, spectated, 69.7 minutes. The CPU time of a frame with a tick steps up by 1.73 ± 0.34 ms at its six sunrises (the 90 seconds after against the 90 before, 10 left out on each side), up at 6 of 6, and the FPS falls by 1.66 ± 0.22. With one light frame's drawing taken out, the measure of section 7, it is +1.49 ± 0.27 ms. Its sunsets read −0.69 ± 0.24 ms. So the step "shows up whoever's bots play" in a lobby on these settings too.</li>
+			<li><b>Our game of the evening before (played from a seat)</b> reads +0.9 to +1.7 ms at five of its six sunrises (mean +1.4) and −1.6 to −3.0 FPS (mean −2.5); at the sixth a fight follows the sunrise. About the same step costs more FPS with our bots because our tick frame already needs 24 to 29 ms of CPU, where a millisecond costs 1.6 to 1.8 FPS. With Valve's bots it needs 14 to 19 ms, and 60 FPS holds to about 14 ms.</li>
+			<li><b>A profile of the server by day and by night (section 9) is still open.</b> CPU recordings of a lobby game exist now (<code>tools/cpu-trace.bat</code>, by module), but none was set across a sunrise.</li>
+		</ul>
+	</div>
 </header>
 
 <section id="summary">

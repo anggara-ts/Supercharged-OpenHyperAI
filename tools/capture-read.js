@@ -1,11 +1,14 @@
 // Reads a CapFrameX capture of a Local Host lobby game without any line of our script (#543), so a game with Valve's
 // default bots and a game with ours are read the same way.
-//   node tools/capture-read.js <capture.json> <HH:MM:SS of the horn> [<HH:MM:SS of the end>] [--at <t,t,...>]
+//   node tools/capture-read.js <capture.json> <HH:MM:SS of the horn> [<HH:MM:SS of the end>] [--at <t,t,...>] [--curve]
 // The two times are the console's stamps (local time, the capture's day) of
 //   S:Gamerules: entering state 'DOTA_GAMERULES_STATE_GAME_IN_PROGRESS'   and   ..._POST_GAME'
 // Per five game minutes: FPS, the frames that carry a server tick (about 30 a second) and the light frames between
 // them, the CPU time of each kind, GPU time, long frames. --at adds the same figures for the 60 seconds from each
 // given game second (the seconds a CPU recording covers, tools/cpu-trace.bat).
+// --curve adds three reads per game second (docs/TICK_AND_PERFORMANCE.md, "Why a fight drops the FPS with our bots
+// and hardly with Valve's"): the FPS by the second's tick-frame CPU time, the busiest tenth of seconds against the
+// calmer half of their five minutes, and the step at each sunrise (every ten game minutes).
 // A frame carries a tick when its CPU time lies above the valley of the CPU-time histogram (printed: check that the
 // tick frames come to about 30 a second). A run of 3 or more seconds under 24 frames is the client out of focus
 // (it sleeps 20 ms a frame there) and is left out.
@@ -14,14 +17,18 @@ const fs = require("fs");
 const args = process.argv.slice(2);
 const times = [];
 let at = [];
+let curve = false;
 let file = null;
 for (let i = 0; i < args.length; i++) {
 	if (args[i] === "--at") at = args[++i].split(",").map(Number);
+	else if (args[i] === "--curve") curve = true;
 	else if (/^\d\d?:\d\d:\d\d$/.test(args[i])) times.push(args[i]);
 	else file = args[i];
 }
 if (!file || times.length < 1) {
-	console.error("usage: node tools/capture-read.js <capture.json> <HH:MM:SS horn> [<HH:MM:SS end>] [--at <t,t,...>]");
+	console.error(
+		"usage: node tools/capture-read.js <capture.json> <HH:MM:SS horn> [<HH:MM:SS end>] [--at <t,t,...>] [--curve]"
+	);
 	process.exit(1);
 }
 
@@ -135,4 +142,118 @@ if (at.length) {
 	console.log("\n60 seconds from game second");
 	console.log("     t" + HEAD);
 	for (const t of at) console.log(row(String(t).padStart(6), figures(t, t + 60)));
+}
+
+if (curve) {
+	// one record per game second in focus: frames, mean CPU time of its tick frames and of its light frames, GPU time
+	const bySecond = new Map();
+	for (let i = 1; i < count; i++) {
+		const g = T[i] - horn;
+		if (g < 0 || T[i] >= end) continue;
+		const s = Math.floor(g);
+		if (skipped.has(s)) continue;
+		let o = bySecond.get(s);
+		if (!o) bySecond.set(s, (o = { s, fps: 0, tick: 0, ticks: 0, last: 0, light: 0, lights: 0, gpu: 0 }));
+		o.fps++;
+		if (gpuMs) o.gpu += gpuMs[i];
+		if (cpuMs[i] >= tickLine) {
+			o.tick += cpuMs[i];
+			o.last += frameMs[i];
+			o.ticks++;
+		} else {
+			o.light += cpuMs[i];
+			o.lights++;
+		}
+	}
+	const seconds = [...bySecond.values()]
+		.filter((o) => o.ticks >= 25 && o.lights > 0)
+		.map((o) => ({
+			s: o.s,
+			fps: o.fps,
+			tick: o.tick / o.ticks,
+			last: o.last / o.ticks,
+			light: o.light / o.lights,
+			gpu: o.gpu / o.fps,
+		}));
+	const avg = (rows, key) => mean(rows.map((r) => r[key]));
+	const signed = (x, digits) => (x >= 0 ? "+" : "") + x.toFixed(digits);
+
+	console.log("\nFPS by the tick-frame CPU time of the second (bins of 15 seconds or more)");
+	console.log("  tick CPU ms  seconds    FPS  a tick frame lasts ms");
+	const bins = new Map();
+	for (const r of seconds) {
+		const k = Math.floor(r.tick);
+		if (!bins.has(k)) bins.set(k, []);
+		bins.get(k).push(r);
+	}
+	for (const k of [...bins.keys()].sort((a, b) => a - b)) {
+		const rows = bins.get(k);
+		if (rows.length < 15) continue;
+		console.log(
+			(String(k).padStart(5) + " to " + String(k + 1).padEnd(3)).padEnd(13) +
+				cell(rows.length, 0, 9) +
+				cell(avg(rows, "fps"), 1, 7) +
+				cell(avg(rows, "last"), 1, 12)
+		);
+	}
+
+	// busy against calm inside one five-minute window, so the growth over game time and the day and night are out
+	const windows = new Map();
+	for (const r of seconds) {
+		const k = Math.floor(r.s / 300);
+		if (!windows.has(k)) windows.set(k, []);
+		windows.get(k).push(r);
+	}
+	const sum = { calm: {}, busy: {} };
+	let used = 0;
+	for (const rows of windows.values()) {
+		if (rows.length < 100) continue;
+		rows.sort((a, b) => a.tick - b.tick);
+		const part = { calm: rows.slice(0, Math.floor(rows.length / 2)), busy: rows.slice(Math.floor(rows.length * 0.9)) };
+		used++;
+		for (const which of ["calm", "busy"])
+			for (const key of ["fps", "tick", "light", "gpu"])
+				sum[which][key] = (sum[which][key] || 0) + avg(part[which], key);
+	}
+	if (used) {
+		const at = (which, key) => sum[which][key] / used;
+		const change = (key) => at("busy", key) - at("calm", key);
+		console.log(
+			`\nThe busiest tenth of seconds against the calmer half of their five minutes (${used} windows): tick frame CPU ` +
+				`${at("calm", "tick").toFixed(1)} -> ${at("busy", "tick").toFixed(1)} ms (${signed(change("tick"), 1)}), FPS ` +
+				`${at("calm", "fps").toFixed(1)} -> ${at("busy", "fps").toFixed(1)} (${signed(change("fps"), 1)}), light frame CPU ` +
+				`${signed(change("light"), 1)} ms, GPU ${signed(change("gpu"), 1)} ms a frame`
+		);
+	}
+
+	// the day starts at the horn and lasts five minutes, the night five: a sunrise every ten minutes
+	console.log("\nSunrise: the 90 s after it against the 90 s before it, 10 s left out on each side");
+	const bySec = new Map(seconds.map((r) => [r.s, r]));
+	const span = (from, to) => {
+		const rows = [];
+		for (let s = from; s < to; s++) if (bySec.has(s)) rows.push(bySec.get(s));
+		return rows;
+	};
+	const steps = [];
+	for (let mark = 600; mark + 100 <= lastSecond; mark += 600) {
+		const before = span(mark - 100, mark - 10);
+		const after = span(mark + 10, mark + 100);
+		if (before.length < 60 || after.length < 60) continue;
+		const step = { tick: avg(after, "tick") - avg(before, "tick"), fps: avg(after, "fps") - avg(before, "fps") };
+		steps.push(step);
+		console.log(
+			`  ${String(mark / 60).padStart(3)}:00  tick frame CPU ${avg(before, "tick").toFixed(1)} -> ${avg(after, "tick").toFixed(1)} ms ` +
+				`(${signed(step.tick, 2)}), FPS ${avg(before, "fps").toFixed(1)} -> ${avg(after, "fps").toFixed(1)} (${signed(step.fps, 1)})`
+		);
+	}
+	if (steps.length > 1) {
+		const spread = (key) => {
+			const m = avg(steps, key);
+			return Math.sqrt(steps.reduce((x, r) => x + (r[key] - m) ** 2, 0) / (steps.length - 1) / steps.length);
+		};
+		console.log(
+			`  mean of ${steps.length}: tick frame CPU ${signed(avg(steps, "tick"), 2)} +- ${spread("tick").toFixed(2)} ms, ` +
+				`FPS ${signed(avg(steps, "fps"), 2)} +- ${spread("fps").toFixed(2)} (a fight in a window moves it: read the rows)`
+		);
+	}
 }

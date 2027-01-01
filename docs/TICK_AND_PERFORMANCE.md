@@ -1,7 +1,7 @@
 # A server tick, the calls into our scripts, and what we know about FPS
 
 Two parts. Part 1 is a reference: the order in which the engine calls our functions on one tick, what each one gives
-back, and what happens after they return. Part 2 is the state of the performance work on issue #543 on 2026-12-31:
+back, and what happens after they return. Part 2 is the state of the performance work on issue #543 on 2027-01-01:
 what was measured, what was changed, what was ruled out and what is open.
 
 - The proof for part 1 is section 3 of `docs/frame_tick_report_game244.html` ("How the engine runs the bots every
@@ -156,8 +156,8 @@ What is known:
 What is not known:
 
 - Whether the bots think before or after the rest of the game step inside one tick.
-- What the engine's share consists of, by name. The engine's own profiler switches and an operating-system trace are
-  open items on #543.
+- What the engine's share consists of, by function. An operating-system trace names it by module ("What a CPU trace
+  shows"); the function names need the engine's own profiler switches, an open item on #543.
 
 Sizes, to place our share (headless server, CPU time per tick, 2026-12-29):
 
@@ -187,11 +187,14 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 - The five bots of a team share one script state: every module loaded with `require` (all of `bots/lib`) is team
   memory. The other team has its own copy.
 
-## Part 2: what we know about FPS (issue #543, on 2026-12-31)
+## Part 2: what we know about FPS (issue #543, on 2027-01-01)
 
 ### Words and meters
 
-- **Tick frame**: a frame of the client that also carries a server tick. Its CPU time is the meter in a lobby.
+- **Tick frame**: a frame of the client that also carries a server tick. Its CPU time is the meter in a lobby. The
+  tables from `tools/capture-read.js` give the whole frame's CPU time (21 to 28 ms in game 343); the older reads with
+  the probe take one light frame's drawing out (15 to 22 ms in game 335). A number names which.
+- **Light frame**: a frame between two ticks. It only draws.
 - **Timed script**: the time inside our functions, measured by `Perf.Wrap` around every entry point of part 1.
 - **Engine's share**: the tick less the timed script.
 - **Lobby meter**: a frame capture joined with the per-second probe line `[SHy-PERFSEC]`. It is the only one that
@@ -201,8 +204,11 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 - **The two do not read the same.** For the same bots a lobby tick frame is 6.5 to 8.3 ms longer than a headless tick
   (3.8 to 5.0 ms with idle bots), and the timed script reads 11 to 23% higher in the lobby for the same code and
   heroes. Compare lobby with lobby and headless with headless.
-- **One ms of tick frame is worth about 1.7 FPS** (per game second of one lobby game, 1,530 s: FPS = 51.0 - 1.74 x
-  (tick frame - 17.4 ms), r = -0.96). 60 FPS sits at a tick frame of about 12.2 ms.
+- **One ms of tick frame is worth about 1.75 FPS, once the frame is long.** The FPS follows the whole tick frame's
+  CPU time on one curve, whoever's bots play ("Why a fight drops the FPS with our bots and hardly with Valve's"):
+  60 FPS holds to about 14 ms, a ms costs 0.3 to 1.2 FPS from 14 to 17 ms and 1.6 to 1.8 FPS above that. The fit of
+  one lobby game gave the same slope (1,530 s: FPS = 51.0 - 1.74 x (tick frame - 17.4 ms), drawing taken out, r =
+  -0.96).
 
 ### The three questions
 
@@ -243,29 +249,34 @@ Raw frames of game 335 (lobby, nine bots, 60 minutes; a frame with more than 13.
 | Frames of 45 ms or more | 0.1% | 1.3% |
 | FPS | 51 | 38 |
 
-- An even 60 FPS needs the tick frame under 16.7 ms. Ours is 21 ms from the first minute, so the picture moves at 30
-  long frames a second all game and the short frames only fill the gaps. Late, the short frames go and a fifth of
-  the long ones overflow.
-- The late tick frame of 28 ms, by part: drawing about 7.4 ms, our timed script 4.6, the server's engine work about
-  7 (the headless reading), client-side work per tick about 9. The last one and the drawing are not in any headless
-  game. Rough: the lobby and the headless games had different lineups.
+- 60 FPS holds while the tick frame needs under about 14 ms of CPU (the curve below). Ours is 21 ms from the first
+  minute, so the picture moves at 30 long frames a second all game and the short frames only fill the gaps. Late,
+  the short frames go and a fifth of the long ones overflow.
+- The tick frame by part, from the CPU trace of game 343 ("What a CPU trace shows"): the server module 7.4 to 8.2 ms
+  a tick, the Lua VM 2.9 to 4.2, `client.dll` at most 5, and the engine's shared modules, particles, the interface
+  and Windows the rest. It replaces the first estimate, which put one lobby and one headless game side by side
+  (drawing 7.4, timed script 4.6, server 7, client work per tick 9) and had the client's part too large.
 - The server's part grows without a client too: 5.0 ms a tick in the first ten minutes, 5.8, 6.4 and 6.9 in the next
   three (four headless games of 2026-12-30), and ten idle heroes that give no orders grow by as much (2.7 to 4.7).
-  So the server-side growth is not our orders. Whether our orders cost anything on the client side is not measured.
+  So the server-side growth is not our orders. On the client side the main thread's `client.dll` time is the same
+  with Valve's bots (within 10 ms a second in three matched minutes), but a light frame costs up to 2.4 ms more in
+  our games; whether that is our bots or the heroes of our lineups is open.
 - The 5% of seconds with the lowest FPS are team fights: tick +4.3 ms against their own five minutes, of it engine
-  +3.5 and script +0.8, and the GPU +2.7 ms a frame.
+  +3.5 and script +0.8, and the GPU +2.7 ms a frame. Game 343 reads alike: +3.9 ms and -6.7 FPS in the seconds
+  with three or more heroes hit, +0.46 ms of it timed script (the section on fights below).
 - What a script cut buys: about 1.7 FPS per ms. Two ms less late would move the frames of 34 ms or more only from
   about 21% to about 19% (read off the table of the game's own ten-minute steps), so it helps the FPS number more
-  than the jaggedness.
+  than the jaggedness. Where the jaggedness ends is known from the control game: at 14 to 19 ms of tick frame there
+  were 4 frames of 45 ms or more in 70 minutes, against 1,232 in game 343.
 
 ### Events that move the tick
 
 | Event | What was measured | Is it our script time? |
 |---|---|---|
-| Team fight | Seconds with four or more heroes hit: +2.20 ms a tick, -3.4 FPS (game 314, lobby) | No: +0.05 ms |
+| Team fight | Seconds with four or more heroes hit: +2.20 ms a tick, -3.4 FPS (game 314, lobby). Three or more hit: +3.9 ms, -6.7 FPS (game 343, lobby; -8.0 FPS after minute 40) | Hardly: +0.05 ms (game 314), +0.46 ms (game 343) |
 | Enemy heroes in sight | +0.13 ± 0.03 ms a tick of script per enemy hero the bots see, about 0.5 ms with four in sight (game 314; one game, to be repeated) | Yes, the one event that moves it |
 | Heroes coming out of fog | No hitch in 101 cases (longest frame 41 to 43 ms) | - |
-| Sunrise | Lobby: +1.3 to +2.2 ms a tick, -2.7 to -4.2 FPS (game 314). Headless: no step with ten idle heroes, +0.4 with Valve's bots, +0.9 to +1.6 with ours | No: -0.15 ± 0.17 ms headless |
+| Sunrise | Lobby, ours: +1.3 to +2.2 ms a tick, -2.7 to -4.2 FPS (game 314); +0.9 to +1.7 ms, -1.6 to -3.0 FPS (game 343, five of six sunrises; at the sixth a fight follows). Lobby, Valve's bots: +1.7 ± 0.3 ms, -1.7 ± 0.2 FPS (six sunrises, 2027-01-01). Headless: no step with ten idle heroes, +0.4 with Valve's bots, +0.9 to +1.6 with ours | No: -0.15 ± 0.17 ms headless |
 | The day / night change itself | Three or four frames of 28 to 45 ms within 0.2 s, at sunset and sunrise alike, with nobody playing | No |
 | An empty map | Nine idle bots held 60.0 FPS for 31 minutes; our bots the same evening 54.5 falling to 46.8 FPS | - |
 | The mode a bot is in | Headless, four games: all modes together about 0.3 ms a tick of the engine's share of 6 ms | Outside it, see below |
@@ -383,7 +394,7 @@ Lobby game 343 (2026-12-31, 76 minutes, 9 bots and the maintainer), recordings a
 
 - **The main thread is busy about 80% of every second** in all three (786, 807 and 799 ms a second). Less the
   short frames that is 23 to 24 ms for each of the 30 tick frames a second, and the frame capture of the same game
-  says 21.4 ms (minutes 0 to 10) to 27.2 ms (after minute 50). An even 60 FPS needs 16.7 ms.
+  says 21.4 ms (minutes 0 to 10) to 27.2 ms (after minute 50). 60 FPS holds to about 14 ms.
 
   | main thread, ms a second | minute 10 | minute 30 | minute 48 | per tick |
   |---|---|---|---|---|
@@ -416,8 +427,9 @@ client's own per-tick work are bigger, and the part that grows with game time is
 A control game on 2027-01-01: a Local Host lobby, All Pick, ten of Valve's default bots (Unfair), the maintainer
 spectating, 69.7 minutes, the video settings of game 343, the frame capture and three CPU recordings at game minutes
 10, 30 and 48. Its console has no line of ours. Both captures were read by `node tools/capture-read.js <capture>
-<horn> <end>`, which needs no probe lines: a frame whose CPU time lies above the valley of the CPU-time histogram
-carries a tick. On game 343 it gives the numbers of the read with the probe.
+<horn> <end>` (`--curve` for the per-second tables of the section on fights), which needs no probe lines: a frame
+whose CPU time lies above the valley of the CPU-time histogram carries a tick. On game 343 it gives the numbers of
+the read with the probe.
 
 **The laptop and the video settings are not the ceiling.** With Valve's bots the game ran at 57.7 FPS and had 4
 frames of 45 ms or longer in 70 minutes; game 343 ran at 43.1 FPS and had 1,232.
@@ -475,6 +487,91 @@ One game each, other heroes, ten bots against nine and a human. What it settles:
 and removing the whole timed script would not reach the control's FPS by itself, because about 2 ms sits outside
 the timers and up to 2.4 ms on the light frames.
 
+### Why a fight drops the FPS with our bots and hardly with Valve's
+
+Maintainer, 2027-01-01: "so the clash indeed drop the FPS. is that caused by rendering or lua script?" and "in that
+case why valve default bots has no significant drop?". Game 343 and the control game again, per game second
+(`node tools/capture-read.js ... --curve` prints the curve, the busiest tenth and the sunrise steps of a capture).
+
+**The FPS follows the tick frame's CPU time on one curve, in both games.**
+
+| Tick frame CPU of the second | FPS, Valve's bots | FPS, ours |
+|---|---|---|
+| 12 to 14 ms | 60.0 | - |
+| 14 to 15 | 59.7 | - |
+| 15 to 16 | 59.2 | - |
+| 16 to 17 | 58.4 | - |
+| 17 to 18 | 57.2 | - |
+| 18 to 19 | 55.9 | 56.0 |
+| 19 to 20 | 54.3 | 54.0 |
+| 20 to 21 | 52.6 | 52.2 |
+| 21 to 22 | 50.8 | 50.6 |
+| 24 to 25 | - | 45.2 |
+| 26 to 27 | - | 41.8 |
+| 28 to 29 | - | 38.2 |
+| 30 to 31 | - | 34.7 |
+| 32 to 33 | - | 31.6 |
+
+- Where the games overlap they agree within 0.4 FPS. Nothing else about a game is needed to place its FPS.
+- **Valve's bots sit at 14 to 19 ms**, where the first ms cost nothing and the next ones 0.3 to 1.2 FPS each. Their
+  tick frames last 24 to 29 ms between two pictures and never pass the 33.3 ms slot of a tick.
+- **Ours sit at 24 to 29 ms**, where every ms costs 1.6 to 1.8 FPS and the frame reaches its slot (29 to 33 ms).
+
+**The same event, two prices.**
+
+| | Tick frame CPU | FPS |
+|---|---|---|
+| Sunrise, Valve's bots (six, 90 s after against 90 s before) | +1.7 ± 0.3 ms | -1.7 ± 0.2 |
+| Sunrise, ours (five of six; at 50:00 a fight follows: +4.4 ms, -7.9 FPS) | +0.9 to +1.7 ms, mean +1.4 | -1.6 to -3.0, mean -2.5 |
+| Busiest tenth of seconds against the calmer half of their five minutes, Valve's bots | 15.8 to 18.7 ms (+2.9) | 58.6 to 55.1 (-3.5) |
+| The same, ours | 24.0 to 29.1 ms (+5.1) | 46.1 to 37.2 (-8.9) |
+
+- A sunrise is on the clock in both games, so it needs no labels: about the same work (1.7 and 1.4 ms), 1.7 FPS with
+  Valve's bots and 2.5 with ours, so 1.0 against 1.8 FPS per ms. The first 20 seconds after a sunrise read higher
+  (2.3 to 2.5 ms, -4.1 to -4.4 FPS in game 343).
+- "Busiest tenth" is not "fights": the control has no line of ours to label a fight with, and heroes, seat and
+  camera differ. Our busy seconds cost about 2 ms more than Valve's; the cause is open.
+
+**Inside a fight of ours** (game 343: seconds with three or more heroes damaged by an enemy hero, against the
+seconds of the same five minutes with nobody hit and nobody within 1600 of an enemy hero):
+
+| | Seconds | FPS | Tick frame CPU | Timed script | The rest | GPU a frame |
+|---|---|---|---|---|---|---|
+| Whole game | 337 | -6.7 | +3.9 ms | +0.46 ms | +3.4 ms | +3.5 ms |
+| To minute 40 | 123 | -4.5 | +2.8 | +0.44 | +2.4 | +1.7 |
+| After minute 40 | 214 | -8.0 | +4.5 | +0.47 | +4.1 | +4.5 |
+
+- **Not the graphics card.** Its time on a tick frame is 11 to 15 ms against 25 to 29 ms of CPU, and a light frame
+  lasts about what its CPU takes. One clash lost the most FPS with the GPU below the quiet level.
+- **Timed Lua is 10 to 15% of what a fight adds.** In two short clashes with 8 to 9 enemy heroes in sight it was
+  about half (+1.4 and +1.7 ms of +3.0 and +3.7, 4 and 2 seconds).
+- **The rest is the server's simulation and the client's game logic, not the drawing.** A capture cannot split it,
+  the CPU recordings can: the one at minute 48 holds a fight of 9 seconds (FPS 46.4 to 42.0) beside 39 quiet
+  seconds. Main thread, ms a second, fight less quiet:
+
+  | Module | Quiet | Fight | Change |
+  |---|---|---|---|
+  | `server.dll` | 242 | 262 | +20 |
+  | `client.dll` | 157 | 168 | +12 |
+  | `particles.dll` | 40 | 49 | +10 |
+  | `vscript.dll` (the Lua VM) | 114 | 121 | +7 |
+  | animation and physics | 32 | 39 | +6 |
+  | drawing (scene and render system, materials, graphics driver) | 38 | 35 | -3 |
+  | interface, shared engine modules, Windows | 166 | 162 | -4 |
+  | Main thread, all | 788 | 835 | +47 |
+
+  So of the 47 ms a second that fight added, the server module is 20, the client's game logic and particles 22
+  and the Lua VM 7; the modules that draw did not grow, and the other threads did less drawing, as fewer frames
+  were made. The recording at minute 10 holds a smaller fight (8 seconds, FPS 47.5 to 45.5, 8 quiet seconds
+  to hold it against): +34 ms a second, spread over the server module, the Lua VM, `tier0.dll` and particles (+7 to
+  +9 each). One fight of 9 seconds and one of 8, neither a full team fight.
+- **It is not "what the game would cost anyway".** The server module's part holds the work our bots' orders cause.
+  That needs the same fight with Valve's bots.
+
+So the fights drop our FPS because the steady 6 to 7 ms our bots add on every tick has used up the room under 60
+FPS, and every further ms shows. Cutting Lua only inside fights reaches about 0.5 ms, under 1 FPS; the level on
+every tick (4 to 5 ms of timed script) is worth about 8.
+
 ### What was changed
 
 - **The calm rule** (PR #673, merged 2026-12-30). The heavy part of the item think (item rules, hero spells, dispel,
@@ -529,7 +626,8 @@ A slow game is not always the scripts. Check these first:
   by a reboot. The build was the same.
 - **Out of focus.** The client sleeps when its window is not in front: 16 to 20 FPS there is not load.
 - **Video settings.** They changed on 2026-12-25 (GPU 4.0 to 7.4 ms a frame before, 10.2 to 17.0 after). Frame time
-  and FPS compare only inside one group.
+  and FPS compare only inside one group. They are not the ceiling: with Valve's bots the present settings hold 55 to
+  60 FPS for 70 minutes.
 - **Two games of one build** differ by 7 to 12% in script time. Compare the same heroes, or use the A/B harness.
 
 ### Open
@@ -553,3 +651,7 @@ A slow game is not always the scripts. Check these first:
   not decided); the last-hit damage read could only ask less often, which changes last-hit timing and is a decision
   for the maintainer. Also what the memory from before the horn is.
 - A second traced game, with a recording after minute 60, where the tick frame is longest.
+- A full team fight by module: the two fights the recordings of game 343 caught are small (8 and 9 seconds). More
+  traced games will catch one; a recording cannot be started by hand without leaving the game.
+- Why our busy seconds cost about 2 ms more than Valve's (+5.1 against +2.9 ms): the game of ours with the control's
+  ten heroes answers it together with the light frames.
