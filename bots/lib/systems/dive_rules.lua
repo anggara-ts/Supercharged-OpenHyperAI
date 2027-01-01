@@ -118,6 +118,31 @@ function DiveRules.TowerHoldRun(dist, range, inside, margin, latched)
 	return false, false
 end
 
+-- The latched hold at the top desire (#305 item 4, maintainer decision Q5, 2026-12-29: "while the bot is inside the
+-- tower's zone and no team finish runs, the latched tower hold uses the engine's maximum desire"; no rule about live
+-- enemies near the tower). Game 314 (lobby), t=1255-1258, Bloodseeker at Radiant's top T1: the re-entry latched the
+-- hold (`tower-hold-latch on=1 why=reentry dist=847`), its retreat read 1.10 (`desire=1.10 line=250`), Valve's attack
+-- mode read 1.13 and walked him back in to 610 (`[SHy-FLIP] ... retreat:1.10@1256>attack:1.13@1256>retreat:1.10@1256>
+-- attack:1.13@1257`). The engine has no top desire (desires above 1 are accepted, docs/BOT_API_RUNTIME.md;
+-- BOT_MODE_DESIRE_ABSOLUTE is our own 0.7 step, global_overrides.lua, under the hold's 1.10), so the top is the highest
+-- desire our modes return after the horn (retreat's 2.00; the outpost's 2.5 is a pre-horn hold): above every other
+-- mode desire read in the 322 match logs to date (Valve's attack mode up to 1.71 and Valve's roam 1.82 in `mode=`
+-- reads; our team roam snipe, outpost hero holds and tower defence 1.50, assemble 1.52).
+-- latched: the hold is latched (a re-entry); finish: the team finish is on (DiveRules.TeamFinish: the latch is off
+-- then); dist / zone: the bot's distance to the tower and the hold zone (range + margin); wasTop: the last check
+-- answered true. Inside means as in TowerHoldRun: in the zone, and once in, until zone + HOLD_RELEASE (no top / 1.10
+-- flip at the zone's edge).
+DiveRules.HOLD_TOP_DESIRE = 2.0
+function DiveRules.TowerHoldTop(latched, finish, dist, zone, wasTop)
+	if not latched or finish then
+		return false
+	end
+	if dist < zone then
+		return true
+	end
+	return wasTop == true and dist < zone + DiveRules.HOLD_RELEASE
+end
+
 -- Team finish (maintainer's decision D9 on #159, 2026-11-27: "team finish wins: no latch while 3+ allies push the
 -- same tower. count only healthy bots, unhealthy bots shuld stay away from tower if there are no creeps to deflect
 -- tower attack"). While it is on, a re-entry does not latch the hold and a latched hold acts unlatched (a push pauses
@@ -367,6 +392,19 @@ function DiveRules.HoldWalkJumpOk(herToTower, landToTower, herToHome, landToHome
 	end
 	if landToHome >= herToHome then
 		return false, "home"
+	end
+	return true, nil
+end
+
+-- An initiating jump (the item think's Blink onto a fight target) while a tower hold runs (#305, game 330 t=1341-1342:
+-- Magnus's hold on the Dire top T1 had resumed with him at 1320, outside the zone; attack mode's Blink onto Naga put him
+-- at 474, inside the tower's 700, and he left at 0.33 HP). It goes only when it lands outside the hold's zone (the
+-- tower's range + the hold margin) or no nearer the tower than the bot stands.
+--   herToTower, landToTower   the bot's and the landing point's distance to the hold tower; zone: the hold's zone
+-- Returns ok, why: why = "zone" (the landing is inside the zone and nearer the tower).
+function DiveRules.HoldInitiateOk(herToTower, landToTower, zone)
+	if landToTower < zone and landToTower < herToTower then
+		return false, "zone"
 	end
 	return true, nil
 end

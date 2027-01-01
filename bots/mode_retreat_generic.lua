@@ -1881,6 +1881,12 @@ function GetDesireHelper()
 	if bot._towerChaseHold ~= nil and not bot:IsChanneling() then
 		local holdRun = Retreat.TowerChaseHoldRun()
 		if holdRun > 0 then
+			-- A latched hold with the bot inside the zone and no team finish: the top desire (#305 item 4, maintainer
+			-- decision Q5; DiveRules.TowerHoldTop). Game 314 t=1256: Valve's attack mode at 1.13 outbid the 1.10.
+			local hold = bot._towerChaseHold
+			if hold ~= nil and hold.top == true then
+				return RetreatTag(250, DiveRules.HOLD_TOP_DESIRE)
+			end
 			return RetreatTag(250, BOT_DESIRE_OVERRIDE * 1.1)
 		end
 	end
@@ -2774,6 +2780,7 @@ local function TowerHoldCheck()
 	-- Every end of a hold says why (tower-hold-end why=siege has its own line below). age: seconds since the stop;
 	-- lastDist / lastAgo: the bot's distance to the tower at the last check before (for why=death: where it died).
 	local function logClear(why)
+		hold.clearWhy = why
 		pcall(
 			print,
 			string.format(
@@ -2880,6 +2887,7 @@ local function TowerHoldCheck()
 				activeMode or -1
 			)
 		)
+		hold.clearWhy = "siege"
 		bot._towerChaseHold = nil
 		return 0
 	end
@@ -2941,6 +2949,9 @@ local function TowerHoldCheck()
 	if entered and not hold.finish then
 		hold.latched = true
 	end
+	-- The latched hold at the top desire while the bot is inside the zone and no team finish runs (#305 item 4,
+	-- DiveRules.TowerHoldTop; GetDesireHelper's tag 250 returns it, Retreat.TowerChaseHoldRun prints tower-hold-top).
+	hold.top = DiveRules.TowerHoldTop(hold.latched == true, hold.finish == true, dist, zone, hold.top) or nil
 	-- tower-hold-latch (game 107 fix): one line per re-entry, on=1 when it latched the hold, on=0 why=finish when the
 	-- team finish kept it unlatched (healthy= the allies counted: humans near, bots near and pushing).
 	if entered then
@@ -3030,8 +3041,92 @@ function Retreat.TowerChaseHoldRun()
 		return bot._towerHoldCheckRun or 0
 	end
 	bot._towerHoldCheckAt = now
+	local hold = bot._towerChaseHold
+	local wasTop = hold ~= nil and hold.top == true
 	bot._towerHoldCheckRun = TowerHoldCheck()
+	-- A check that let the bot go (an end, a pause, no run) takes the top desire off too.
+	if hold ~= nil and bot._towerHoldCheckRun <= 0 then
+		hold.top = nil
+	end
+	if wasTop or hold ~= nil and hold.top == true then
+		Retreat.TowerHoldTopTick(hold, wasTop, now)
+	end
 	return bot._towerHoldCheckRun
+end
+-- tower-hold-top (#305 item 4, DiveRules.TowerHoldTop): on=1 when a latched hold takes the top desire, on=0 when it
+-- lets it go (why=out: past the zone + release; finish: a team finish turned on; end:<clear why>: the hold ended;
+-- off: a check that did not run the bot). Change lines only, at most one on=1 per 2 s per bot; an on=0 prints only for
+-- a printed on=1. mode / modeDesire: the mode that walked the bot in and its desire (game 314, Bloodseeker: attack at
+-- 1.13); deeper: how much nearer the tower the bot got after the raise (the effect: about 0 when the hold wins at once);
+-- minDist / range: its closest distance while raised and the tower's attack range. Runs only while a hold is raised:
+-- one distance read per think.
+function Retreat.TowerHoldTopTick(hold, wasTop, now)
+	local on = bot._towerChaseHold == hold and hold.top == true
+	local dist = math.floor(GetUnitToLocationDistance(bot, hold.loc))
+	if on and not wasTop then
+		hold.topSince, hold.topDist, hold.topMin, hold.topLogged = now, dist, dist, nil
+		if now >= (bot._towerHoldTopLogAt or -999) then
+			bot._towerHoldTopLogAt = now + 2
+			hold.topLogged = true
+			local modeDesire = -1
+			pcall(function()
+				modeDesire = bot:GetActiveModeDesire()
+			end)
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tower-hold-top on=1 desire=%.2f stop=%s tower=%s dist=%d zone=%d range=%d left=%.1f hp=%.2f mode=%d modeDesire=%.2f age=%.1f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					DiveRules.HOLD_TOP_DESIRE,
+					tostring(hold.why),
+					tostring(hold.name),
+					dist,
+					math.floor(hold.range + (hold.margin or DiveRules.HOLD_MARGIN)),
+					math.floor(hold.range),
+					hold.untilTime - now,
+					Fu.GetHP(bot),
+					bot:GetActiveMode() or -1,
+					modeDesire or -1,
+					now - (hold.startTime or now)
+				)
+			)
+		end
+		return
+	end
+	if on then
+		hold.topMin = math.min(hold.topMin or dist, dist)
+		return
+	end
+	if hold.topLogged then
+		local why = "off"
+		if bot._towerChaseHold ~= hold then
+			why = "end:" .. tostring(hold.clearWhy or "other")
+		elseif hold.finish then
+			why = "finish"
+		elseif hold.latched then
+			why = "out"
+		end
+		local minDist = math.min(hold.topMin or dist, dist)
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-top on=0 why=%s tower=%s dist=%d held=%.1f deeper=%d minDist=%d range=%d hp=%.2f mode=%d",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				tostring(hold.name),
+				dist,
+				now - (hold.topSince or now),
+				math.max(0, (hold.topDist or dist) - minDist),
+				minDist,
+				math.floor(hold.range),
+				Fu.GetHP(bot),
+				bot:GetActiveMode() or -1
+			)
+		)
+	end
+	hold.topSince, hold.topDist, hold.topMin, hold.topLogged = nil, nil, nil, nil
 end
 -- After a stop: keep out of the tower's range + margin for HOLD_SECONDS (TowerHoldCheck).
 local function StartTowerHold(tower, towerRange, margin, why)

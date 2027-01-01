@@ -849,6 +849,47 @@ T.test("tower hold walk: the jump block reads the hold tower, logs once per 3s a
 	T.ok(guardAt ~= nil and goingAt ~= nil and guardAt < goingAt, "the Jaunt guard runs before the Jaunt rules")
 end)
 
+-- #305 item 2 (game 330 t=1341-1342): Magnus's hold on the Dire top T1 (range 700, zone 900) resumed with him at 1320;
+-- the item think's Blink onto Naga put him at 474 and he left at 0.33 HP.
+T.test("tower hold: no initiating Blink into the hold tower's zone (#305, game 330)", function()
+	local R = rules()
+	local ok, why = R.HoldInitiateOk(1320, 474, 900)
+	T.eq(ok, false, "1320 -> 474: no Blink")
+	T.eq(why, "zone")
+	T.eq((R.HoldInitiateOk(1320, 950, 900)), true, "lands outside the zone")
+	T.eq((R.HoldInitiateOk(600, 750, 900)), true, "inside, but lands farther from the tower")
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_magnataur" })
+	local Walk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+	local bot = GetBot()
+	local towerLoc = Vector(-5275, 6036, 0)
+	bot._loc = Vector(-5275, 6036 - 1320, 0)
+	Stub.time = 1342
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "no hold: the caller decides")
+	bot._towerChaseHold =
+		{ loc = towerLoc, name = "npc_dota_badguys_tower1_top", range = 700, margin = 200, untilTime = 1346.2 }
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), true, "into the zone: blocked")
+	local count = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "blink-initiate-skip why=tower-hold spell=item_blink", 1, true) then
+			count = count + 1
+			T.ok(string.find(line, "dist=1320 land=474 zone=900 left=4.2", 1, true) ~= nil, "the skip line")
+		end
+	end
+	T.eq(count, 1, "one line")
+	bot._towerChaseHold.finish = true
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "a team finish: Blink")
+	bot._towerChaseHold.finish, bot._towerChaseHold.paused = nil, true
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 474, 0), "item_blink"), false, "a paused hold: Blink")
+	bot._towerChaseHold.paused = nil
+	T.eq(Walk.InitiateBlocked(bot, Vector(-5275, 6036 - 1000, 0), "item_blink"), false, "outside the zone: Blink")
+	-- The item think's Blink onto a fight target asks first.
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	local at = string.find(src, 'Usage.LogBlinkInitiate("blink-initiate"', 1, true)
+	local guard = string.find(src, 'tower_hold_walk").InitiateBlocked(', 1, true)
+	T.ok(at ~= nil and guard ~= nil and guard < at and at - guard < 600, "the guard is on the blink-initiate")
+end)
+
 T.test("tower chase: enemy backup near vetoes a kill or a committed kill (live game e49033b, 15:22)", function()
 	local R = rules()
 	-- Techies on Undying under Dire's bottom T1, t=923: the tower-dive gate counted 2 other enemy heroes near.
@@ -873,4 +914,36 @@ T.test("tower chase: enemy backup near vetoes a kill or a committed kill (live g
 	T.eq(why, "not-killable", "no kill: the reason stays not-killable")
 	act, why = R.TowerChaseDecision(situation({ teamDamage = 950, botHealth = 450, backup = 1 }))
 	T.eq(why, "low-hp", "low HP comes first")
+end)
+
+T.test("tower hold top: a latched hold inside the zone outbids attack (#305, game 314, Bloodseeker)", function()
+	local R = rules()
+	-- Radiant's top T1: range 700, zone 900, released at 1050.
+	local zone = 700 + R.HOLD_MARGIN
+	-- t=1255 the re-entry at 847 latched the hold: the top desire, above Valve's attack mode (1.13).
+	local hold = { inside = false, untilTime = 1252 + R.HOLD_SECONDS, why = "backup" }
+	local _, run = holdStep(R, hold, 1255, 847, false)
+	T.eq(run, true, "re-entry: run")
+	T.eq(hold.latched, true, "re-entry latches")
+	local top = R.TowerHoldTop(hold.latched, hold.finish, 847, zone, nil)
+	T.eq(top, true, "latched and inside the zone: top")
+	T.ok(R.HOLD_TOP_DESIRE > 1.13 * 1.1, "top above attack's 1.13, also at the running mode's 1.1x")
+	T.ok(R.HOLD_TOP_DESIRE >= 1.82, "top at or above the highest other mode read in the logs (Valve's roam 1.82)")
+	-- Walking out: kept to zone + release, then the 1.10 hold again (no top / 1.10 flip at the zone's edge).
+	top = R.TowerHoldTop(true, false, 960, zone, top)
+	T.eq(top, true, "between the zone and the release, raised before: kept")
+	top = R.TowerHoldTop(true, false, 1060, zone, top)
+	T.eq(top, false, "past the release: off")
+	T.eq(R.TowerHoldTop(true, false, 960, zone, top), false, "between the zone and the release from outside: off")
+	-- t=1258 attack walked him back to 610: inside the zone again, top again.
+	T.eq(R.TowerHoldTop(true, false, 610, zone, false), true, "back inside: top")
+	-- The team finish (decision D9) and an unlatched hold keep the old desire.
+	T.eq(R.TowerHoldTop(true, true, 610, zone, true), false, "team finish on: no top")
+	T.eq(R.TowerHoldTop(false, false, 610, zone, nil), false, "the stop's own run (not latched): no top")
+	T.eq(R.TowerHoldTop(nil, nil, 610, zone, nil), false, "no latch read: no top")
+	-- The retreat file returns it from tag 250 and prints the change lines.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "RetreatTag(250, DiveRules.HOLD_TOP_DESIRE)", 1, true) ~= nil, "tag 250 returns the top")
+	T.ok(string.find(src, "tower-hold-top on=1 desire=%.2f", 1, true) ~= nil, "raise line")
+	T.ok(string.find(src, "tower-hold-top on=0 why=%s", 1, true) ~= nil, "drop line")
 end)

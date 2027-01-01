@@ -200,6 +200,42 @@ local function NoteThink(bot, walk, now, ordered)
 	end
 end
 
+-- tower-hold-walk-closer (#305 item 2, a diagnostic; game 330 t=1342-1347: after the top desire came on at 474, Magnus
+-- got to 240 from the Dire top T1 with byWalk=234, the walk-out's own order): once per walk-out, the first think its own
+-- order took the bot nearer. order= path (Action_MoveToLocation: the engine's path, which can bend past the tower) or
+-- direct (Action_MoveDirectly, after a stall); goal= the order's kind (lane | fountain | away) and point; goalDist= the
+-- goal's distance to the tower; gain= how much nearer this think.
+-- [SHy-RETREAT] t= <hero> tower-hold-walk-closer order= goal= at= to= dist= gain= goalDist= tower=
+function TowerHoldWalk.LogWalkCloser(bot, walk, dist)
+	if walk.walkCloserLogged or walk.goalAt == nil then
+		return
+	end
+	walk.walkCloserLogged = true
+	local hold = bot._towerChaseHold
+	local towerLoc = hold ~= nil and hold.loc or nil
+	local goalDist = towerLoc ~= nil and math.sqrt((walk.goalAt.x - towerLoc.x) ^ 2 + (walk.goalAt.y - towerLoc.y) ^ 2)
+		or -1
+	local botLoc = bot:GetLocation()
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-closer order=%s goal=%s at=%.0f,%.0f to=%.0f,%.0f dist=%d gain=%d goalDist=%d tower=%s",
+			DotaTime(),
+			HeroName(bot),
+			walk.direct and "direct" or "path",
+			tostring(walk.goalKind),
+			botLoc.x,
+			botLoc.y,
+			walk.goalAt.x,
+			walk.goalAt.y,
+			math.floor(dist),
+			math.floor((walk.lastDist or dist) - dist),
+			math.floor(goalDist),
+			tostring(walk.name)
+		)
+	)
+end
+
 -- A jump to a point during the walk-out (#12, game 242 t=1456: Puck's Jaunt to her Orb put her 300 nearer the tower):
 -- true when it would not land the bot both farther from the hold tower and nearer our fountain
 -- (DiveRules.HoldWalkJumpOk), so the caller gives no order. False with no walk-out, no hold spot or no landing point
@@ -209,6 +245,46 @@ end
 -- homeGain: how much nearer our fountain it is. One of them is 0 or less on every line. wanted: the caller's own rule
 -- would have cast it (1) or not (0); flags: the caller's inputs to that rule, as text.
 TowerHoldWalk.JUMP_LOG_SECONDS = 3
+-- An initiating jump while a tower hold runs, walk-out or not (DiveRules.HoldInitiateOk; #305, game 330 t=1342: the
+-- item think's Blink onto Naga took Magnus from 1320 to 474 from the hold tower). true: the caller gives no order.
+-- [SHy-ITEM] t= <hero> blink-initiate-skip why=tower-hold spell= tower= dist= land= zone= left= hp=, at most once per
+-- JUMP_LOG_SECONDS per bot. Reads: two distances, only while a hold runs and the caller would jump.
+function TowerHoldWalk.InitiateBlocked(bot, landAt, spell)
+	local hold = bot._towerChaseHold
+	if hold == nil or hold.loc == nil or hold.range == nil or landAt == nil then
+		return false
+	end
+	-- A team finish of that tower or a push that paused the hold lets the bot in (TowerHoldCheck): no block.
+	if hold.finish == true or hold.paused == true then
+		return false
+	end
+	local dist = GetUnitToLocationDistance(bot, hold.loc)
+	local land = math.sqrt((landAt.x - hold.loc.x) ^ 2 + (landAt.y - hold.loc.y) ^ 2)
+	local zone = hold.range + (hold.margin or DiveRules.HOLD_MARGIN)
+	if DiveRules.HoldInitiateOk(dist, land, zone) then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._towerHoldInitiateLogAt or -999) then
+		bot._towerHoldInitiateLogAt = now + TowerHoldWalk.JUMP_LOG_SECONDS
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s blink-initiate-skip why=tower-hold spell=%s tower=%s dist=%d land=%d zone=%d left=%.1f hp=%.2f",
+				now,
+				HeroName(bot),
+				tostring(spell),
+				tostring(hold.name),
+				math.floor(dist),
+				math.floor(land),
+				math.floor(zone),
+				(hold.untilTime or now) - now,
+				bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+			)
+		)
+	end
+	return true
+end
 function TowerHoldWalk.JumpBlocked(bot, landAt, spell, wanted, flags)
 	local walk = bot._towerHoldWalk
 	local hold = bot._towerChaseHold
@@ -392,7 +468,10 @@ function TowerHoldWalk.Step(bot)
 	local dist = GetUnitToLocationDistance(bot, hold.loc)
 	-- #419 item 4: what moved the bot nearer since the last think (byShove= / byRefused= / byGlyph= / byWalk=).
 	if walk ~= nil then
-		TowerHoldWalk.NoteCloser(bot, walk, dist, DotaTime())
+		local closerKind = TowerHoldWalk.NoteCloser(bot, walk, dist, DotaTime())
+		if closerKind == "walk" then
+			TowerHoldWalk.LogWalkCloser(bot, walk, dist)
+		end
 	end
 	local okRadius, towerRadius = pcall(function()
 		return tower:GetBoundingRadius()
@@ -495,6 +574,7 @@ function TowerHoldWalk.Step(bot)
 		)
 	end
 	walk.direct = stalled
+	walk.goalAt, walk.goalKind = goal, kind
 	local canMove = CanMove(bot)
 	NoteThink(bot, walk, now, canMove)
 	if not canMove then
