@@ -135,6 +135,7 @@ local function ConsiderChainFrostSpread()
 	-- Log only (#543): the cast callback's view of the same Chain Frost, for sinceCast= below.
 	local Reads = require(GetScriptDirectory() .. "/lib/systems/projectile_reads")
 	Reads.ChainFrostListen()
+	Reads.ChainFrostTrack(bot)
 	local ok, frostTarget = pcall(ChainFrostNear)
 	if not ok or frostTarget == nil then
 		return false

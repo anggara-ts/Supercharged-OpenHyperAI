@@ -39,6 +39,12 @@
 --              nearest to loc> dist= level=<the caster's level, ? when unreadable> unlimited=<yes|no|?: whether the
 --              caster has trained special_bonus_unique_lich_5, ? when the talent could not be read>
 --     the cast callback reported a Chain Frost of the other team (log only, see ChainFrostListen below).
+--   [SHy-PROJ] t= <radiant|dire> chain-frost-result cast=<its game time> heroes=<our heroes that carried the slow>
+--              maxHeroes=<most at once> heroSeconds=<hero seconds of slow> maxCreeps= frostbound=<samples with a
+--              Frostbound carrier> lasted=<s from the cast to the last carrier seen> samples=
+--     what that Chain Frost did to the team, from the modifiers alone: the measure a new rule is compared by.
+--   [SHy-PROJ] t= <hero> chain-frost-own-cast cooldown=
+--     this bot's own Chain Frost went on cooldown: counts the casts without the callback.
 -- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
 -- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
 local ProjectileReads = {}
@@ -443,14 +449,17 @@ ProjectileReads.CHAIN_FROST_BOUND = "modifier_lich_chainfrost_frostbound"
 ProjectileReads.CHAIN_FROST_UNLIMITED = "special_bonus_unique_lich_5"
 
 -- Pure: tests read it. How many living units of `units` that `near(unit)` accepts carry the slow, and how many
--- Frostbound. A unit that cannot be read is skipped.
-function ProjectileReads.CountChainFrostMarks(units, near)
+-- Frostbound. A unit that cannot be read is skipped. `names` (optional) gets the unit name of every slowed one.
+function ProjectileReads.CountChainFrostMarks(units, near, names)
 	local slowed, bound = 0, 0
 	for _, unit in pairs(units or {}) do
 		pcall(function()
 			if unit ~= nil and not unit:IsNull() and unit:IsAlive() and near(unit) then
 				if unit:HasModifier(ProjectileReads.CHAIN_FROST_SLOW) then
 					slowed = slowed + 1
+					if names ~= nil then
+						names[unit:GetUnitName()] = true
+					end
 				end
 				if unit:HasModifier(ProjectileReads.CHAIN_FROST_BOUND) then
 					bound = bound + 1
@@ -473,6 +482,109 @@ function ProjectileReads.ChainFrostMarksNear(bot, range)
 	return heroSlowed, heroBound, creepSlowed + otherSlowed, creepBound + otherBound
 end
 
+-- What a Chain Frost did to the team (#543), from the modifiers alone, so a rule that answers it differently can be
+-- compared with this one: the heroes that carried the slow, the most at once, the hero seconds of slow, and how
+-- long after the cast a unit still carried the slow or Frostbound. Followed from the cast the callback reported,
+-- sampled at most every 0.1 s by whichever bot's outpost desire runs (ChainFrostTrack), closed once no unit has
+-- carried a mark for CHAIN_FROST_RESULT_AFTER seconds.
+ProjectileReads.CHAIN_FROST_RESULT_AFTER = 4
+
+local chainFrostResult = nil
+
+-- Pure: tests read it.
+function ProjectileReads.FormatChainFrostResult(now, teamName, result)
+	local heroes = 0
+	for _ in pairs(result.names) do
+		heroes = heroes + 1
+	end
+	return string.format(
+		"[SHy-PROJ] t=%.1f %s chain-frost-result cast=%.1f heroes=%d maxHeroes=%d heroSeconds=%.1f maxCreeps=%d"
+			.. " frostbound=%d lasted=%.1f samples=%d",
+		now,
+		teamName,
+		result.castAt,
+		heroes,
+		result.maxHeroes,
+		result.heroSeconds,
+		result.maxCreeps,
+		result.bound,
+		(result.carrierAt or result.castAt) - result.castAt,
+		result.samples
+	)
+end
+
+local function CloseChainFrostResult(now, team)
+	if chainFrostResult == nil then
+		return
+	end
+	local result = chainFrostResult
+	chainFrostResult = nil
+	pcall(function()
+		print(ProjectileReads.FormatChainFrostResult(now, team == TEAM_RADIANT and "radiant" or "dire", result))
+	end)
+end
+
+local function Always()
+	return true
+end
+
+-- This bot's own Chain Frost going on cooldown: a count of casts that does not come from the cast callback, to
+-- compare the other team's chain-frost-cast lines with.
+local function WatchOwnChainFrost(bot, now)
+	if bot._chainFrostOwnAsked == nil then
+		bot._chainFrostOwnAsked = true
+		pcall(function()
+			bot._chainFrostOwn = bot:GetAbilityByName(ProjectileReads.CHAIN_FROST_SPELL)
+		end)
+	end
+	local ability = bot._chainFrostOwn
+	if ability == nil then
+		return
+	end
+	pcall(function()
+		local cooldown = ability:GetCooldownTimeRemaining()
+		local last = bot._chainFrostOwnCooldown or 0
+		bot._chainFrostOwnCooldown = cooldown
+		if cooldown > last + 1 then
+			print(string.format("[SHy-PROJ] t=%.1f %s chain-frost-own-cast cooldown=%.1f", now, HeroName(), cooldown))
+		end
+	end)
+end
+
+-- Called from the outpost mode's desire of every living bot (log only).
+function ProjectileReads.ChainFrostTrack(bot)
+	if not logOn then
+		return
+	end
+	local now = DotaTime()
+	WatchOwnChainFrost(bot, now)
+	local result = chainFrostResult
+	if result == nil or now - result.lastAt < 0.1 then
+		return
+	end
+	local step = math.min(now - result.lastAt, 0.5)
+	result.lastAt = now
+	result.samples = result.samples + 1
+	local heroes, heroBound =
+		ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_HEROES), Always, result.names)
+	local creeps, creepBound = ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_CREEPS), Always)
+	local others, otherBound = ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_OTHER), Always)
+	creeps = creeps + others
+	local bound = heroBound + creepBound + otherBound
+	result.heroSeconds = result.heroSeconds + heroes * step
+	result.maxHeroes = math.max(result.maxHeroes, heroes)
+	result.maxCreeps = math.max(result.maxCreeps, creeps)
+	if bound > 0 then
+		result.bound = result.bound + 1
+	end
+	if heroes + creeps + bound > 0 then
+		result.carrierAt = now
+	end
+	if now - (result.carrierAt or result.castAt) >= ProjectileReads.CHAIN_FROST_RESULT_AFTER then
+		CloseChainFrostResult(now, OurTeam())
+	end
+end
+
 local function OnChainFrostCast(cast)
 	local team = OurTeam()
 	local found = ProjectileReads.ChainFrostCastOf(cast, team)
@@ -484,6 +596,10 @@ local function OnChainFrostCast(cast)
 	if not logOn then
 		return
 	end
+	-- A cast still being followed ends here: its result prints before the new one starts.
+	CloseChainFrostResult(now, team)
+	chainFrostResult = { castAt = now, lastAt = now, names = {}, maxHeroes = 0, heroSeconds = 0, maxCreeps = 0 }
+	chainFrostResult.bound, chainFrostResult.samples = 0, 0
 	local nearest, nearestDist = nil, nil
 	if found.x ~= nil then
 		pcall(function()

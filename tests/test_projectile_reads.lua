@@ -417,3 +417,106 @@ T.test("chain frost marks: the slow and Frostbound are counted on living units i
 	T.eq(slowed, 0)
 	T.eq(bound, 0)
 end)
+
+T.test("chain frost result: what a cast did to the team, from the modifiers, one line per cast (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	local theirs = GetOpposingTeam()
+	T.eq(
+		Reads.FormatChainFrostResult(20, "dire", {
+			castAt = 10,
+			carrierAt = 15.5,
+			names = { a = true, b = true },
+			maxHeroes = 2,
+			heroSeconds = 6.3,
+			maxCreeps = 1,
+			bound = 3,
+			samples = 40,
+		}),
+		"[SHy-PROJ] t=20.0 dire chain-frost-result cast=10.0 heroes=2 maxHeroes=2 heroSeconds=6.3 maxCreeps=1"
+			.. " frostbound=3 lasted=5.5 samples=40"
+	)
+
+	local listener = nil
+	package.loaded[GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker"] = {
+		AddCastListener = function(fn)
+			listener = fn
+		end,
+	}
+	Reads.ChainFrostListen()
+	local bot = GetBot()
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-result"), 0, "no cast: nothing is followed")
+
+	local cast = { spell = "lich_chain_frost", team = theirs, heroName = "npc_dota_hero_lich" }
+	listener(cast)
+	-- Two heroes carry the slow for a second, one of them for a second more, then nobody.
+	local first, second = GetTeamMember(1), GetTeamMember(2)
+	local slowed = { [first] = true, [second] = true }
+	for _, member in ipairs({ first, second }) do
+		member.HasModifier = function(self, name)
+			return name == "modifier_lich_chainfrost_slow" and slowed[self] == true
+		end
+	end
+	for _ = 1, 5 do
+		T.stub.time = T.stub.time + 0.2
+		Reads.ChainFrostTrack(bot)
+		Reads.ChainFrostTrack(bot) -- the same moment again: not a second sample
+	end
+	slowed[second] = nil
+	for _ = 1, 5 do
+		T.stub.time = T.stub.time + 0.2
+		Reads.ChainFrostTrack(bot)
+	end
+	slowed[first] = nil
+	T.eq(#lines("chain-frost-result"), 0, "still followed while a hero carries the slow")
+	for _ = 1, 20 do
+		T.stub.time = T.stub.time + 0.5
+		Reads.ChainFrostTrack(bot)
+		if #lines("chain-frost-result") > 0 then
+			break
+		end
+	end
+	local result = lines("chain-frost-result")
+	T.eq(#result, 1, "the result prints once nobody has carried a mark for 4 s")
+	T.ok(
+		string.find(
+			result[1],
+			"cast=600.0 heroes=2 maxHeroes=2 heroSeconds=3.0 maxCreeps=0 frostbound=0 lasted=2.0",
+			1,
+			true
+		) ~= nil,
+		result[1]
+	)
+	T.stub.time = T.stub.time + 5
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-result"), 1, "closed: nothing more")
+
+	-- A second cast while one is still followed closes the first at once.
+	listener(cast)
+	listener(cast)
+	result = lines("chain-frost-result")
+	T.eq(#result, 2)
+	T.ok(string.find(result[2], "heroes=0 maxHeroes=0", 1, true) ~= nil, result[2])
+end)
+
+T.test("chain frost own cast: a bot's own Chain Frost going on cooldown is counted (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	local bot = GetBot()
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-own-cast"), 0, "a hero without the spell")
+	local cooldown = 0
+	bot._chainFrostOwn = {
+		GetCooldownTimeRemaining = function()
+			return cooldown
+		end,
+	}
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-own-cast"), 0, "ready: no line")
+	cooldown = 100
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-own-cast"), 1)
+	T.ok(string.find(lines("chain-frost-own-cast")[1], "lina chain-frost-own-cast cooldown=100.0", 1, true) ~= nil)
+	cooldown = 99
+	Reads.ChainFrostTrack(bot)
+	T.eq(#lines("chain-frost-own-cast"), 1, "counting down: no new line")
+end)
