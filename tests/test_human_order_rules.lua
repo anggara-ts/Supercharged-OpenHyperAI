@@ -3513,7 +3513,21 @@ T.test("human orders: a Tormentor request skips a push group of 4+ (#518, 2027-0
 		cands[i] = { id = i, dist = 9000, state = state, core = i <= 2 }
 	end
 	cands[5] = { id = 5, dist = 6000, state = "ok" }
-	local obey = R.PickResponders("tormentor", cands, R.Need("tormentor", {}), { tier = "ask" })
+	local obey, _, _, decisions = R.PickResponders("tormentor", cands, R.Need("tormentor", {}), { tier = "ask" })
 	T.eq(#obey, 1, "only the free bot")
 	T.eq(obey[1], 5, "the free bot")
+	-- The free bot answers the human: the request goes with him (the pushers stay; no refusal line).
+	T.eq(R.Available(decisions), 1, "one available")
+	local ask = { now = 2069, aliveAllies = 5, available = R.Available(decisions), enemiesNear = 0 }
+	T.eq(R.Check("tormentor", "ask", ask), "go", "checked: go")
+	T.eq(R.Verdict("go", #obey, 0, "tormentor"), "go", "the free bot goes")
+	-- All five in the group: nobody is free, the request is refused and the refuser says "Pushing top".
+	cands[5].state = state
+	obey, _, _, decisions = R.PickResponders("tormentor", cands, R.Need("tormentor", {}), { tier = "ask" })
+	T.eq(#obey, 0, "nobody goes")
+	ask.available = R.Available(decisions)
+	T.eq(select(2, R.Check("tormentor", "ask", ask)), "nobody-free", "refused: nobody free")
+	T.eq(R.RefusalKey("nobody-free", { key = R.RefuserKey(state, "ignore", "push-top") }), "busy-push", "Pushing top")
+	-- A repeated (forced) ping still takes them (Rules.ForceAnswer reads no busy state).
+	T.eq(R.ForceAnswer({ state = state, hp = 0.9 }), "obey", "forced: they go")
 end)

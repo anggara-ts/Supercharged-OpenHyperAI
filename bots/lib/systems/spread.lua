@@ -8,7 +8,8 @@
 --     (docs/BOT_API_RUNTIME.md), so the module table is the team's. It reads the five team members (GetTeamMember);
 --     while a hold-back runs, one IsLocationPassable for the follower's spot and two lane points per new lane cell
 --     (LaneAxis); the enemy draft once; per second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell
---     heroes in it, and their spell's state from enemy_spell_tracker.lua (a table read). No unit list scan.
+--     heroes in it, and their spell's state from enemy_spell_tracker.lua (a table read). No unit list scan (the
+--     Tormentor skip line's building name scans the enemy buildings once, when that line prints).
 --   * When a hold could start: the supports' ability slots (SupportReach), at most every REACH_TTL per bot.
 --   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep, Spread.PushHold) and reads
 --     its spot.
@@ -1527,7 +1528,11 @@ function Spread.TormentorSkip(bot, callDue)
 	bot._tormentorPushSkipAt = bot._tormentorPushSkipAt or now
 	if callDue and not bot._tormentorPushSkipLogged then
 		bot._tormentorPushSkipLogged = true
-		local okName, building = pcall(BuildingAt, rec.sx or 0, rec.sy or 0)
+		-- One building scan per pass's record, only when a line prints (the bots of one wait print in the same pass).
+		if rec.name == nil then
+			local okName, building = pcall(BuildingAt, rec.sx or 0, rec.sy or 0)
+			rec.name = okName and tostring(building) or "-"
+		end
 		pcall(
 			print,
 			string.format(
@@ -1535,7 +1540,7 @@ function Spread.TormentorSkip(bot, callDue)
 				now,
 				ShortName(bot),
 				rec.n or 0,
-				okName and tostring(building) or "-",
+				rec.name,
 				Spread.LANE_NAMES[rec.lane or -1] or tostring(rec.lane),
 				member and "yes" or "no",
 				bot.tormentor_state == true and "on" or "off"
