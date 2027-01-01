@@ -30,7 +30,10 @@ local function load()
 		end,
 	}
 	package.loaded[GetScriptDirectory() .. FROST] = nil
-	return require(GetScriptDirectory() .. FROST), hook
+	local ChainFrost = require(GetScriptDirectory() .. FROST)
+	-- In a game the first outpost desire of a bot adds the listener (ChainFrost.Consider).
+	ChainFrost.Listen()
+	return ChainFrost, hook
 end
 
 local function lines(text)
