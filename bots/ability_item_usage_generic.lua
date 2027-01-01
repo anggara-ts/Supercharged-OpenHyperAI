@@ -5507,8 +5507,30 @@ function Usage.TryConsumeEdda()
 	bot:Action_UseAbility(item)
 	return true
 end
+-- An ally running away: a bot in its retreat, an ally channelling a TP, or (a human, who has no bot mode) one moving
+-- away from the nearest enemy hero (its spot 0.5s ahead is farther from him). #676, maintainer 2026-12-31: "supports
+-- can also use glimmer to save running ally".
+function Usage.AllyRunningAway(ally, enemies)
+	if Fu.IsRetreating(ally) or ally:HasModifier("modifier_teleporting") then
+		return true
+	end
+	if ally:IsBot() then
+		return false
+	end
+	local nearest, nearestDist = nil, 99999
+	for _, enemy in pairs(enemies or {}) do
+		if Fu.IsValidHero(enemy) then
+			local dist = GetUnitToUnitDistance(ally, enemy)
+			if dist < nearestDist then
+				nearest, nearestDist = enemy, dist
+			end
+		end
+	end
+	return nearest ~= nil and GetUnitToLocationDistance(nearest, ally:GetExtrapolatedLocation(0.5)) > nearestDist + 50
+end
 Usage.ConsiderItemDesire["item_glimmer_cape"] = function(item)
-	local castRange = 800 + castRangeBonus
+	-- items.txt item_glimmer_cape AbilityCastRange 600 (read through the API; this read 800 before #676).
+	local castRange = (item:GetCastRange() or 600) + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -5552,11 +5574,28 @@ Usage.ConsiderItemDesire["item_glimmer_cape"] = function(item)
 			then
 				local allyNearbyEnemyTowers = ally:GetNearbyTowers(888, true)
 				if #allyNearbyEnemyTowers == 0 then
+					-- #676: a running ally includes one in a TP and a human running away (Usage.AllyRunningAway).
 					if
 						Fu.GetHP(ally) < 0.35 + 0.05 * #nearbyEnemies
-						and Fu.IsRetreating(ally)
 						and ally:WasRecentlyDamagedByAnyHero(4.0)
+						and Usage.AllyRunningAway(ally, nearbyEnemies)
 					then
+						if DotaTime() >= (bot._glimmerSaveLogAt or -999) then
+							bot._glimmerSaveLogAt = DotaTime() + 3
+							pcall(
+								print,
+								string.format(
+									"[SHy-ITEM] t=%.0f %s glimmer why=save-ally ally=%s tp=%s human=%s hp=%.2f dist=%.0f",
+									DotaTime(),
+									(string.gsub(botName, "npc_dota_hero_", "")),
+									(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+									ally:HasModifier("modifier_teleporting") and "yes" or "no",
+									ally:IsBot() and "no" or "yes",
+									Fu.GetHP(ally),
+									GetUnitToUnitDistance(bot, ally)
+								)
+							)
+						end
 						hEffectTarget = ally
 						castReason = "保护队友撤退:" .. Fu.Chat.GetNormName(hEffectTarget)
 						return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
@@ -13794,6 +13833,20 @@ function Usage.StopDeflectChase()
 		return false
 	end
 	bot._deaggroCreep = nil
+	-- A channel that started after the deflect order (a TP in the 0.15 s before this stop) must not be cleared: drop
+	-- the chase and leave the channel running (#378, maintainer 2026-12-13: "skip deflect when channeling").
+	if bot:IsChanneling() then
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-stop-skip why=channel after=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				elapsed
+			)
+		)
+		return false
+	end
 	if not bot:IsAlive() or not Fu.IsValid(creep) then
 		return false
 	end
@@ -14919,6 +14972,12 @@ function Usage.DeflectTowerAggro()
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == bot then
+			-- No order while he channels (#378 game 136, t=1403): the attack order ends the channel. Keeper's retreat TP
+			-- (cast t=1400, 3s) had not landed when a deflect was ordered at t=1403; he died at the TP spot at t=1404.
+			if bot:IsChanneling() then
+				Usage.LogDeflectSkip(tower, "channel")
+				return false
+			end
 			-- A Glyphed tower (#12, game 091 t=1657: Wraith King's deflect inside the bottom T2's multishot ended
 			-- still-on-me): the multishot hits 5 more targets, so moving its aggro to a creep does not take it off the
 			-- bot. Push mode walks out on its own. Outside push, Usage.LeaveGlyphedTower walks out (game 092: this
@@ -16092,6 +16151,19 @@ function ItemUsageThink()
 				string.format("[SHy-CORNERED] t=%.0f %s last-will error=%s", DotaTime(), botName, tostring(willCast))
 			)
 		elseif okWill and willCast then
+			_perfDone()
+			return
+		end
+	end
+	-- TP cut (#676): a TP the enemy heroes would kill the bot in before it lands is stopped and he walks home
+	-- (bots/lib/systems/tp_cut.lua). After the last will (its save cast breaks a TP first) and hold_still (Rupture).
+	do
+		local okCut, cut = pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cut").Tick, bot)
+		if not okCut and not bot._tpCutErr then
+			-- Once per bot: a broken hook would silently drop every cut.
+			bot._tpCutErr = true
+			pcall(print, string.format("[SHy-TP] t=%.0f %s tp-cut-error error=%s", DotaTime(), botName, tostring(cut)))
+		elseif okCut and cut then
 			_perfDone()
 			return
 		end
