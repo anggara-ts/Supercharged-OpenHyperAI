@@ -86,8 +86,8 @@ local function RefreshNearby()
 					then
 						nearby.enemyNearbyExtra = nearby.enemyNearbyExtra + 1
 					end
-					-- A tower's damage and attack speed from the game files (#348), never the engine; a name with no
-					-- tier (a watch tower) reads none.
+					-- A tower's damage from the game files (#348) and its attack speed through Fu.TowerValues (the
+					-- engine's while seen, the table's in fog); a name with no tier (a watch tower) reads none.
 					if Fu.TowerValues.TierFromName(unitName) ~= nil then
 						local towerDamage = bot:GetActualIncomingDamage(
 							Fu.TowerValues.Damage(unit) * Fu.TowerValues.AttackSpeed(unit) * 5.0,

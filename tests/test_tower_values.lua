@@ -1,6 +1,7 @@
--- bots/lib/systems/tower_values.lua (#348): a tower's damage, attack speed and seconds per attack come from the game
--- files (GameValues.Tower), never from the engine (GetAttackDamage on an unseen enemy tower is refused). One probe per
--- tower name, only while the tower is seen, reads the engine once for the log.
+-- bots/lib/systems/tower_values.lua (#348): a tower's damage comes from the game files (GameValues.Tower), never from
+-- the engine (GetAttackDamage on an unseen enemy tower is refused). Its attack speed is the engine's while the tower is
+-- seen (decision D6, 2027-01-02: Bloodlust / Assault Cuirass), read once per tower per frame, the table's in fog. One
+-- probe per tower name, only while the tower is seen, reads the engine once for the log.
 local T = ...
 
 local function load()
@@ -182,4 +183,166 @@ T.test("tower values: a hit on a tower in fog uses the game-file armor", functio
 	T.eq(table.concat(glyphed._reads, ","), "incoming,armor")
 	local noTier = hitTower("npc_dota_watch_tower", false)
 	T.eq(TowerValues.HitOn(noTier, 100), 100, "no listed tier in fog: armor 0")
+end)
+
+-- Decision D6 (goodnight 2027-01-02, #537 item 2): a seen tower's attack speed is the engine's, so a buff or an aura
+-- counts. Game 387 t=2017: badguys_tower2_top read apiSpeed=1.450 (Ogre Magi's Bloodlust, +35) and apiRate=0.621;
+-- game 388 t=4072: badguys_tower3_top 1.400 (Assault Cuirass aura, +30) and 0.643.
+
+-- A stub tower whose engine speed is speedFn() (GetSecondsPerAttack: 0.9 over it, as the engine read on every probe).
+local function speedTower(name, speedFn, seen)
+	local tower = newTower(name, seen ~= false)
+	tower._speedReads = 0
+	tower.GetAttackSpeed = function()
+		tower._speedReads = tower._speedReads + 1
+		return speedFn()
+	end
+	tower.GetAttackDamage = function()
+		return 172
+	end
+	tower.GetSecondsPerAttack = function()
+		local speed = speedFn()
+		return type(speed) == "number" and 0.9 / speed or 0
+	end
+	return tower
+end
+
+local function linesWith(word)
+	local lines = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "[SHy-API]", 1, true) and string.find(line, word, 1, true) then
+			lines[#lines + 1] = line
+		end
+	end
+	return lines
+end
+
+T.test("tower values: a buffed seen tower reads the engine's speed (game 387 Bloodlust)", function()
+	local TowerValues, GameValues = load()
+	local tower = speedTower("npc_dota_badguys_tower2_top", function()
+		return 1.45
+	end)
+	T.eq(TowerValues.Damage(tower), 172, "damage stays the table's")
+	T.near(TowerValues.AttackSpeed(tower), 1.45, 1e-9, "the engine's speed")
+	T.near(TowerValues.SecondsPerAttack(tower), GameValues.Tower[2].AttackRate / 1.45, 1e-9, "0.9 / 1.45")
+	T.near(TowerValues.SecondsPerAttack(tower), 0.621, 0.001, "the engine's own interval in game 387")
+	T.near(TowerValues.UnitSecondsPerAttack(tower), 0.9 / 1.45, 1e-9, "through UnitSecondsPerAttack")
+	T.near(TowerValues.TableSecondsPerAttack(2), 0.9 / 1.1, 1e-9, "the table's interval is unchanged")
+	local probe = linesWith("tower-damage")
+	T.eq(#probe, 1, "one probe line")
+	local dRate = tonumber(string.match(probe[1], "dRate=([%d%.]+)"))
+	T.ok(dRate ~= nil and dRate <= 0.01, "item 2's dRate<=0.01 holds on a buffed line: " .. probe[1])
+	T.ok(string.find(probe[1], "apiSpeed=1.450 speed=1.10 src=engine", 1, true), probe[1])
+	local speedLines = linesWith("tower-speed")
+	T.eq(#speedLines, 1, "one tower-speed line")
+	T.ok(
+		string.find(
+			speedLines[1],
+			"tower-speed tower=badguys_tower2_top apiSpeed=1.450 speed=1.10 rate=0.621 src=engine",
+			1,
+			true
+		),
+		speedLines[1]
+	)
+	T.eq(tower._speedReads, 1, "one engine read this frame")
+end)
+
+T.test("tower values: an odd or refused speed read falls back to the table's 1.10", function()
+	local TowerValues = load()
+	local value
+	local tower = speedTower("npc_dota_goodguys_tower3_mid", function()
+		if value == "error" then
+			error("refused")
+		end
+		return value
+	end)
+	for _, odd in ipairs({ 0.4, 5.1, "nil", "1.45", "error", 0 / 0 }) do
+		value = odd
+		if odd == "nil" then
+			value = nil
+		end
+		T.stub.time = T.stub.time + 1 / 30
+		T.near(TowerValues.AttackSpeed(tower), 1.1, 1e-9, "speed read " .. tostring(odd))
+		T.near(TowerValues.SecondsPerAttack(tower), 0.9 / 1.1, 1e-9, "interval with read " .. tostring(odd))
+	end
+	value = 5
+	T.stub.time = T.stub.time + 1 / 30
+	T.near(TowerValues.AttackSpeed(tower), 5, 1e-9, "5 is in range")
+	value = 0.5
+	T.stub.time = T.stub.time + 1 / 30
+	T.near(TowerValues.AttackSpeed(tower), 0.5, 1e-9, "0.5 is in range")
+end)
+
+T.test("tower values: a tower in fog never asks its speed", function()
+	local TowerValues = load()
+	local tower = speedTower("npc_dota_badguys_tower1_bot", function()
+		error("GetAttackSpeed on an unseen tower")
+	end, false)
+	T.near(TowerValues.AttackSpeed(tower), 1.1, 1e-9, "fog: the table's speed")
+	T.near(TowerValues.SecondsPerAttack(tower), 0.9 / 1.1, 1e-9, "fog: the table's interval")
+	T.eq(tower._speedReads, 0, "no engine read in fog")
+	T.eq(#linesWith("tower-speed"), 0)
+end)
+
+T.test("tower values: one speed read per tower per frame, a new read the next frame", function()
+	local TowerValues = load()
+	local speed = 1.1
+	local tower = speedTower("npc_dota_goodguys_tower2_bot", function()
+		return speed
+	end)
+	TowerValues.AttackSpeed(tower)
+	TowerValues.SecondsPerAttack(tower)
+	TowerValues.UnitSecondsPerAttack(tower)
+	T.eq(tower._speedReads, 1, "three asks, one read")
+	speed = 1.4
+	T.near(TowerValues.AttackSpeed(tower), 1.1, 1e-9, "the same frame keeps its answer")
+	T.stub.time = T.stub.time + 1 / 30
+	T.near(TowerValues.AttackSpeed(tower), 1.4, 1e-9, "the next frame reads again")
+	T.eq(tower._speedReads, 2)
+	-- Another tower with its own name is read on its own.
+	local other = speedTower("npc_dota_goodguys_tower2_mid", function()
+		return 1.1
+	end)
+	TowerValues.AttackSpeed(other)
+	T.eq(other._speedReads, 1)
+	T.eq(tower._speedReads, 2)
+end)
+
+T.test("tower values: the tower-speed line once per value, at most once per 30 s, none at 1.10", function()
+	local TowerValues = load()
+	local speed = 1.1
+	local tower = speedTower("npc_dota_badguys_tower3_top", function()
+		return speed
+	end)
+	local function at(seconds, value)
+		speed = value
+		T.stub.time = seconds
+		TowerValues.AttackSpeed(tower)
+	end
+	at(100, 1.1)
+	T.eq(#linesWith("tower-speed"), 0, "unbuffed: no line")
+	at(110, 1.4)
+	T.eq(#linesWith("tower-speed"), 1, "Assault Cuirass aura: one line")
+	at(111, 1.4)
+	T.eq(#linesWith("tower-speed"), 1, "the same value: no second line")
+	at(115, 1.5)
+	T.eq(#linesWith("tower-speed"), 1, "a new value within 30 s: held back")
+	at(141, 1.5)
+	T.eq(#linesWith("tower-speed"), 2, "the new value after 30 s")
+	at(200, 1.4)
+	T.eq(#linesWith("tower-speed"), 2, "a value already printed: none")
+	at(210, 1.105)
+	T.eq(#linesWith("tower-speed"), 2, "within 0.01 of the table: none")
+	local lines = linesWith("tower-speed")
+	T.ok(
+		string.find(lines[1], "t=110 ", 1, true)
+			and string.find(
+				lines[1],
+				" tower-speed tower=badguys_tower3_top apiSpeed=1.400 speed=1.10 rate=0.643",
+				1,
+				true
+			),
+		lines[1]
+	)
+	T.ok(string.find(lines[2], "apiSpeed=1.500 speed=1.10 rate=0.600 src=engine", 1, true), lines[2])
 end)

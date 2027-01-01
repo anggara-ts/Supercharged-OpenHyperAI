@@ -3,8 +3,9 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 local function installCombat(Fu)
-	-- A tower's attack values from the game files (#348): every script reads them through Fu.TowerValues, never the
-	-- engine's GetAttackDamage / GetSecondsPerAttack / GetAttackSpeed on a tower.
+	-- A tower's attack values (#348): every script reads them through Fu.TowerValues, never the engine's
+	-- GetAttackDamage / GetSecondsPerAttack on a tower. Damage from the game files; the attack speed from the engine
+	-- while the tower is seen, the game files' 1.10 in fog (decision D6, 2027-01-02).
 	local TowerValues = require(GetScriptDirectory() .. "/lib/systems/tower_values")
 	Fu.TowerValues = TowerValues
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
