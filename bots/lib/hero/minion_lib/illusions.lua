@@ -140,7 +140,24 @@ function X.GetAttackTarget(minion)
 			target = bot:GetAttackTarget()
 		end
 	end
-	if target == nil or Fu.IsRetreating(bot) or MinionUtils.IsTargetedByHero(bot) and bot:GetAttackTarget() == nil then
+	-- Beastmaster's boar and Thunderhide take the hero he goes on (#348), also while he still walks or casts toward
+	-- it (no attack target yet), instead of the weakest hero near the summon.
+	local focused = false
+	if not Fu.IsValidHero(target) then
+		local fightTarget = X.OwnerFightTarget(bot, minion)
+		if fightTarget ~= nil then
+			target = fightTarget
+			focused = true
+		end
+	end
+	if
+		not focused
+		and (
+			target == nil
+			or Fu.IsRetreating(bot)
+			or MinionUtils.IsTargetedByHero(bot) and bot:GetAttackTarget() == nil
+		)
+	then
 		target = MinionUtils.GetWeakestHero(1600, minion)
 		if target == nil then
 			target = MinionUtils.GetWeakestCreep(1600, minion)
@@ -170,6 +187,48 @@ function X.GetAttackTarget(minion)
 			end
 		end
 	end
+	return target
+end
+-- Summon Razorback's boar and the Scepter Thunderhide are controllable (game data 2026-12-11: npc_dota_beastmaster_boar,
+-- npc_dota_beastmaster_thunderhide; the reworked Summon Raptor's hawks are not, see minion.lua). Returns the enemy hero
+-- Beastmaster goes on (his set target, else his attack target) when it is within 1600 of the summon, or nil.
+-- [SHy-BEASTMASTER] t= beastmaster summon-focus unit= target= dist= : when the focus target changes, at most once per
+-- summon per 3 s.
+local function IsBeastmasterSummon(name)
+	return string.find(name, "beastmaster_boar", 1, true) ~= nil
+		or string.find(name, "beastmaster_thunderhide", 1, true) ~= nil
+end
+function X.OwnerFightTarget(owner, minion)
+	if owner == nil or not owner:IsAlive() or not IsBeastmasterSummon(minion:GetUnitName()) then
+		return nil
+	end
+	if not Fu.IsGoingOnSomeone(owner) then
+		return nil
+	end
+	local target = Fu.GetProperTarget(owner)
+	if
+		not Fu.IsValidHero(target)
+		or target:GetTeam() == minion:GetTeam()
+		or not MinionUtils.IsValidTarget(target)
+		or GetUnitToUnitDistance(minion, target) > 1600
+	then
+		return nil
+	end
+	local now = DotaTime()
+	if minion._shyFocusTarget ~= target and now >= (minion._shyFocusLogAt or -999) then
+		minion._shyFocusLogAt = now + 3
+		print(
+			string.format(
+				"[SHy-BEASTMASTER] t=%.0f %s summon-focus unit=%s target=%s dist=%.0f",
+				now,
+				(string.gsub(owner:GetUnitName(), "npc_dota_hero_", "")),
+				minion:GetUnitName(),
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				GetUnitToUnitDistance(minion, target)
+			)
+		)
+	end
+	minion._shyFocusTarget = target
 	return target
 end
 function X.ConsiderMove(minion)

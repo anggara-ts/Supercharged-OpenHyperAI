@@ -11,6 +11,14 @@ local GameValues = {}
 
 GameValues.source = "2026-12-11"
 
+-- BlinkRange[item]: blink_range of the Blinks from scripts/npc/items.txt (a cast past it lands short).
+GameValues.BlinkRange = {
+	item_arcane_blink = 1400,
+	item_blink = 1200,
+	item_overwhelming_blink = 1200,
+	item_swift_blink = 1200,
+}
+
 GameValues.Tower = {
 	[1] = {
 		ArmorPhysical = 12,
@@ -2226,6 +2234,7 @@ GameValues.Ability = {
 		caustic_finale_radius = 400,
 	},
 	sandking_epicenter = {
+		epicenter_radius_base = 450,
 		shard_radius = 0,
 	},
 	sandking_sand_storm = {
@@ -3107,13 +3116,17 @@ function GameValues.ItemCastRange(itemName, level)
 end
 
 -- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
--- MANIFEST.abilityValue (#388: miniboss_unyielding_shield, the Tormentor's shield).
+-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).
 GameValues.AbilityValue = {
 	miniboss_unyielding_shield = {
 		absorb_bonus_per_interval = 50,
 		damage_absorb = 4000,
 		regen_bonus_per_interval = 5,
 		regen_per_second = 20,
+	},
+	sniper_shrapnel = {
+		damage_delay = 1.2,
+		duration = 10,
 	},
 }
 

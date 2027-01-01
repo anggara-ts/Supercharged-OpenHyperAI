@@ -69,6 +69,30 @@ function X.LogCloudSkip(unit, why, base, ctx)
 		)
 	)
 end
+-- #410: a Techies mine the bot hits (in attack range) or leaves (out of it), with the range used. 5 s per bot for each
+-- verdict (two mines, one in range, would otherwise flip it every think). enemies: enemy heroes within 1600.
+function X.LogMine(unit, desire, dist, attackRange, enemies)
+	local now = DotaTime()
+	local why = desire > 0 and "hit" or "out-of-range"
+	bot._mineLogAt = bot._mineLogAt or {}
+	if now < (bot._mineLogAt[why] or -99) then
+		return
+	end
+	bot._mineLogAt[why] = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-mine why=%s desire=%.2f dist=%.0f range=%d enemies=%d hp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			desire,
+			dist,
+			attackRange,
+			enemies,
+			Fu.GetHP(bot)
+		)
+	)
+end
 function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
 	local now = DotaTime()
 	local pick = bot._cloudPick
@@ -307,10 +331,17 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if
+				-- A Techies land mine: hit it only from where the bot stands (#410, SpecialUnitRules.MineDesire).
+				if string.find(unitName, "land_mine", 1, true) then
+					local mineDist = GetUnitToUnitDistance(bot, unit)
+					local mineDesire = SpecialUnitRules.MineDesire(mineDist, attackRange)
+					pcall(X.LogMine, unit, mineDesire, mineDist, attackRange, #nearbyEnemies)
+					if mineDesire > 0 then
+						return mineDesire
+					end
+				elseif
 					string.find(unitName, "juggernaut_healing_ward")
 					or string.find(unitName, "roshans_banner")
-					or string.find(unitName, "land_mine")
 					or string.find(unitName, "ignis_fatuus")
 				then
 					if Fu.IsInRange(bot, unit, attackRange) then
