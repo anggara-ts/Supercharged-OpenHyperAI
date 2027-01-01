@@ -4496,7 +4496,11 @@ local function GlyphWaitThink(bot, lane)
 	if wait.regain and distance <= reach + GLYPH_BACK_MAX then
 		wait.regain = nil
 	end
-	if not wait.regain and mode ~= "back" and now - wait.start >= 2 then
+	-- The item think's walk-out moved the bot on this think (the yield below): its distance is the walk-out's, not the
+	-- wait's hold, so holdMaxDist is not sampled (a walk-out goal can lie past the wait's cap: headless 345 goal=1449).
+	local leaveHold = bot._glyphLeaveHold
+	local yieldWhy = type(leaveHold) == "table" and PushRules.GlyphWaitYield(leaveHold.moveAt, now) or nil
+	if not wait.regain and mode ~= "back" and now - wait.start >= 2 and yieldWhy == nil then
 		wait.holdMaxDist = math.max(wait.holdMaxDist, distance)
 	end
 	if (mode ~= wait.mode or why ~= wait.why) and now >= (wait.logAt or -999) then
@@ -4532,8 +4536,6 @@ local function GlyphWaitThink(bot, lane)
 	-- Returns true so the rest of PushThink gives no order either. The exit walk starts over when the wait acts again
 	-- (no stall read across the yield). Line, once per yield episode: [SHy-PUSH] glyph-wait-yield why=walk-out; the
 	-- episodes count as yields= on glyph-end.
-	local leaveHold = bot._glyphLeaveHold
-	local yieldWhy = type(leaveHold) == "table" and PushRules.GlyphWaitYield(leaveHold.moveAt, now) or nil
 	if yieldWhy ~= nil then
 		wait.goal = nil
 		wait.exit = nil
