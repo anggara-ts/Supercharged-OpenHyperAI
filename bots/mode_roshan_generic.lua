@@ -281,13 +281,16 @@ local function RoshanGather(pit, callAge, ackSet)
 	end
 	return grouped, pending, required, declined, coming
 end
+-- 4 early, 3 mid, 2 late game; late with every enemy alive, their living number up to 4 (RoshanTakeRules.GatherMinimum,
+-- #404 Q42). One value only (callers pass it as a last argument). Fu.GetNumOfAliveHeroes is cached for the frame.
 local function GatherMinimum()
-	if Fu.IsLateGame() then
-		return 2
-	elseif Fu.IsMidGame() then
-		return 3
-	end
-	return 4
+	return (
+		require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules").GatherMinimum(
+			Fu.IsLateGame() and "late" or (Fu.IsMidGame() and "mid" or "early"),
+			Fu.GetNumOfAliveHeroes(true),
+			#(GetTeamPlayers(GetOpposingTeam()) or {})
+		)
+	)
 end
 -- A teammate is on the call. That is what pulls the rest of the team. Any distance: it used
 -- to count only allies within 2800 of the rally, so heroes further out never joined and the
@@ -442,6 +445,86 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 	-- Contested pit: enemies already there in force.
 	if enemiesInPit >= 2 and enemiesInPit >= math.max(1, alliesInPit) then
 		return false, string.format("contested(%d)", enemiesInPit)
+	end
+	-- A committed take goes on while 3+ of ours stand within the gather's 2100 ring and no enemy hero is seen at the pit
+	-- (RoshanTakeRules.CommitGroupHolds, #404 Q41; game 314 t=2495: Dire committed 4/4 at the rally, 1316-1687 from the
+	-- pit, and dropped `even(4v5)` the same second). The ring is counted only while this bot is committed.
+	if bot._roshCommitUntil ~= nil and DotaTime() < bot._roshCommitUntil and enemiesInPit == 0 then
+		local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+		local group = #(Fu.GetAlliesNearLoc(roshanLocation, TakeRules.COMMIT_HOLD_RING) or {})
+		-- Read by the committed finish (RoshanTakeRules.CommitFinishKeeps) right after this check.
+		bot._roshCommitGroup = group
+		if TakeRules.CommitGroupHolds(true, group, enemiesInPit) then
+			-- Read by the special-unit yield (RoshanTakeRules.SpecialUnitYields, lib/hero/special_units.lua): this bot
+			-- stands in a committed take's ring on a clear pit.
+			if GetUnitToLocationDistance(bot, roshanLocation) <= TakeRules.COMMIT_HOLD_RING then
+				bot._roshClearPitAt = DotaTime()
+			end
+			-- The commit timer of a take under way (RoshanTakeRules.CommitExtendLow, goodnight 2027-01-02 decision D3;
+			-- game 329 t=2009: the 25 s commit lapsed at Roshan 37% and the finish counts dropped four bots next to him).
+			-- GetDesire's renewal runs only above 80%. roshanLocation is RoshanWindow.TakeLocation: Roshan himself while
+			-- seen, else the take's pit, so the ring and the pit's enemies above are counted around him.
+			-- Log (10 s per bot): [SHy-ROSH] commit-extend src=low group= hitting= roshHp=.
+			local commitLeft = bot._roshCommitUntil - DotaTime()
+			if finishing and commitLeft < TakeRules.EXTEND_LEFT then
+				local roshSeen = Fu.Utils.IsValidUnit(roshan)
+				local seenAge = roshSeen and 0 or nil
+				if not roshSeen then
+					local seenLoc = (Fu.Utils.GameStates.roshSeenLoc or {})[GetTeam()]
+					seenAge = seenLoc ~= nil and DotaTime() - seenLoc.at or nil
+				end
+				local hitting = 0
+				local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+				for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+					-- Hitting only against a seen handle (a nil one matches every idle ally); stepped out either way.
+					if
+						allyHero ~= nil
+						and allyHero:IsAlive()
+						and (roshSeen and allyHero:GetAttackTarget() == roshan or RoshanRotate.RecentlyOut(allyHero))
+					then
+						hitting = hitting + 1
+					end
+				end
+				if TakeRules.CommitExtendLow(true, true, commitLeft, seenAge, hitting) then
+					bot._roshCommitUntil = DotaTime() + TakeRules.EXTEND_FOR
+					if DotaTime() >= (bot._roshExtendLowLogAt or -999) then
+						bot._roshExtendLowLogAt = DotaTime() + 10
+						RoshLog(
+							"commit-extend src=low group=%d hitting=%d left=%.1f seen=%.1f foes=%d roshHp=%.2f",
+							group,
+							hitting,
+							commitLeft,
+							seenAge or -1,
+							enemiesInPit,
+							roshRatioNow or -1
+						)
+					end
+				end
+			end
+			if DotaTime() >= (bot._roshCommitHoldLogAt or -999) then
+				bot._roshCommitHoldLogAt = DotaTime() + 5
+				-- For the Relocate question of decision D3: their heroes last seen within 3000 of the pit (5 s), and the
+				-- most enemy hero units within 1200 of one of ours in the ring (what Io's ally-focus save counts).
+				local foesWide = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 3000) or {})
+				local nearMost = 0
+				for _, member in pairs(Fu.GetAlliesNearLoc(roshanLocation, TakeRules.COMMIT_HOLD_RING) or {}) do
+					nearMost = math.max(nearMost, #(member:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}))
+				end
+				RoshLog(
+					"commit-hold group=%d inPit=%d foes=%d alive=%dv%d finishing=%s roshHp=%.2f foesWide=%d near=%d",
+					group,
+					alliesInPit,
+					enemiesInPit,
+					alliesAlive,
+					enemiesAlive,
+					tostring(finishing == true),
+					roshRatioNow or -1,
+					foesWide,
+					nearMost
+				)
+			end
+			return true, "ok-committed"
+		end
 	end
 	if finishing then
 		-- Finish only if we already own the pit / have numbers.
@@ -913,6 +996,36 @@ function GetDesireHelper()
 	end
 	if roshLow then
 		local safeFinish, finishWhy = IsRoshanEngageSafe(roshanLocation, true)
+		-- A committed take holding a clear pit keeps its call and its hitters (RoshanTakeRules.CommitFinishKeeps, #658,
+		-- headless game 325 t=1920-1964: the 0.90 finish ramp lost three hitters to team roam's 0.95, then few-hitters
+		-- and finish-no-dps dropped the take at half HP with no enemy hero at the pit). Before the two-hitter counts.
+		-- Log (5 s per bot): [SHy-ROSH] commit-keep why=clear-pit pulled=<active mode, - when Roshan> unit=.
+		if safeFinish and finishWhy == "ok-committed" and roshanLocation ~= nil then
+			local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+			local finishDesire = RemapValClamped(roshRatioNow, 0.8, 0.0, 0.9, 1.0)
+			local botDist = GetUnitToLocationDistance(bot, roshanLocation)
+			local keeps, keepDesire = TakeRules.CommitFinishKeeps(true, bot._roshCommitGroup, 0, botDist, finishDesire)
+			if keeps then
+				if DotaTime() >= (bot._roshCommitKeepLogAt or -999) then
+					bot._roshCommitKeepLogAt = DotaTime() + 5
+					local activeMode = bot:GetActiveMode()
+					local pulled = activeMode ~= BOT_MODE_ROSHAN
+					local unit = pulled and bot.special_unit_target or nil
+					RoshLog(
+						"commit-keep why=clear-pit pulled=%s pulledDesire=%.2f unit=%s group=%d dist=%d desire=%.2f ramp=%.2f roshHp=%.2f",
+						pulled and tostring(activeMode) or "-",
+						pulled and (bot:GetActiveModeDesire() or 0) or 0,
+						Fu.Utils.IsValidUnit(unit) and string.gsub(unit:GetUnitName(), "npc_dota_", "") or "-",
+						bot._roshCommitGroup or 0,
+						math.floor(botDist),
+						keepDesire,
+						finishDesire,
+						roshRatioNow
+					)
+				end
+				return Ret(keepDesire, "finishing", keepDesire)
+			end
+		end
 		-- Finishing needs company in the pit, unless he can finish Roshan alone in about 5s.
 		local secondsPerAttack = bot:GetSecondsPerAttack()
 		local myDps = (secondsPerAttack ~= nil and secondsPerAttack > 0)
@@ -1045,6 +1158,11 @@ function GetDesireHelper()
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
+	end
+	-- A committed group holding a clear pit (ok-committed, #404 Q41) is not dropped as outnumbered either: game 314's take
+	-- was 4v5. contestingEnemies is read only by the check below.
+	if takeWhy == "ok-committed" then
+		contestingEnemies = math.min(contestingEnemies, alliesAlive)
 	end
 	if alliesAlive < contestingEnemies then
 		return Ret(BOT_ACTION_DESIRE_NONE, "outnumbered")
@@ -1617,6 +1735,27 @@ function Think()
 	if aegisFirstNow then
 		minimum = math.max(minimum, math.min(4, math.max(required, 1)))
 		minimumCap = minimum
+	end
+	-- Late game with every enemy alive (RoshanTakeRules.GatherMinimum, #404 Q42; game 131: every 2-man late take was
+	-- contested): their living number, up to 4, and the 40s cap waits for it too, as Aegis first does. One line a gather.
+	do
+		local TakeRules = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules")
+		if Fu.IsLateGame() and minimum > TakeRules.LATE_MIN and GatherMinimum() > TakeRules.LATE_MIN then
+			minimumCap = math.max(minimumCap, minimum)
+			if bot._roshMinLogKey ~= bot._roshGatherAt then
+				bot._roshMinLogKey = bot._roshGatherAt
+				RoshLog(
+					"gather-min min=%d cap=%d why=all-alive enemies=%d/%d required=%d grouped=%d aegisFirst=%s",
+					minimum,
+					minimumCap,
+					Fu.GetNumOfAliveHeroes(true),
+					#(GetTeamPlayers(GetOpposingTeam()) or {}),
+					required,
+					grouped,
+					tostring(aegisFirstNow == true)
+				)
+			end
+		end
 	end
 	local full = required > 0 and grouped >= required
 	-- A team-mate's commit pulls this bot in too (#404, game 131 28:35): [SHy-ROSH] commit by=team.

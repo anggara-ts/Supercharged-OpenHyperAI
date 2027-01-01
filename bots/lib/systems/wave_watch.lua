@@ -490,8 +490,13 @@ local function RoshanGatherState(team)
 	end
 	local roshan = Fu.Utils.GameStates ~= nil and Fu.Utils.GameStates.roshHandle or nil
 	local hit = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:GetHealth() < roshan:GetMaxHealth()
-	-- mode_roshan_generic.lua GatherMinimum (a chunk local there): 2 late, 3 mid, 4 early game.
-	local min = Fu.IsLateGame() and 2 or (Fu.IsMidGame() and 3 or 4)
+	-- The gather's minimum, the rule mode_roshan_generic.lua's GatherMinimum uses (RoshanTakeRules.GatherMinimum): 2 late,
+	-- 3 mid, 4 early game; late with every enemy alive, their living number up to 4 (#404 Q42).
+	local min = require(GetScriptDirectory() .. "/lib/systems/roshan_take_rules").GatherMinimum(
+		Fu.IsLateGame() and "late" or (Fu.IsMidGame() and "mid" or "early"),
+		Fu.GetNumOfAliveHeroes(true),
+		#(GetTeamPlayers(GetOpposingTeam()) or {})
+	)
 	return {
 		pit = pit,
 		inRoshan = inRoshan,
