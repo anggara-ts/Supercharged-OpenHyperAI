@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastProbe = require(GetScriptDirectory() .. "/lib/systems/cast_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -154,6 +155,14 @@ function X.SkillsComplement()
 	end
 	bulwarkDesire = X.ConsiderBulwark()
 	if bulwarkDesire > 0 then
+		-- #47 sweep (games 375, 388): no Bulwark cast was seen. Bulwark is a toggle: on= is the state before the
+		-- order (true: this order turns it off).
+		CastProbe.Cast(
+			bot,
+			"MARS",
+			"bulwark",
+			string.format("on=%s scepter=%s", tostring(bulwarkAbility:GetToggleState()), tostring(bot:HasScepter()))
+		)
 		bot:Action_UseAbility(bulwarkAbility)
 		return
 	end
@@ -433,6 +442,7 @@ function X.ConsiderBulwark()
 	if not Fu.CanCastAbility(bulwarkAbility) then
 		return BOT_ACTION_DESIRE_NONE
 	end
+	CastProbe.Ready(bot, "MARS", "bulwark", bulwarkAbility)
 	local soldierOffset = bulwarkAbility:GetSpecialValueInt("soldier_offset")
 	if isRetreating and not Fu.IsRealInvisible(bot) then
 		local alliesNearby = bot:GetNearbyHeroes(800, false, BOT_MODE_NONE)

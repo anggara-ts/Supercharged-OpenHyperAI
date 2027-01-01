@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastProbe = require(GetScriptDirectory() .. "/lib/systems/cast_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -944,6 +945,10 @@ function X.ConsiderEchantRemnant()
 	if not enchantRemnantAbility:IsTrained() or not enchantRemnantAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
+	-- #47 sweep (games 382, 386: no Enchant Remnant cast with the Scepter owned): this rule has no cast case, so it
+	-- never fires. What the spell should do is still open (a kick combo or a save; the dispatch in SkillsComplement
+	-- queues Boulder Smash in a random direction after it). The ready line shows the Scepter spell is usable.
+	CastProbe.Ready(bot, "EARTHSPIRIT", "enchant-remnant", enchantRemnantAbility)
 	return BOT_ACTION_DESIRE_NONE, nil
 end
 function X.ConsiderMagnetize()

@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastProbe = require(GetScriptDirectory() .. "/lib/systems/cast_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -229,6 +230,19 @@ function X.SkillsComplement()
 	end
 	warpFlareDesire, warpFlareTarget = X.ConsiderWarpFlare()
 	if warpFlareDesire > 0 then
+		-- #47 sweep (games 374, 385): no Warp Grenade cast was seen with the Shard owned. queued= is the number of
+		-- actions already queued: this order is queued behind them (unverified whether that is why it never landed).
+		CastProbe.Cast(
+			bot,
+			"TINKER",
+			"warp-grenade",
+			string.format(
+				"target=%s queued=%d",
+				Fu.IsValid(warpFlareTarget) and (string.gsub(warpFlareTarget:GetUnitName(), "npc_dota_hero_", ""))
+					or "-",
+				bot:NumQueuedActions()
+			)
+		)
 		bot:ActionQueue_UseAbilityOnEntity(warpFlareAbility, warpFlareTarget)
 		return
 	end
@@ -934,6 +948,7 @@ function X.ConsiderWarpFlare()
 	if not Fu.CanCastAbility(warpFlareAbility) then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
+	CastProbe.Ready(bot, "TINKER", "warp-grenade", warpFlareAbility)
 	local castRange = Fu.GetProperCastRange(false, bot, warpFlareAbility:GetCastRange())
 	if isRetreating then
 		local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
