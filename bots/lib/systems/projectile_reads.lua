@@ -36,7 +36,8 @@
 --     once per team, when the hero names of both teams are known: whether the outpost mode's Chain Frost check (the
 --     second largest source of returned entries in game 343) runs in this game. See ChainFrostPossible below.
 --   [SHy-PROJ] t= <radiant|dire> chain-frost-cast caster= team=<enemy|unknown> loc=<x,y|-> nearest=<our hero
---              nearest to loc> dist=
+--              nearest to loc> dist= level=<the caster's level, ? when unreadable> unlimited=<yes|no|?: whether the
+--              caster has trained special_bonus_unique_lich_5, ? when the talent could not be read>
 --     the cast callback reported a Chain Frost of the other team (log only, see ChainFrostListen below).
 -- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
 -- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
@@ -413,18 +414,63 @@ function ProjectileReads.ChainFrostCastOf(cast, ourTeam)
 	return { x = x, y = y, caster = caster, side = cast.team ~= nil and "enemy" or "unknown" }
 end
 
--- Pure: tests read it.
-function ProjectileReads.FormatChainFrostCast(now, teamName, found, nearest, nearestDist)
+-- Pure: tests read it. level and unlimited are what the caster's handle gave (nil: could not be read).
+function ProjectileReads.FormatChainFrostCast(now, teamName, found, nearest, nearestDist, level, unlimited)
+	local talent = "?"
+	if unlimited ~= nil then
+		talent = unlimited and "yes" or "no"
+	end
 	return string.format(
-		"[SHy-PROJ] t=%.1f %s chain-frost-cast caster=%s team=%s loc=%s nearest=%s dist=%d",
+		"[SHy-PROJ] t=%.1f %s chain-frost-cast caster=%s team=%s loc=%s nearest=%s dist=%d level=%s unlimited=%s",
 		now,
 		teamName,
 		found.caster,
 		found.side or "unknown",
 		found.x ~= nil and string.format("%d,%d", math.floor(found.x), math.floor(found.y)) or "-",
 		nearest or "-",
-		nearestDist or -1
+		nearestDist or -1,
+		type(level) == "number" and string.format("%d", level) or "?",
+		talent
 	)
+end
+
+-- The two modifiers a Chain Frost leaves (resource/localization/abilities_english.txt): the slow on every unit it
+-- hits, and Frostbound on the last unit hit while no next target is in range (the orb waits there for 2 s,
+-- frostbound_duration; live in the current patch: maintainer, 2027-01-01).
+ProjectileReads.CHAIN_FROST_SLOW = "modifier_lich_chainfrost_slow"
+ProjectileReads.CHAIN_FROST_BOUND = "modifier_lich_chainfrost_frostbound"
+-- The level 25 talent that removes the bounce limit (scripts/npc/heroes/npc_dota_hero_lich.txt).
+ProjectileReads.CHAIN_FROST_UNLIMITED = "special_bonus_unique_lich_5"
+
+-- Pure: tests read it. How many living units of `units` that `near(unit)` accepts carry the slow, and how many
+-- Frostbound. A unit that cannot be read is skipped.
+function ProjectileReads.CountChainFrostMarks(units, near)
+	local slowed, bound = 0, 0
+	for _, unit in pairs(units or {}) do
+		pcall(function()
+			if unit ~= nil and not unit:IsNull() and unit:IsAlive() and near(unit) then
+				if unit:HasModifier(ProjectileReads.CHAIN_FROST_SLOW) then
+					slowed = slowed + 1
+				end
+				if unit:HasModifier(ProjectileReads.CHAIN_FROST_BOUND) then
+					bound = bound + 1
+				end
+			end
+		end)
+	end
+	return slowed, bound
+end
+
+-- The marks around a bot, for the outpost mode's chain-frost-spread line: allied heroes (the bot included) and
+-- allied creeps and other units (lane creeps, summons, illusions are in the hero list) within `range` of it.
+function ProjectileReads.ChainFrostMarksNear(bot, range)
+	local function near(unit)
+		return unit == bot or GetUnitToUnitDistance(bot, unit) <= range
+	end
+	local heroSlowed, heroBound = ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_HEROES), near)
+	local creepSlowed, creepBound = ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_CREEPS), near)
+	local otherSlowed, otherBound = ProjectileReads.CountChainFrostMarks(GetUnitList(UNIT_LIST_ALLIED_OTHER), near)
+	return heroSlowed, heroBound, creepSlowed + otherSlowed, creepBound + otherBound
 end
 
 local function OnChainFrostCast(cast)
@@ -452,13 +498,27 @@ local function OnChainFrostCast(cast)
 			end
 		end)
 	end
+	-- Can a bot read the caster's level and the unlimited-bounce talent? The rule decided on #543 leaves the bounce
+	-- range against a Lich of level 25, and would rather know the talent itself.
+	local level, unlimited = nil, nil
+	pcall(function()
+		level = cast.caster:GetLevel()
+	end)
+	pcall(function()
+		local talent = cast.caster:GetAbilityByName(ProjectileReads.CHAIN_FROST_UNLIMITED)
+		if talent ~= nil then
+			unlimited = talent:IsTrained() == true
+		end
+	end)
 	print(
 		ProjectileReads.FormatChainFrostCast(
 			now,
 			team == TEAM_RADIANT and "radiant" or "dire",
 			found,
 			nearest,
-			nearestDist
+			nearestDist,
+			level,
+			unlimited
 		)
 	)
 end

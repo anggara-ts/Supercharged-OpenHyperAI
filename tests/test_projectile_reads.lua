@@ -301,12 +301,21 @@ T.test("chain frost cast: the callback's cast is read, printed and remembered fo
 	T.eq(bare.x, nil, "a cast without a location")
 	T.eq(bare.caster, "?")
 	T.eq(
-		Reads.FormatChainFrostCast(12.34, "dire", found, "lina", 80),
+		Reads.FormatChainFrostCast(12.34, "dire", found, "lina", 80, 25, true),
 		"[SHy-PROJ] t=12.3 dire chain-frost-cast caster=lich team=enemy loc=100,-201 nearest=lina dist=80"
+			.. " level=25 unlimited=yes"
 	)
 	T.eq(
-		Reads.FormatChainFrostCast(12, "radiant", bare, nil, nil),
-		"[SHy-PROJ] t=12.0 radiant chain-frost-cast caster=? team=enemy loc=- nearest=- dist=-1"
+		Reads.FormatChainFrostCast(12, "radiant", bare, nil, nil, nil, nil),
+		"[SHy-PROJ] t=12.0 radiant chain-frost-cast caster=? team=enemy loc=- nearest=- dist=-1 level=? unlimited=?"
+	)
+	T.ok(
+		string.find(
+			Reads.FormatChainFrostCast(12, "dire", found, "lina", 80, 18, false),
+			"level=18 unlimited=no",
+			1,
+			true
+		) ~= nil
 	)
 
 	-- The listener: added once, silent for other casts, one line and a time stamp for a Chain Frost.
@@ -327,6 +336,30 @@ T.test("chain frost cast: the callback's cast is read, printed and remembered fo
 	listener(cast)
 	T.eq(#lines("chain-frost-cast"), 1)
 	T.ok(string.find(lines("chain-frost-cast")[1], "caster=lich team=enemy loc=100,-201", 1, true) ~= nil)
+	T.ok(
+		string.find(lines("chain-frost-cast")[1], "level=? unlimited=?", 1, true) ~= nil,
+		"a cast without a caster handle: both unread"
+	)
+	-- A caster whose level and talent can be read.
+	listener({
+		spell = "lich_chain_frost",
+		team = theirs,
+		heroName = "npc_dota_hero_lich",
+		caster = {
+			GetLevel = function()
+				return 25
+			end,
+			GetAbilityByName = function(_, name)
+				T.eq(name, "special_bonus_unique_lich_5")
+				return {
+					IsTrained = function()
+						return true
+					end,
+				}
+			end,
+		},
+	})
+	T.ok(string.find(lines("chain-frost-cast")[2], "level=25 unlimited=yes", 1, true) ~= nil)
 	T.eq(Reads.ChainFrostSinceCast(DotaTime()), 0)
 	T.stub.time = T.stub.time + 2.5
 	T.near(Reads.ChainFrostSinceCast(DotaTime()), 2.5, 0.001)
@@ -341,5 +374,46 @@ T.test("chain frost cast: the outpost mode's spread line carries sinceCast= and 
 		string.find(src, "chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d", 1, true) ~= nil,
 		"the spread line prints both"
 	)
-	T.ok(string.find(src, 'HasModifier("modifier_lich_chainfrost_slow")', 1, true) ~= nil)
+	T.ok(string.find(src, "frostbound=%d creepSlowed=%d creepFrostbound=%d", 1, true) ~= nil)
+	T.ok(string.find(src, "Reads.ChainFrostMarksNear(bot, 700)", 1, true) ~= nil)
+end)
+
+T.test("chain frost marks: the slow and Frostbound are counted on living units in range (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	local function unit(modifiers, alive, inRange)
+		return {
+			inRange = inRange ~= false,
+			IsNull = function()
+				return false
+			end,
+			IsAlive = function()
+				return alive ~= false
+			end,
+			HasModifier = function(_, name)
+				return modifiers[name] == true
+			end,
+		}
+	end
+	local units = {
+		unit({ modifier_lich_chainfrost_slow = true }),
+		unit({ modifier_lich_chainfrost_slow = true, modifier_lich_chainfrost_frostbound = true }),
+		unit({}),
+		unit({ modifier_lich_chainfrost_slow = true }, false),
+		unit({ modifier_lich_chainfrost_frostbound = true }, true, false),
+		{
+			IsNull = function()
+				error("a unit the engine refuses")
+			end,
+		},
+	}
+	local slowed, bound = Reads.CountChainFrostMarks(units, function(each)
+		return each.inRange
+	end)
+	T.eq(slowed, 2, "two living units in range carry the slow")
+	T.eq(bound, 1, "one carries Frostbound")
+	slowed, bound = Reads.CountChainFrostMarks(nil, function()
+		return true
+	end)
+	T.eq(slowed, 0)
+	T.eq(bound, 0)
 end)

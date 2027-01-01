@@ -151,33 +151,28 @@ local function ConsiderChainFrostSpread()
 	end
 	-- [SHy-OUTPOST] t= <hero> chain-frost-spread target=<the hero it flies at> allies=<other allied heroes within
 	-- 650> sinceCast=<seconds since the cast callback reported a Chain Frost, - when it did not> slowed=<allied heroes
-	-- within 700, this bot included, that carry the Chain Frost slow: 0 means the modifier could not have warned yet>:
-	-- the bot steps away from a Chain Frost in flight. At most once per 2 s per bot.
+	-- within 700, this bot included, that carry the Chain Frost slow: 0 means the modifier could not have warned yet>
+	-- frostbound=<those that carry Frostbound, the 2 s the orb waits on its last target> creepSlowed=
+	-- creepFrostbound=<the same for allied creeps and other units within 700>: the bot steps away from a Chain Frost
+	-- in flight. At most once per 2 s per bot.
 	if DotaTime() - (bot._chainFrostSpreadLogAt or -100) >= 2 then
 		bot._chainFrostSpreadLogAt = DotaTime()
 		pcall(function()
-			local slowed = 0
-			for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
-				if
-					ally ~= nil
-					and not ally:IsNull()
-					and ally:IsAlive()
-					and (ally == bot or GetUnitToUnitDistance(bot, ally) <= 700)
-					and ally:HasModifier("modifier_lich_chainfrost_slow")
-				then
-					slowed = slowed + 1
-				end
-			end
+			local slowed, frostbound, creepSlowed, creepFrostbound = Reads.ChainFrostMarksNear(bot, 700)
 			local sinceCast = Reads.ChainFrostSinceCast(DotaTime())
 			print(
 				string.format(
-					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d",
+					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d"
+						.. " frostbound=%d creepSlowed=%d creepFrostbound=%d",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					(string.gsub(frostTarget:GetUnitName(), "npc_dota_hero_", "")),
 					near,
 					sinceCast ~= nil and string.format("%.1f", sinceCast) or "-",
-					slowed
+					slowed,
+					frostbound,
+					creepSlowed,
+					creepFrostbound
 				)
 			)
 		end)
