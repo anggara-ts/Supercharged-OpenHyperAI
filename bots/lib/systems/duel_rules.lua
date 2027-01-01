@@ -782,25 +782,49 @@ end
 -- (held.startedAt, kept on `held`). Game 100, death_prophet t=145-146: duel-leave, retreat-hold held=1.04, and one
 -- second later attack 0.95 won back (no hero hit in the last 1.5s); 6 [SHy-FLIP] windows like it with one enemy near.
 -- A desire back over 80% of the held one ends the hold. The caller ends it on a "take" and while rooted.
-function DuelRules.RetreatHold(held, now, desire, stillHit, leave)
+-- 2026-12-29 decision (#165 Q39): the hold keeps 95% of the held desire, so a held hard retreat (0.98) kept 0.93, under
+-- Valve's attack mode (0.95), and attack took the bot back into the fight it had just left (441 retreat-hold lines at
+-- 0.91 / 0.93 in games 306-318). A hold of a retreat of HARD_HOLD_FROM or more is now at least HARD_HOLD_DESIRE on
+-- every think of its 2 s on which a hero still hits the bot or the duel read says leave; on the other thinks it keeps
+-- the 95%. A held desire whose 95% is already higher (1.04 / 1.10) keeps it. noFloor: the retreat mode chose to stay
+-- this think (bot._retreatStayAt, mode_retreat_generic.lua RetreatTag: a kill in reach, a finish, a clear take, an Aegis
+-- fight, the ancient last stand, Shallow Grave, ...), so the floor does not overrule it. Returns the desire, whether a hold runs, and whether the
+-- floor set the desire. The values are choices, not game data: 0.96 is over attack 0.95 and under the 0.98 retreats.
+DuelRules.HARD_HOLD_FROM = 0.95
+DuelRules.HARD_HOLD_DESIRE = 0.96
+function DuelRules.HoldValue(held, stillHit, leave, noFloor)
+	local d = held.d * 0.95
+	if
+		not noFloor
+		and (stillHit or leave)
+		and held.d >= DuelRules.HARD_HOLD_FROM
+		and d < DuelRules.HARD_HOLD_DESIRE
+	then
+		return DuelRules.HARD_HOLD_DESIRE, true
+	end
+	return d, false
+end
+function DuelRules.RetreatHold(held, now, desire, stillHit, leave, noFloor)
 	if held == nil then
-		return desire, false
+		return desire, false, false
 	end
 	if desire >= held.d * 0.8 then
 		held.startedAt = nil
-		return desire, false
+		return desire, false, false
 	end
 	if held.startedAt ~= nil then
 		if now >= held.startedAt and now - held.startedAt <= DuelRules.HOLD_SECONDS then
-			return held.d * 0.95, true
+			local d, floored = DuelRules.HoldValue(held, stillHit, leave, noFloor)
+			return d, true, floored
 		end
-		return desire, false
+		return desire, false, false
 	end
 	if now - held.at > DuelRules.HOLD_SECONDS or not (stillHit or leave) then
-		return desire, false
+		return desire, false, false
 	end
 	held.startedAt = now
-	return held.d * 0.95, true
+	local d, floored = DuelRules.HoldValue(held, stillHit, leave, noFloor)
+	return d, true, floored
 end
 
 -- Game 188 fix (#330 item 1): a lane retreat under 0.5 was never held (RetreatHold keeps 0.5+ only), so in lane it
@@ -2024,13 +2048,74 @@ function DuelRules.WrapRetreat(getDesire)
 				bot._laneCreepCapUntil = nil
 			end
 			local stillHit = bot:WasRecentlyDamagedByAnyHero(1.5)
-			local heldDesire, holding
+			local heldDesire, holding, floored
 			if verdict == "take" then
 				heldDesire, holding = out, false
 				bot._retreatHeldDesire = nil
 			else
-				heldDesire, holding =
-					DuelRules.RetreatHold(bot._retreatHeldDesire, now, out, stillHit, verdict == "leave" or lift ~= nil)
+				heldDesire, holding, floored = DuelRules.RetreatHold(
+					bot._retreatHeldDesire,
+					now,
+					out,
+					stillHit,
+					verdict == "leave" or lift ~= nil,
+					bot._retreatStayAt == now
+				)
+			end
+			-- #165 Q39: the hard hold's floor (DuelRules.HoldValue), each line once per hold:
+			-- [SHy-FLIP] t= <hero> hard-hold-floor desire= (the retreat's own) held= (the floor) from= (the held retreat) hp=
+			-- hit= leave= age= mode=, when the floor first sets the hold; and, when on a later think of that hold the bot is
+			-- in another mode although retreat's final desire on the think before was the floor (bot._retreatFinalDesire,
+			-- after the Huskar and hold-still wrappers), hard-hold-attack held= from= age= hp= (Valve's attack mode won:
+			-- should not happen at 0.96 over its 0.95) or hard-hold-lost mode= held= from= age= hp= (another mode, over 0.96).
+			local hardHold = holding and bot._retreatHeldDesire or nil
+			if hardHold ~= nil then
+				local final = bot._retreatFinalDesire
+				if
+					hardHold.floorAt ~= nil
+					and hardHold.lostLogged ~= hardHold.startedAt
+					and activeMode ~= BOT_MODE_RETREAT
+					and now - hardHold.floorAt <= 0.5
+					and final ~= nil
+					and final.t == hardHold.floorAt
+					and (final.d or 0) >= DuelRules.HARD_HOLD_DESIRE - 1e-6
+				then
+					hardHold.lostLogged = hardHold.startedAt
+					local attack = activeMode == BOT_MODE_ATTACK
+					pcall(
+						print,
+						string.format(
+							"[SHy-FLIP] t=%.0f %s %s held=%.2f from=%.2f age=%.1f hp=%.2f",
+							now,
+							Short(bot),
+							attack and "hard-hold-attack" or string.format("hard-hold-lost mode=%d", activeMode or -1),
+							final.d,
+							hardHold.d,
+							now - (hardHold.startedAt or now),
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+						)
+					)
+				end
+				hardHold.floorAt = floored and now or nil
+				if floored and hardHold.floorLogged ~= hardHold.startedAt then
+					hardHold.floorLogged = hardHold.startedAt
+					pcall(
+						print,
+						string.format(
+							"[SHy-FLIP] t=%.0f %s hard-hold-floor desire=%.2f held=%.2f from=%.2f hp=%.2f hit=%s leave=%s age=%.1f mode=%d",
+							now,
+							Short(bot),
+							out,
+							heldDesire,
+							hardHold.d,
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+							tostring(stillHit),
+							tostring(verdict == "leave" or lift ~= nil),
+							now - (hardHold.startedAt or now),
+							activeMode or -1
+						)
+					)
+				end
 			end
 			if holding then
 				if now >= (bot._retreatHoldLogAt or -999) then

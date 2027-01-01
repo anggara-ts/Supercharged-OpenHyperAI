@@ -116,6 +116,60 @@ T.test("duel: a dropped retreat is kept 2s from the drop, hit or leave to start 
 	T.eq(held.startedAt, nil, "hold ended")
 end)
 
+T.test("duel: a held hard retreat stays over attack 0.95 while hit or leaving (#165 Q39, games 306-318)", function()
+	local R = rules()
+	-- Hard retreat 0.98 dropped to 0 the next think, a hero still hits: 0.96, not 95% = 0.931 (under attack 0.95).
+	local held = { d = 0.98, at = 500 }
+	local d, holding, floored = R.RetreatHold(held, 500.5, 0, true, false)
+	T.eq(holding, true, "the hold starts")
+	T.eq(floored, true, "the floor set it")
+	T.near(d, 0.96, 1e-6, "0.96 while hit")
+	-- Started: no hit and no leave on a later think keeps the hold at 95%.
+	d, holding, floored = R.RetreatHold(held, 501, 0, false, false)
+	T.eq(holding, true, "still held")
+	T.eq(floored, false, "no floor without a hit or a leave")
+	T.near(d, 0.931, 1e-6, "95% of 0.98")
+	-- Hit again inside the 2 s: back to 0.96.
+	T.near((R.RetreatHold(held, 502, 0, true, false)), 0.96, 1e-6, "hit again")
+	T.eq(select(2, R.RetreatHold(held, 502.6, 0, true, false)), false, "over 2 s after the start: no hold")
+	-- A 0.96 retreat (tag 185) with the duel read saying leave: 0.96.
+	d, holding, floored = R.RetreatHold({ d = 0.96, at = 600 }, 600.2, 0.1, false, true)
+	T.eq(floored, true, "0.96 held, leave")
+	T.near(d, 0.96, 1e-6, "0.96")
+	-- Under HARD_HOLD_FROM: the 95% as before.
+	d, holding, floored = R.RetreatHold({ d = 0.94, at = 700 }, 700.2, 0, true, false)
+	T.eq(holding, true, "0.94 held")
+	T.eq(floored, false, "no floor under 0.95")
+	T.near(d, 0.893, 1e-6, "95% of 0.94")
+	-- A higher 95% keeps its value (the anti-dive 1.10 of game 097).
+	d, _, floored = R.RetreatHold({ d = 1.10, at = 531 }, 532, 0.2, true, false)
+	T.near(d, 1.045, 1e-6, "1.10 keeps 1.045")
+	T.eq(floored, false, "1.045 is over the floor")
+	-- The hard retreat chose to stay this think (a kill in reach): no floor, 95% under attack as before.
+	d, holding, floored = R.RetreatHold({ d = 0.98, at = 800 }, 800.3, 0, true, false, true)
+	T.eq(holding, true, "the hold still runs")
+	T.eq(floored, false, "a stay: no floor")
+	T.near(d, 0.931, 1e-6, "95% of 0.98")
+	T.ok(R.HARD_HOLD_DESIRE > 0.95 and R.HARD_HOLD_DESIRE < 0.98, "over attack, under the 0.98 retreats")
+	T.ok(R.HARD_HOLD_DESIRE < 1, "under the engine's 1.0")
+end)
+
+T.test("duel: the retreat mode's stay exits mark the think for the hold (#165 Q39)", function()
+	local src = T.read("bots/mode_retreat_generic.lua")
+	for _, tag in ipairs({ 142, 232, 243, 246, 254, 261, 272, 277 }) do
+		T.ok(string.find(src, "[" .. tag .. "] = true", 1, true) ~= nil, "stay tag " .. tag)
+	end
+	local _, marks = string.gsub(src, "bot%._retreatStayAt = ", "")
+	-- RetreatTag (the stay tags), FinishKillExempt, the last stand, the duel-take leave end, the clear take, a kill in
+	-- reach (an Aegis fight too), the not-leave return.
+	T.eq(marks, 7, "every stay exit marks the think")
+	local duel = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(duel, "bot._retreatStayAt == now", 1, true) ~= nil, "WrapRetreat reads the stay")
+	T.ok(string.find(duel, "hard-hold-floor desire=", 1, true) ~= nil, "floor log")
+	T.ok(string.find(duel, '"hard-hold-attack"', 1, true) ~= nil, "attack takeover log")
+	T.ok(string.find(duel, "hard-hold-lost mode=", 1, true) ~= nil, "other mode log")
+end)
+
 T.test("duel: no lift and no hold while rooted (game 100, TA t=2683, KotL t=2117)", function()
 	local src = T.read("bots/lib/systems/duel_rules.lua")
 	T.ok(string.find(src, "if bot:IsRooted() then", 1, true) ~= nil, "rooted guard in WrapRetreat")

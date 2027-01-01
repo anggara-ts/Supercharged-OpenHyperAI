@@ -109,8 +109,17 @@ end
 -- Which return in GetDesireHelper decided the retreat desire (its line number in this file),
 -- for [SHy-RETREAT] below.
 local retreatLine = 0
+-- #165 Q39: the returns that drop retreat on purpose so the bot stays in a fight or a job (Shallow Grave / False Promise
+-- / Jingu, Valve's evasive mode running, Roshan, the ancient defence, a high-ground push, the bear, a group with no enemy
+-- near, Wraith King's Reincarnation ready). They mark the think (bot._retreatStayAt), and the duel hold
+-- (DuelRules.RetreatHold) then gives no 0.96 floor on it, so the stay is not overruled by the hold.
+Retreat.STAY_TAGS =
+	{ [142] = true, [232] = true, [243] = true, [246] = true, [254] = true, [261] = true, [272] = true, [277] = true }
 local function RetreatTag(line, desire)
 	retreatLine = line
+	if Retreat.STAY_TAGS[line] then
+		bot._retreatStayAt = DotaTime()
+	end
 	return desire
 end
 -- An ancient-stand buyback keeps the stand (#294, game 243 t=3884-3892; LastStandRules.BuybackStand). The buyback
@@ -583,6 +592,8 @@ local function FinishKillExempt(src)
 	if rupture then
 		bot._ruptureFinish = { hits = hits, dist = dist, hitTime = hitTime, hitting = hitting, incoming = incoming }
 	end
+	-- #165 Q39: a finish kill is a stay (bot._retreatStayAt, see RetreatTag): the duel hold gives no 0.96 floor on it.
+	bot._retreatStayAt = DotaTime()
 	return true
 end
 -- Alone / outnumbered after enemy backup: hard retreat so sticky engage cannot win.
@@ -719,12 +730,17 @@ function Retreat.DeepStaySettle(now)
 	return result
 end
 
+-- bot._retreatStayAt (#165 Q39, see RetreatTag): the think on which this rule chose to stay in the fight (the ancient
+-- last stand, a clear take, a kill in reach, an Aegis fight, a healthy leave the kill check turned down, a leave hold a
+-- duel take ended; a finish kill marks it in FinishKillExempt). The duel hold (DuelRules.RetreatHold) then keeps no 0.96
+-- floor on that think, so its 95% stays under attack as before.
 local function HardRetreatDesire(lastStand)
 	-- A fight one of ours just opened (#228, open_fight.lua): who is in it, the opener too, does not leave it for being
 	-- outnumbered. The rules below count a stunned hero as a head (game 253 t=2353: Earthshaker left his own slam).
 	Retreat.OpenFight = Retreat.OpenFight or require(GetScriptDirectory() .. "/lib/systems/open_fight")
 	if Retreat.OpenFight.Joins(bot) or lastStand then
 		bot._hardRetreatUntil = nil
+		bot._retreatStayAt = DotaTime()
 		return 0, 201
 	end
 	local now = DotaTime()
@@ -863,6 +879,9 @@ local function HardRetreatDesire(lastStand)
 				)
 			end
 			return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 202
+		end
+		if keepWhy == "duel-take" then
+			bot._retreatStayAt = now
 		end
 		-- Game 105 fix (#330): the hold's end and why, once per leave (Huskar 30:35: it ended about 2s in with no line).
 		pcall(
@@ -1016,6 +1035,7 @@ local function HardRetreatDesire(lastStand)
 		end
 		if clearStay then
 			bot._hardRetreatUntil = nil
+			bot._retreatStayAt = now
 			return 0, 201
 		end
 		bot._hardRetreatUntil = now + 3
@@ -1127,6 +1147,7 @@ local function HardRetreatDesire(lastStand)
 		if not leave then
 			-- A kill in reach: the pre-hit and fast-death rules do not take the fight away (and set no hold).
 			bot._hardRetreatUntil = nil
+			bot._retreatStayAt = now
 			return 0, 201
 		end
 		leaveWhy = fastDeath and "fast-death" or "pre-hit"
@@ -1165,6 +1186,7 @@ local function HardRetreatDesire(lastStand)
 		bot._outnumberedLeaveAt = now
 		return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201
 	end
+	bot._retreatStayAt = now
 	return BOT_MODE_DESIRE_ABSOLUTE, 201
 end
 -- Low HP in a creep wave or under a tower, at any game time (RetreatRules.CreepLowRetreat). Game 062, 17:34: Weaver
