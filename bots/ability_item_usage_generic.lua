@@ -16041,6 +16041,9 @@ function ItemUsageThink()
 	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
 	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
+	-- [SHy-CTRLCREEP] (#14, log only, off unless Customize.Controlled_Creep_Probe = true in a test copy): what a bot
+	-- reads on a creep under Enchant, Holy Persuasion, Helm of the Dominator or with Life Stealer inside.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/controlled_creep_probe").Tick, bot)
 	pcall(Usage.DumpHeroAbilities)
 	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
 	pcall(Usage.WatchFightTp)
