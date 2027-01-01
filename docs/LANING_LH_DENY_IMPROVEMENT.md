@@ -2,6 +2,8 @@
 
 Status: design for **#71** (laning LH/deny/stand-off), **#386** (no-wave back-off), **#340** (deny timing). Not implemented until broken into PRs with in-game checks.
 
+Think rate (note of 2027-01-01): "about 3 Hz" for the laning `Think()` in this document is low. A mode's `Think()` runs 5 to 6 times a second (`docs/TICK_AND_PERFORMANCE.md`, "The three clocks"; the look gap of 0.17 s median in section 5 says the same). About 3 times a second is the clock of `GetDesire()`.
+
 ## Goals
 
 1. **One timing pipeline** for every hero: pick, walk-in, wind-up release/cancel, and deny use the same ETA and HP-at-land math (`Fu.GetAttackProDelayTime`, `LastHitTiming.Predict`, `LastHitRules.Classify` with **1.5×** early buffer).

@@ -8,8 +8,9 @@ For a change that is meant to save script time (#52): a cache, fewer engine call
 - **Fewer engine calls are not less time.** A cache adds Lua work of its own. Maintainer, 2026-11-25: "the lua may
   call fewer API but overall CPU usage (API engine vs Lua) should be measured".
 - **The tests' stub cannot weigh the two.** Its "engine" is Lua code with made-up costs. For #251 its two runs gave
-  opposite answers (table below): interpreted, reusing the lists saved the most; compiled, it cost time. The scripts
-  cannot see which of the two the game does.
+  opposite answers (table below): interpreted, reusing the lists saved the most; compiled, it cost time. The game
+  runs the interpreter (a CPU trace of a lobby game, `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"), but
+  the stub's engine calls are still made up, so its interpreted run is no measure either.
 - **Two games, one before and one after, cannot show it.** Two games of one build differ by 7% to 12% in script time
   (#153). The effects looked for are 1% to 4%.
 
@@ -113,7 +114,8 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
 
 - **Each team has its own Lua state**, so each team measures by itself and prints its own lines. They are two
   samples of one game, not two games.
-- **Whether the game compiles the scripts.** `jit=` was `na` in games 083 and 084: the scripts cannot see it.
+- **Whether the game compiles the scripts.** `jit=` was `na` in games 083 and 084: the scripts cannot see it. A CPU
+  trace answered it on 2026-12-31: the game interprets them.
 - **What switching costs.** A variant runs one frame at a time. A change that only pays off after several frames in a
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
@@ -180,7 +182,10 @@ What it can and cannot say:
 
 - **Headless game**: the server's tick cost per second, split into our scripts and the rest (the engine), against
   what was on the map. No client runs, so nothing here is about drawing.
-- **Lobby game**: only the script time and the state. The frame time comes from a frame capture (CapFrameX); what a
-  lobby frame costs beyond the headless tick is the client's share, known by subtraction only.
+- **Lobby game**: only the script time and the state. The frame time comes from a frame capture (CapFrameX);
+  `node tools/capture-read.js` reads one without any line of ours, so a game with Valve's bots is read the same way,
+  and `--curve` prints the FPS by the tick frame's CPU time.
 - **It names no engine or client work.** It gives markers (fight, enemies in sight, heroes alive) to hold against a
-  time. Which engine system spends the time needs the engine's own profiler or an operating-system trace.
+  time. Which module spends the time comes from a CPU recording of a lobby game (`tools/cpu-trace.bat`,
+  `tools/cpu-trace-read.js`; `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"). Function names need the
+  engine's own profiler, which is open.
