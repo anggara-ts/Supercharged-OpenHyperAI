@@ -47,7 +47,6 @@ P.CAST_SPELLS = {
 	life_stealer_infest = true,
 	life_stealer_consume = true,
 	item_helm_of_the_dominator = true,
-	item_helm_of_the_overlord = true,
 }
 -- Summons the special-unit rule names (bots/lib/hero/special_units.lua), for the comparison.
 P.SUMMONS = {
