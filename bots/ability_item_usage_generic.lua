@@ -2326,6 +2326,8 @@ function Usage.NoteHeavyThink(unit, waits)
 	end
 	if not waits then
 		stat.ran = stat.ran + 1
+		-- The tick the heavy part ran in, for [SHy-PERFTICK] heavy= (bots/lib/systems/perf_tick.lua).
+		unit._heavyThinkRanAt = now
 	elseif unit._heavyThinkCalm then
 		stat.calmWait = stat.calmWait + 1
 	else

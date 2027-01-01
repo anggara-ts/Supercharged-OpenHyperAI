@@ -27,6 +27,8 @@ local Perf = {}
 local PerfEngine = require(GetScriptDirectory() .. "/lib/systems/perf_engine")
 -- #543: the same script time per game second, next to the team's state in that second ([SHy-PERFSEC]).
 local PerfSecond = require(GetScriptDirectory() .. "/lib/systems/perf_second")
+-- #543: the same script time per tick, with the desire rounds and heavy item thinks of that tick ([SHy-PERFTICK]).
+local PerfTick = require(GetScriptDirectory() .. "/lib/systems/perf_tick")
 local WINDOW = 10 -- seconds of game time per report
 local BUDGET = 0.020 -- seconds of our code per second of game time, per bot, before it prints
 local SUM_WINDOW = 300 -- seconds of game time per [SHy-PERFSUM] line
@@ -321,7 +323,10 @@ local function Record(name, seconds, kbDelta)
 	local swept = kbDelta ~= nil and kbDelta < 0
 	-- The per-second probe reads the team's state when a second ends. That allocates unit lists, so the memory
 	-- reading the next call compares with is taken again: [SHy-PERFENG] allocOutKb stays what the engine allocated.
-	if PerfSecond.Add(now, seconds, swept, bot) and memoryKb ~= nil then
+	-- The per-tick probe allocates only when it prints a line (a window or a sampled second ended).
+	local closedSecond = PerfSecond.Add(now, seconds, swept, bot)
+	local printedTick = PerfTick.Add(now, name, seconds, swept, bot)
+	if (closedSecond or printedTick) and memoryKb ~= nil then
 		lastEndKb = memoryKb()
 	end
 	if swept then

@@ -84,6 +84,17 @@ function covered(windows) {
 	return seconds;
 }
 
+// Seconds of one --windows column: what one script instance covered, as the median over the hero names. The
+// union of all the column's windows is too long when the lines do not end together: the two teams' lines end up to
+// 14 s apart, and a second instance's lines (above) end anywhere (game 356: 55 s later, so every column from
+// minute 29 on read 355 s instead of 300 and its ms per tick 15% low).
+function columnSeconds(spansByName) {
+	const seconds = Object.values(spansByName)
+		.map(covered)
+		.sort((a, b) => a - b);
+	return seconds.length > 0 ? seconds[Math.floor((seconds.length - 1) / 2)] : 0;
+}
+
 function readGame(file) {
 	const game = { file, total: 0, windows: [], unitSeconds: 0, hero: {}, parts: {}, lines: 0 };
 	const sum = { fn: {}, calls: {}, detail: {}, named: 0 };
@@ -93,7 +104,7 @@ function readGame(file) {
 	const columns = {};
 	const column = (t) => {
 		const key = Math.max(1, Math.round(t / 300));
-		columns[key] = columns[key] || { total: 0, spans: [], parts: {}, sumFn: {}, sumCalls: {}, allFn: {}, allCalls: {}, end: t };
+		columns[key] = columns[key] || { total: 0, spans: {}, parts: {}, sumFn: {}, sumCalls: {}, allFn: {}, allCalls: {}, end: t };
 		columns[key].end = Math.max(columns[key].end, t);
 		return columns[key];
 	};
@@ -113,7 +124,7 @@ function readGame(file) {
 			eat(m[7], game.parts);
 			const col = column(t);
 			col.total += ms;
-			col.spans.push([t - window, t]);
+			(col.spans[m[2]] = col.spans[m[2]] || []).push([t - window, t]);
 			eat(m[6], col.sumFn, col.sumCalls);
 			eat(m[7], col.parts);
 			eat(m[8], sum.detail);
@@ -149,7 +160,7 @@ function readGame(file) {
 			return {
 				end: col.end,
 				total: col.total,
-				ticks: covered(col.spans) * 30,
+				ticks: columnSeconds(col.spans) * 30,
 				fn: full ? col.allFn : col.sumFn,
 				calls: full ? col.allCalls : col.sumCalls,
 				parts: col.parts,
