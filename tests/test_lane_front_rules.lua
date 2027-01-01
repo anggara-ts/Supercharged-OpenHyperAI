@@ -89,6 +89,42 @@ T.test("lane front: the front-pinned line starts once, holds every 15 s and ends
 	T.eq((R.Track(state, true, 200 + R.STALE + 1)), "start")
 end)
 
+-- Decision D7 (goodnight 2027-01-02, #663): game 383 t=798, Ursa's pin ended after 0.3 s on `enemy=0` (their creep by
+-- the bot died) and started again; a started pin now holds EnemyGrace s with no enemy creep.
+T.test("lane front: a started pin holds EnemyGrace s with no enemy creep; a start still needs one", function()
+	local R = rules()
+	T.eq(R.EnemyGrace, 3)
+	T.ok(R.EnemyGrace < R.STALE, "under STALE")
+	-- No pin yet: a start needs an enemy creep.
+	T.eq((R.Holds(nil, nil, 0, 100)), false)
+	local pinned, why = R.Holds(nil, nil, 0, 100)
+	T.eq(pinned, false)
+	T.eq(why, "enemy")
+	T.eq((R.Holds(nil, nil, 1, 100)), true)
+	local _, state = R.Track(nil, true, 100, true)
+	T.eq(state.enemyAt, 100)
+	-- 1 s later with none: held, grace 1.
+	local held, _, grace = R.Holds(state, nil, 0, 101)
+	T.eq(held, true)
+	T.near(grace, 1, 0.001)
+	_, state = R.Track(state, true, 101, false)
+	T.eq(state.enemyAt, 100, "a think with no enemy creep keeps enemyAt")
+	-- An enemy creep again at 102.5: enemyAt moves, the grace starts over.
+	_, state = R.Track(state, true, 102.5, true)
+	T.eq(state.enemyAt, 102.5)
+	T.eq((R.Holds(state, nil, 0, 105.5)), true, "exactly EnemyGrace")
+	pinned, why, grace = R.Holds(state, nil, 0, 105.6)
+	T.eq(pinned, false)
+	T.eq(why, "enemy")
+	T.near(grace, 3.1, 0.001)
+	-- The other conditions end it at once, enemy creep or not.
+	for _, reason in ipairs({ "gap", "creeps", "lane", "near" }) do
+		pinned, why = R.Holds(state, reason, 2, 103)
+		T.eq(pinned, false, reason)
+		T.eq(why, reason)
+	end
+end)
+
 -- API side against the stub: the bottom lane runs along y = -3000 from x = -6000 (amount 0) to 6000 (amount 1), and the
 -- stub's engine front is its middle, 0,-3000.
 -- noEnemy: no enemy lane creep by ours (a fresh wave walking out).
@@ -156,6 +192,27 @@ T.test("lane front: a pin just past PIN_DIST prints a gap over it", function()
 	local line = printed("front-pinned act=start")
 	T.ok(line ~= nil and string.find(line, "gap=3001 ", 1, true) ~= nil, tostring(line))
 end)
+
+T.test(
+	"lane front: the pin holds through a gap in their creeps, reads the creep each think, then ends why=enemy",
+	function()
+		local bot, Front, creeps, enemies = setup({ x = 5000, y = -3000 })
+		T.eq(select(2, Front.Get(bot, LANE_BOT, creeps, enemies)), true, "start")
+		-- 1 s later their creep is gone and ours walked 300 on: held, at the creep's new place.
+		T.stub.time = T.stub.time + 1
+		creeps[1]._loc = T.stub.Vector(5300, -3000, 0)
+		bot._loc = T.stub.Vector(5100, -3000, 0)
+		local loc, pinned = Front.Get(bot, LANE_BOT, creeps, {})
+		T.eq(pinned, true, "held with enemy=0")
+		T.near(loc.x, 5300, 0.01, "the creep front, read again")
+		T.eq(printed("act=end"), nil)
+		-- 3.5 s after the last enemy creep: ends, why=enemy.
+		T.stub.time = T.stub.time + 2.5
+		T.eq(select(2, Front.Get(bot, LANE_BOT, creeps, {})), false)
+		local line = printed("front-pinned act=end")
+		T.ok(line ~= nil and string.find(line, "why=enemy grace=3.5", 1, true) ~= nil, tostring(line))
+	end
+)
 
 T.test("lane front: near the engine's front, or with another lane's creeps, the engine's front stays", function()
 	local bot, Front, creeps = setup({ x = 1000, y = -3000 })

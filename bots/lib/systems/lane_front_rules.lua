@@ -65,6 +65,33 @@ function Rules.WavesMet(enemyCount)
 	return (enemyCount or 0) >= Rules.MIN_ENEMY
 end
 
+-- A started pin keeps holding with no enemy creep near for this long since the last think that counted one (decision
+-- D7, goodnight 2027-01-02, on #663). When the last enemy creep by the bot dies, the next one is often a second or two
+-- away: games 325-395 had 21 pins that ended and started again within 3 s, 17 of them on an `enemy=0` end (game 383
+-- t=798, Ursa: end after 0.3 s, start again), and for that moment the front rules read the engine's far point again.
+-- The log's t= is whole seconds, so 3 s covers the 1.5-2.5 s bucket too. A start still needs an enemy creep. Under
+-- STALE.
+Rules.EnemyGrace = 3
+
+-- Whether this think holds a pin. why: nil when the front-most creep is a pin candidate (the bot is far from the
+-- engine's front, our creeps near, the gap over PIN_DIST and the creep on the lane path), else what failed: "near",
+-- "creeps", "gap" or "lane". state: the pin's state (Track) or nil; enemyCount: their live lane creeps near the bot
+-- (counted for a candidate only). Returns pinned, the reason it is not ("enemy" or the why given), and grace: seconds
+-- since the last think that counted an enemy creep (nil with no pin state).
+function Rules.Holds(state, why, enemyCount, now)
+	local grace = state ~= nil and state.enemyAt ~= nil and now - state.enemyAt or nil
+	if why ~= nil then
+		return false, why, grace
+	end
+	if Rules.WavesMet(enemyCount) then
+		return true, nil, 0
+	end
+	if grace ~= nil and grace <= Rules.EnemyGrace then
+		return true, nil, grace
+	end
+	return false, "enemy", grace
+end
+
 -- laneDist: the front-most creep's distance from the lane path (GetAmountAlongLane(...).distance; nil: no answer).
 function Rules.OnLane(laneDist)
 	return laneDist ~= nil and laneDist <= Rules.ON_LANE
@@ -83,17 +110,21 @@ Rules.HOLD_LOG = 15
 -- is read only on thinks with no last-hit or deny order, so a run of last hits must not restart it.
 Rules.STALE = 6
 
--- state: { since, seenAt, logAt } or nil; pinned: this think's answer; now: game seconds. Returns the log act or nil,
--- and the new state.
-function Rules.Track(state, pinned, now)
+-- state: { since, seenAt, logAt, enemyAt } or nil; pinned: this think's answer; now: game seconds; enemySeen: this
+-- think counted an enemy lane creep (a start always has one: Holds). enemyAt: the last think that did (EnemyGrace).
+-- Returns the log act or nil, and the new state.
+function Rules.Track(state, pinned, now, enemySeen)
 	if state ~= nil and now - state.seenAt > Rules.STALE then
 		state = nil
 	end
 	if pinned then
 		if state == nil then
-			return "start", { since = now, seenAt = now, logAt = now }
+			return "start", { since = now, seenAt = now, logAt = now, enemyAt = now }
 		end
 		state.seenAt = now
+		if enemySeen then
+			state.enemyAt = now
+		end
 		if now - state.logAt >= Rules.HOLD_LOG then
 			state.logAt = now
 			return "hold", state

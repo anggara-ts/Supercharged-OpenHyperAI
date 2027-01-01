@@ -12,12 +12,15 @@
 -- that list, and while pinned one GetAmountAlongLane (and for the wait spot a few GetLocationAlongLane steps and the
 -- enemy front).
 -- [SHy-LANE] t= <hero> front-pinned act=start|hold|end lane= engine=x,y creep=x,y gap= botDist= creeps= enemy= laneDist=
---   secs=   start once per pin (a gap of 6 s with no front read starts a new one), hold every 15 s while it holds, end
---   once; gap: the engine's front to the nearest of our creeps, rounded up (a pin needs more than PIN_DIST, so a
---   start line never shows gap=3000; game 383's two were about 3000.7, floored), botDist: the bot to the creep front, creeps: our lane
---   creeps near the bot, enemy: their live lane creeps near the bot (a pin needs 1 or more: maintainer, 2026-12-29; -1
---   on an end line where they were not counted), laneDist: the creep front's distance
---   from the lane path, secs: since the pin started
+--   secs= why= grace=   start once per pin (a gap of 6 s with no front read starts a new one), hold every 15 s while
+--   it holds, end once; gap: the engine's front to the nearest of our creeps, rounded up (a pin needs more than
+--   PIN_DIST, so a start line never shows gap=3000; game 383's two were about 3000.7, floored), botDist: the bot to the
+--   creep front, creeps: our lane creeps near the bot, enemy: their live lane creeps near the bot (a start needs 1 or
+--   more: maintainer, 2026-12-29; a started pin holds EnemyGrace s with 0, decision D7; -1 where they were not
+--   counted), laneDist: the creep front's distance from the lane path, secs: since the pin started, why: on an end line
+--   what ended it (enemy: no enemy creep for more than EnemyGrace s; gap: the engine's front within PIN_DIST of a creep;
+--   creeps: none of ours near; lane: the front creep off the lane path; near: the bot near the engine's front), "-" on
+--   start and hold, grace: seconds since the last think that counted an enemy creep (-1: no pin state)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_front_rules")
 local BurstRules = require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
@@ -28,11 +31,11 @@ local function shortName(bot)
 	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
 end
 
-local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enemyCount, laneDist, now)
+local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enemyCount, laneDist, now, why, grace)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s front-pinned act=%s lane=%d engine=%d,%d creep=%d,%d gap=%d botDist=%d creeps=%d enemy=%d laneDist=%d secs=%.1f",
+			"[SHy-LANE] t=%.0f %s front-pinned act=%s lane=%d engine=%d,%d creep=%d,%d gap=%d botDist=%d creeps=%d enemy=%d laneDist=%d secs=%.1f why=%s grace=%.1f",
 			DotaTime(),
 			shortName(bot),
 			act,
@@ -46,7 +49,9 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 			creeps or 0,
 			enemyCount or -1,
 			laneDist ~= nil and math.floor(laneDist) or -1,
-			state ~= nil and now - state.since or 0
+			state ~= nil and now - state.since or 0,
+			why or "-",
+			grace or -1
 		)
 	)
 end
@@ -65,7 +70,8 @@ end
 
 local function compute(bot, lane, creeps, enemyCreeps, now)
 	local engine = GetLaneFrontLocation(GetTeam(), lane, 0)
-	local pinnedAt, gap, laneDist, amount, count, enemyCount = nil, nil, nil, nil, 0, nil
+	local candidate, gap, laneDist, amount, count, enemyCount = nil, nil, nil, nil, 0, nil
+	local why = "near"
 	if not Rules.Near(GetUnitToLocationDistance(bot, engine)) then
 		local units, points = {}, {}
 		for _, creep in pairs(creeps) do
@@ -79,27 +85,30 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 		local fountain = Fu.GetTeamFountain()
 		local index
 		index, gap = Rules.Pinned({ x = engine.x, y = engine.y }, points, { x = fountain.x, y = fountain.y })
+		why = gap == nil and "creeps" or "gap"
 		if index ~= nil then
 			local ok, along = pcall(GetAmountAlongLane, lane, units[index])
 			laneDist = ok and along ~= nil and along.distance or nil
+			why = "lane"
 			if Rules.OnLane(laneDist) then
-				-- And the waves met here (maintainer, 2026-12-29): no enemy creep near is a fresh wave walking out.
+				-- And the waves met here (maintainer, 2026-12-29): no enemy creep near is a fresh wave walking out; a
+				-- started pin holds through EnemyGrace s without one (decision D7).
 				enemyCount = countAlive(enemyCreeps)
-				if Rules.WavesMet(enemyCount) then
-					pinnedAt, amount = units[index], along.amount
-				end
+				candidate, amount, why = units[index], along.amount, nil
 			end
 		end
 	end
 	local old = bot._laneFrontPin
-	local act, state = Rules.Track(old, pinnedAt ~= nil, now)
+	local pinned, endWhy, grace = Rules.Holds(old, why, enemyCount, now)
+	local pinnedAt = pinned and candidate or nil
+	local act, state = Rules.Track(old, pinned, now, Rules.WavesMet(enemyCount))
 	bot._laneFrontPin = state
 	if act == "end" then
-		logPin(bot, act, old, lane, engine, nil, gap, count, enemyCount, nil, now)
+		logPin(bot, act, old, lane, engine, nil, gap, count, enemyCount, nil, now, endWhy, grace)
 	elseif act ~= nil then
-		logPin(bot, act, state, lane, engine, pinnedAt, gap, count, enemyCount, laneDist, now)
+		logPin(bot, act, state, lane, engine, pinnedAt, gap, count, enemyCount, laneDist, now, "-", grace)
 	end
-	return { at = now, lane = lane, loc = pinnedAt or engine, pinned = pinnedAt ~= nil, amount = amount }
+	return { at = now, lane = lane, loc = pinnedAt or engine, pinned = pinned, amount = pinned and amount or nil }
 end
 
 -- Our lane front and whether it is the pinned fallback. creeps: our lane creeps near the bot (the laning mode's
