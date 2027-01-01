@@ -99,87 +99,9 @@ local function OutpostProbeLog(what, try, outpost)
 	)
 end
 local isCapturingOutpost = false
--- Chain Frost bouncing around us (Valve data: bounces to a hero within 550, 10 jumps). The
--- projectile is visible in GetIncomingTrackingProjectiles of whoever it is flying at. Returns the
--- ally (or this bot) it is heading to, when that one is this bot or within 700 of it.
+-- Chain Frost coming at us: bots/lib/systems/chain_frost.lua finds it by the cast callback and the marks it leaves
+-- (no projectile read, #543) and says whether this bot leaves the bounce range.
 local chainFrostSpread = false
-local function ChainFrostNear()
-	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
-		if
-			ally ~= nil
-			and not ally:IsNull()
-			and ally:IsAlive()
-			and (ally == bot or GetUnitToUnitDistance(bot, ally) <= 700)
-		then
-			for _, proj in pairs(ally:GetIncomingTrackingProjectiles() or {}) do
-				local projAbility = proj.ability
-				if
-					projAbility ~= nil
-					and not projAbility:IsNull()
-					and projAbility:GetName() == "lich_chain_frost"
-					and (proj.caster == nil or proj.caster:GetTeam() ~= GetTeam())
-				then
-					return ally
-				end
-			end
-		end
-	end
-	return nil
-end
-local function ConsiderChainFrostSpread()
-	-- #543: the projectile reads below leak Lua memory in the engine, so they run only in a game where a Chain Frost
-	-- can exist (a Lich, Rubick or Morphling on either team; bots/lib/systems/projectile_reads.lua).
-	if not require(GetScriptDirectory() .. "/lib/systems/projectile_reads").ChainFrostPossible() then
-		return false
-	end
-	-- Log only (#543): the cast callback's view of the same Chain Frost, for sinceCast= below.
-	local Reads = require(GetScriptDirectory() .. "/lib/systems/projectile_reads")
-	Reads.ChainFrostListen()
-	Reads.ChainFrostTrack(bot)
-	local ok, frostTarget = pcall(ChainFrostNear)
-	if not ok or frostTarget == nil then
-		return false
-	end
-	-- Only worth moving when another ally hero is close enough to be the next bounce.
-	local near = 0
-	for _, ally in pairs(bot:GetNearbyHeroes(650, false, BOT_MODE_NONE) or {}) do
-		if ally ~= bot and ally:IsAlive() then
-			near = near + 1
-		end
-	end
-	if near == 0 then
-		return false
-	end
-	-- [SHy-OUTPOST] t= <hero> chain-frost-spread target=<the hero it flies at> allies=<other allied heroes within
-	-- 650> sinceCast=<seconds since the cast callback reported a Chain Frost, - when it did not> slowed=<allied heroes
-	-- within 700, this bot included, that carry the Chain Frost slow: 0 means the modifier could not have warned yet>
-	-- frostbound=<those that carry Frostbound, the 2 s the orb waits on its last target> creepSlowed=
-	-- creepFrostbound=<the same for allied creeps and other units within 700>: the bot steps away from a Chain Frost
-	-- in flight. At most once per 2 s per bot.
-	if DotaTime() - (bot._chainFrostSpreadLogAt or -100) >= 2 then
-		bot._chainFrostSpreadLogAt = DotaTime()
-		pcall(function()
-			local slowed, frostbound, creepSlowed, creepFrostbound = Reads.ChainFrostMarksNear(bot, 700)
-			local sinceCast = Reads.ChainFrostSinceCast(DotaTime())
-			print(
-				string.format(
-					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d"
-						.. " frostbound=%d creepSlowed=%d creepFrostbound=%d",
-					DotaTime(),
-					(string.gsub(botName, "npc_dota_hero_", "")),
-					(string.gsub(frostTarget:GetUnitName(), "npc_dota_hero_", "")),
-					near,
-					sinceCast ~= nil and string.format("%.1f", sinceCast) or "-",
-					slowed,
-					frostbound,
-					creepSlowed,
-					creepFrostbound
-				)
-			)
-		end)
-	end
-	return true
-end
 -- Never inside the enemy fountain: within 1300 of it, leave (above attack and retreat). Game 019,
 -- 52:04-52:21: Dire chased into the Radiant fountain after killing Mirana (Techies planted M.A.D.
 -- at -7250,-6845) and four of them died. The Radiant Ancient is ~1860 from its fountain, so
@@ -327,9 +249,15 @@ function GetDesire()
 	end
 	-- Ahead of everything in this mode, above 1 so it beats attack and retreat: the old spread
 	-- rule only knew an enemy Lich had Chain Frost ready, and skipped every fighting bot, so
-	-- bots stood together and let the bounces hit them all.
+	-- bots stood together and let the bounces hit them all. With four or more other allied units in bounce
+	-- range the bot stays (the bounces are shared), unless the caster's orb has no jump limit.
 	chainFrostSpread = false
-	if bot:IsAlive() and bot:IsHero() and not bot:IsIllusion() and ConsiderChainFrostSpread() then
+	if
+		bot:IsAlive()
+		and bot:IsHero()
+		and not bot:IsIllusion()
+		and require(GetScriptDirectory() .. "/lib/systems/chain_frost").Consider(bot)
+	then
 		chainFrostSpread = true
 		return 1.05
 	end

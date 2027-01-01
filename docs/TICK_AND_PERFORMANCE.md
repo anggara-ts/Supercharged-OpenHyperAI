@@ -610,8 +610,10 @@ every tick (4 to 5 ms of timed script) is worth about 8.
   3,109 self-checks. The collector's long step in minutes 60 to 70 was 7.1 and 7.8 ms, against 8.8 and 10.3 ms in
   game 335 (one game each, other lineups). What is still returned comes from two places: the creep-attack damage
   read of the last hit (`Fu.GetCreepAttackProjectileWillRealDamage`, 46% of the sampled entries, 69% in the first
-  25 minutes) and the outpost mode's Chain Frost check, which asks about every allied hero near the bot on each
-  desire call (31%, 45% after minute 25; that game had no Lich).
+  25 minutes) and the outpost mode's Chain Frost check, which asked about every allied hero near the bot on each
+  desire call (31%, 45% after minute 25; that game had no Lich). That check no longer reads projectiles: it finds a
+  Chain Frost by the cast callback and the modifiers the orb leaves (`bots/lib/systems/chain_frost.lua`; three
+  headless games with a Lich: 45 casts reported, and none of the 202 lines of the projectile rule came without one).
 
 ### Looked at and not done
 
@@ -656,9 +658,8 @@ A slow game is not always the scripts. Check these first:
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
 - The `GetIncomingTrackingProjectiles()` leak: the per-frame read saves 37% to 41% of the entries (game 343). Of
-  what is left, the outpost mode's Chain Frost check could run only when the enemy can cast Chain Frost (proposed,
-  not decided); the last-hit damage read could only ask less often, which changes last-hit timing and is a decision
-  for the maintainer. Also what the memory from before the horn is.
+  what is left, the outpost mode's Chain Frost check is gone (see above); the last-hit damage read could only ask
+  less often, which changes last-hit timing and is a decision for the maintainer. Also what the memory from before the horn is.
 - A second traced game, with a recording after minute 60, where the tick frame is longest.
 - A full team fight on screen by module: the two fights the recordings of game 343 caught are small (8 and 9
   seconds) and probably off screen. More traced games will catch one; a recording cannot be started by hand
