@@ -80,8 +80,36 @@ Measured on the maintainer's laptop (build bebd18b, Dota client closed):
   while N stays under the core count (memory per server not measured).
 - Each server showed about 8% of the laptop's CPU in Task Manager (maintainer, 2026-12-27: "same ~8% cpu usage each
   instance so i think we can run up to 4 instances in parallel when you need it, or in series depending on your
-  needs"): up to `--instance 4` side by side.
+  needs"). That was later capped at three (see Several servers: the limit and the efficiency cores).
 - The default stays at 4, the measured ceiling.
+
+### Several servers: the limit and the efficiency cores
+
+- **At most three servers at a time** (maintainer, 2026-12-31: "4 headless is too much, next we run max 3"). With four side by
+  side, four cores ran at full load and the other eight stayed low ("why only 4 cpu at max util? other 8 low util").
+- **The exception: three more on the efficiency cores.** Pinned by CPU affinity, three servers on the performance cores
+  and three on the efficiency cores ran together (maintainer approved it as a trial, 2026-12-31). On this laptop the
+  masks were `0xC03` (performance) and `0x3FC` (efficiency), set about a minute after each server starts (PowerShell
+  `(Get-Process -Id <pid>).ProcessorAffinity = 0xC03`, the server found by the `-port` in its command line).
+  Game seconds per wall second, by game phase, in that 3 + 3 round:
+
+  | Game time | Performance cores | Efficiency cores |
+  |---|---:|---:|
+  | 0-15 min | 2.43 | 1.94 |
+  | 15-30 min | 2.31 | 1.90 |
+  | 30-45 min | 2.53 | 2.06 |
+  | 45+ min | 2.50 | 2.21 |
+
+  Three servers alone on the performance cores ran at 2.5 to 3.2. With 3 + 3, six games took about 30 minutes, against
+  four in about 27 minutes before: about 50% more games per hour. An efficiency-core game plays every tick like the
+  others, only slower, so its bot decisions are the same; its `[SHy-PERF]` times are not comparable with a
+  performance-core game.
+- **A different lineup per server.** All servers play the one `vscripts/bots`, and only `hero_selection.lua` reads the
+  lineup (`Customize.Radiant_Heros` / `Dire_Heros`), when the server loads the map. So servers started one at a time,
+  with the exported `customize/general.lua` replaced before each start and the next one started once the last has printed
+  its ten `[SHy-PICK] ... pick team=` lines, each play their own ten heroes (the all-heroes sweep, 2027-01-02: six
+  servers, each with its intended picks). `headless-game.js` starts all its instances at once, so this needs one run of
+  it per server, each with its own port.
 
 ## Does a sped-up game play like a normal one?
 
