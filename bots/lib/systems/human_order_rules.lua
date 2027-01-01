@@ -871,11 +871,11 @@ function Rules.MaxDistance(kind)
 	return MAX_DISTANCE[kind] or math.huge
 end
 
--- A bot's state for an order. `b`: alive, hp (0-1), retreating, inFight, losing, holdingBase, pushGroup
--- ("pushgroup-<lane>": a Tormentor request, the bot pushes in the group of 4+ the Tormentor call waits for,
--- spread.lua Spread.PushGroupBusy; else nil), busy (the short name of an active mode above a request's desire,
--- Rules.IsBusy, else nil).
+-- A bot's state for an order. `b`: alive, hp (0-1), retreating, inFight, losing, holdingBase, busy (the short name
+-- of an active mode above a request's desire, Rules.IsBusy, else nil).
 -- Returns ok, fight, losing, retreat, low-hp, dead, base or busy:<mode> (a request skips it; a forced order takes it).
+-- b.pushGroup: "pushgroup-<lane>" for a Tormentor request when the bot pushes in the group of 4+ the Tormentor call
+-- waits for (spread.lua Spread.PushGroupBusy; #518, 2027-01-01), else nil; it reads busy:pushgroup-<lane>.
 Rules.LOW_HP = 0.35
 function Rules.BotState(b)
 	if not b.alive then
