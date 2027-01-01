@@ -15,13 +15,16 @@ local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_u
 --               engine's order, and the walks above go over that short list.
 -- Neither changes a decision (tests/test_special_units_scan.lua runs the old code against both). One field differs
 -- with onewalk: after a desire of 0, bot.special_unit_target is nil or a named unit, where the old loop leaves the
--- last attackable unit in range. Nothing reads it then (mode_team_roam_generic.lua reads it behind
--- specialUnitDesire > 0 only).
+-- last attackable unit in range. Nothing reads it then: mode_team_roam_generic.lua reads it behind
+-- hasSpecialUnitTarget, which a desire call sets only with a target it chose itself (the Swarm beetle rule, which
+-- returns before this step, or a special-unit desire above 0), and X.Think has no caller.
+--   both        the two together (docs/MEASURING_PERFORMANCE.md: one variant with every piece).
 X.scan = require(GetScriptDirectory() .. "/dev/perf_ab").Define({
 	name = "special",
 	variants = {
 		{ name = "cheapfirst", on = { "cheapfirst" } },
 		{ name = "onewalk", on = { "onewalk" } },
+		{ name = "both", on = { "cheapfirst", "onewalk" } },
 	},
 })
 -- Every text a rule of this file looks for in an enemy unit's name (the main loop of GetDesire, the serpent ward,

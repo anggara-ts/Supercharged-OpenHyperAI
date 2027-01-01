@@ -5,7 +5,9 @@
 local T = ...
 
 local MODULE = "/lib/hero/special_units"
-local ARMS = { "cheapfirst", "onewalk" }
+-- Arm name -> the switches it turns on (the harness's variants of exp=special).
+local ARMS = { "cheapfirst", "onewalk", "both" }
+local SWITCHES = { cheapfirst = { "cheapfirst" }, onewalk = { "onewalk" }, both = { "cheapfirst", "onewalk" } }
 
 -- { unit name, x, y, hp, max hp, alive }. The bot stands at 0, 0; both teams' other heroes are far away.
 local SCENES = {
@@ -154,9 +156,9 @@ local function play(scene, order, arm)
 		return units
 	end
 	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
-	if arm ~= "off" then
-		T.eq(SpecialUnits.scan[arm], false, "the harness knows the switch " .. arm)
-		SpecialUnits.scan[arm] = true
+	for _, switch in ipairs(SWITCHES[arm] or {}) do
+		T.eq(SpecialUnits.scan[switch], false, "the harness knows the switch " .. switch)
+		SpecialUnits.scan[switch] = true
 	end
 	local ok, desire = pcall(SpecialUnits.GetDesire, bot)
 	local judged = bot._dewardJudged

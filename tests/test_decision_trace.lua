@@ -82,7 +82,7 @@ T.test("decision trace: a variant that changes nothing compares as the same, in 
 	-- #543 measurement: the shuffled blocks run exp=special's arms too; see decided() above. Back to the whole trace
 	-- when the experiment goes out.
 	T.eq(decided(shuffled.lines), decided(off.lines), "the shuffled blocks against off")
-	for _, arm in ipairs({ "special.cheapfirst", "special.onewalk" }) do
+	for _, arm in ipairs({ "special.cheapfirst", "special.onewalk", "special.both" }) do
 		local special = run(arm, probe(false))
 		T.eq(decided(special.lines), decided(off.lines), arm .. " against off: desires, orders and thinks")
 		T.ok(#special.lines <= #off.lines, arm .. " asks no list the old code does not ask")
@@ -115,7 +115,7 @@ T.test("decision trace: an arm the build does not have is an error that lists th
 	T.ok(
 		string.find(
 			tostring(problem),
-			"no arm named probe.nope (arms: off, off2, special.cheapfirst, special.onewalk, probe.x)",
+			"no arm named probe.nope (arms: off, off2, special.cheapfirst, special.onewalk, special.both, probe.x)",
 			1,
 			true
 		),
