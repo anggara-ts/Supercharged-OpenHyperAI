@@ -209,6 +209,20 @@ function FarmRules.IdleHoldEnds(now, startedAt, distance, otherModeDesire, idleD
 	return nil
 end
 
+-- A hurt idle bot goes home (#140, game 092, 37:45-37:58: Puck stood 10 s at 23% HP where she killed Nature's Prophet with
+-- every mode at 0, then the idle fallback walked her to a wave, 4300 from the fountain). Under IDLE_LOW_HP, with no heal
+-- running (healing: a salve, tango, bottle, urn or vessel heal), the idle check fires after IDLE_AFTER_LOW_HP instead of
+-- IDLE_AFTER and the walk goes to our fountain. The 35% is the card's guess, to tune in games.
+FarmRules.IDLE_LOW_HP = 0.35
+FarmRules.IDLE_AFTER_LOW_HP = 3
+function FarmRules.IdleLowHp(hp, healing)
+	return hp ~= nil and hp < FarmRules.IDLE_LOW_HP and not healing
+end
+-- The seconds of idling before the fallback fires.
+function FarmRules.IdleAfter(lowHp)
+	return lowHp and FarmRules.IDLE_AFTER_LOW_HP or FarmRules.IDLE_AFTER
+end
+
 -- Camp keep window: a camp picked less than CAMP_KEEP seconds ago is not swapped for a closer one. A hard
 -- reason (cleared, unsafe, no longer allowed, taken by an ally) switches at once.
 FarmRules.CAMP_KEEP = 5
@@ -528,8 +542,10 @@ FarmRules.CAMP_LEVEL = { small = 3, medium = 5, large = 7, ancient = 10 }
 FarmRules.ANCIENT_ARMOR = 6
 -- A camp is started only at this share of max HP or more.
 FarmRules.CAMP_START_HP = 0.6
--- The laning phase: until 10:00 (8:00 in turbo) a camp is taken only between waves (no lane creep of either team
--- within LANE_CREEP_RADIUS), only a small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority.
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
+-- The laning phase: a camp is taken only between waves (no lane creep of either team within LANE_CREEP_RADIUS), only a
+-- small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority. The phase is the bot's own (c.lanePhase,
+-- #352: until a T1 of its lane falls, at most 15:00); without it, the clock as before #352: until 10:00 (8:00 in turbo).
 FarmRules.LANE_PHASE_END = 600
 FarmRules.LANE_PHASE_END_TURBO = 480
 FarmRules.LANE_CREEP_RADIUS = 1200
@@ -557,7 +573,8 @@ function FarmRules.CampType(campType)
 end
 
 -- c: { type, level, armor, hp (share of max), now (DotaTime), turbo, dist (bot to camp), laneCreeps (lane creeps of
--- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST) }. Returns ok
+-- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST), lanePhase (the
+-- bot's laning phase, #352; nil: the clock) }. Returns ok
 -- and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
 -- "lane-far" | "lane-wave".
 function FarmRules.CampAllowed(c)
@@ -572,7 +589,7 @@ function FarmRules.CampAllowed(c)
 		return false, "hp"
 	end
 	local laneEnd = c.turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
-	if (c.now or 0) < laneEnd then
+	if LanePhaseRules.Or(c.lanePhase, (c.now or 0) < laneEnd) then
 		if campType ~= "small" and campType ~= "medium" then
 			return false, "lane-type"
 		end

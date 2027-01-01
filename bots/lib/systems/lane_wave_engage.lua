@@ -687,7 +687,7 @@ function X.HoldDesire(bot, raw)
 	if engage == nil then
 		return nil
 	end
-	local held = LaneHarassRules.HoldDesire(raw, DotaTime(), Fu.GetHP(bot))
+	local held = LaneHarassRules.HoldDesire(raw, DotaTime(), Fu.GetHP(bot), bot.isInLanePhase)
 	if held ~= nil and not engage.holdLogged then
 		engage.holdLogged = true
 		print(
