@@ -10,8 +10,10 @@ local OHA_MUTED = {
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #532: the stand-still move line (313 [SHy-HOLDSTILL] lines in game 243; every PR item passed by game 243). The end
-	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it.
-	"^%[SHy%-HOLDSTILL%].-act=move",
+	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it. reason=grave (#375, the walk
+	-- under Shallow Grave) prints until its own item passes: the move reasons are ending, tower, zone, danger, fight
+	-- and grave (hold_still_rules.lua Rules.Decide), so [^g] keeps only grave.
+	"^%[SHy%-HOLDSTILL%].-act=move reason=[^g]",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
@@ -641,13 +643,12 @@ function GetUnitToLocationDistance(unit, location)
 	end
 	return originalGetUnitToLocationDistance(unit, location)
 end
-local originalWasRecentlyDamagedByAnyHero = CDOTA_Bot_Script.WasRecentlyDamagedByAnyHero
-function CDOTA_Bot_Script:WasRecentlyDamagedByAnyHero(interval)
-	if not self:IsHero() then
-		return nil
-	end
-	return originalWasRecentlyDamagedByAnyHero(self, interval)
-end
+-- WasRecentlyDamagedByAnyHero: nil for a unit that is not a hero; false, without the engine, for a hero not on our team
+-- (#627: the engine refuses it with a console warning per call). bots/lib/systems/unit_read_guard.lua.
+require(GetScriptDirectory() .. "/lib/systems/unit_read_guard").Install(CDOTA_Bot_Script, { log = DebugLogOn() })
+-- GetIncomingTrackingProjectiles: one engine call per unit per frame (#543: every projectile the engine returns leaks
+-- Lua memory, and nothing frees it). bots/lib/systems/projectile_reads.lua.
+require(GetScriptDirectory() .. "/lib/systems/projectile_reads").Install(CDOTA_Bot_Script, { log = DebugLogOn() })
 local originalGetNearbyTowers = CDOTA_Bot_Script.GetNearbyTowers
 function CDOTA_Bot_Script:GetNearbyTowers(radius, isEnemy)
 	if not self:IsHero() then
@@ -1801,6 +1802,14 @@ do
 		end
 	end
 end
+-- #348 (live game 3f2b3ab): log a leap, blink or TP ordered while the caster is rooted or leashed, which the engine
+-- refuses ("(73) Ability can't be used while rooted"): [SHy-LEASH] order names the sender (bots/lib/systems/
+-- leash_rules.lua). Log only, and only while the [SHy-*] lines print. Inside order_restrict.lua's wrapper.
+if DebugLogOn() then
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/leash_rules").InstallOrderWatch(originalHasModifier)
+	end)
+end
 -- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
@@ -1811,12 +1820,22 @@ if DebugLogOn() then
 	pcall(function()
 		require(GetScriptDirectory() .. "/lib/systems/perf_engine").Install(CDOTA_Bot_Script)
 	end)
+	-- #543: the tick's wall time, our script time and the team's state per game second ([SHy-PERFSEC]).
+	pcall(function()
+		require(GetScriptDirectory() .. "/lib/systems/perf_second").Install()
+	end)
 end
 -- #348: a cooldown read on a spell or item that is not our team's is answered here (0, what the engine gave) instead of
 -- asking the engine, which refuses it with a console warning (bots/lib/systems/ability_guard.lua). It wraps ability
 -- methods, not orders.
 pcall(function()
 	require(GetScriptDirectory() .. "/lib/systems/ability_guard").Install(CDOTABaseAbility_BotScript)
+end)
+-- #348: GetCurrentActiveAbility on Roshan, a neutral creep or another team's non-hero answers nil here instead of
+-- asking the engine, which refuses it with a console warning ("isn't a bot"; lib/systems/active_ability_guard.lua).
+pcall(function()
+	local ActiveAbilityGuard = require(GetScriptDirectory() .. "/lib/systems/active_ability_guard")
+	ActiveAbilityGuard.Install(CDOTA_Bot_Script, { log = DebugLogOn() })
 end)
 local GlobalOverrides = {
 	orig_GetTeamPlayers = originalGetTeamPlayers,

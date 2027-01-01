@@ -622,7 +622,8 @@ end
 --   an advantage window is open (s.advantage); the enemies who can respond (alive and not seen far away,
 --   s.responders) are no more than our heroes on the chase (s.chasers; game 069 33:30: 3 alive, all near, against 3
 --   of ours, in a dead2 window: the deep chase killed two and the T3 and barracks fell);
---   the target dies before the tower kills us (s.killTime <= 5s and under s.surviveTime).
+--   the target dies before the tower kills us (s.killTime <= 5s and under s.surviveTime), unless more can respond than
+--   chase (why=outnumbered: the numbers come first).
 -- An advantage window or even numbers also need the target to die before the tower kills us
 -- (s.killTime < s.surviveTime): game 092, Rubick chased with survive under kill (`why=advantage survive=4.7 kill=4.9`,
 -- `why=numbers survive=3.6 kill=4.1`) and died within 8s. That refusal is `slow-kill`.
@@ -712,6 +713,14 @@ function PushRules.HitHeroBehindTower(s)
 			return false, "numbers"
 		end
 		return true, "slow-kill"
+	end
+	-- Numbers before the quick kill (#305 item 5 / #325, maintainer decision 2026-12-29, the default accepted: "the
+	-- others lgtm with default answers"): more enemies who can respond than chasers is no take, however quick the kill.
+	-- Game 272 t=1168, Terrorblade at Radiant's bottom T2 at 96% HP: `hit-hero-take why=kill-first target=naga_siren
+	-- responders=5 chasers=4 kill=4.9 survive=7.5`; Reverse Polarity caught him and he died at t=1173. The quick kill
+	-- (kill-first) is left only for a chase whose counts are unknown.
+	if s.responders ~= nil and s.chasers ~= nil and s.responders > s.chasers then
+		return true, "outnumbered"
 	end
 	if s.killTime ~= nil and s.killTime <= 5 and PushRules.KillBeforeTower(s.killTime, s.surviveTime) then
 		return false, "kill-first"

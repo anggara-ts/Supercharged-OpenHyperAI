@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -432,6 +433,21 @@ function X.ConsiderChronosphere()
 				bot:SetTarget(weakestTarget)
 				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
 			end
+		end
+	else
+		-- (#228) No team fight yet: Chronosphere on 3+ packed enemy heroes when 2+ allies can follow within 2s and the
+		-- sphere pauses fewer of ours than of theirs ([SHy-AREAOPEN] open via=chrono).
+		local open, spot = AreaOpen.Try(bot, "chrono", castRange, {
+			delay = castPoint,
+			check = function(loc, caught)
+				if X.AlliesInChrono(loc, radius) >= caught then
+					return "allies-frozen"
+				end
+				return nil
+			end,
+		})
+		if open then
+			return BOT_ACTION_DESIRE_HIGH, spot
 		end
 	end
 	if isGoingOnSomeone then

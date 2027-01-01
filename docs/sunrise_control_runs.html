@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sunrise control runs: idle heroes, Valve's bots, ours</title>
+<style>
+:root {
+	color-scheme: light;
+	--plane: #f9f9f9;
+	--surface: #ffffff;
+	--ink: #191919;
+	--ink2: #666666;
+	--grid: #e7e7e7;
+	--axis: #c2c2c2;
+	--border: rgba(11, 11, 11, 0.1);
+	--s1: #257de0;
+	--s2: #f47230;
+	--s3: #00b894;
+	--s4: #f2a600;
+	--mute: #b5b5b5;
+	--band: rgba(11, 11, 11, 0.07);
+	--wash: rgba(37, 125, 224, 0.07);
+	--code: #f0f0f0;
+	--ok: #006c10;
+	--warn: #8a5a00;
+	--bad: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+	:root:where(:not([data-theme="light"])) {
+		color-scheme: dark;
+		--plane: #0b0b0b;
+		--surface: #191919;
+		--ink: #efefef;
+		--ink2: #9c9c9c;
+		--grid: #303030;
+		--axis: #474747;
+		--border: rgba(255, 255, 255, 0.1);
+		--s1: #338ced;
+		--s2: #e76624;
+		--s3: #00a888;
+		--s4: #d28e05;
+		--mute: #5e5e5e;
+		--band: rgba(255, 255, 255, 0.08);
+		--wash: rgba(51, 140, 237, 0.12);
+		--code: #262626;
+		--ok: #53c556;
+		--warn: #e0a83a;
+		--bad: #f08a84;
+	}
+}
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--plane: #0b0b0b;
+	--surface: #191919;
+	--ink: #efefef;
+	--ink2: #9c9c9c;
+	--grid: #303030;
+	--axis: #474747;
+	--border: rgba(255, 255, 255, 0.1);
+	--s1: #338ced;
+	--s2: #e76624;
+	--s3: #00a888;
+	--s4: #d28e05;
+	--mute: #5e5e5e;
+	--band: rgba(255, 255, 255, 0.08);
+	--wash: rgba(51, 140, 237, 0.12);
+	--code: #262626;
+	--ok: #53c556;
+	--warn: #e0a83a;
+	--bad: #f08a84;
+}
+* {
+	box-sizing: border-box;
+}
+html {
+	scroll-behavior: smooth;
+	scroll-padding-top: 16px;
+}
+body {
+	margin: 0;
+	background: var(--plane);
+	color: var(--ink);
+	font: 15.5px/1.62 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.layout {
+	display: grid;
+	grid-template-columns: 250px minmax(0, 1fr);
+	max-width: 1280px;
+	margin: 0 auto;
+}
+nav.side {
+	position: sticky;
+	top: 0;
+	align-self: start;
+	height: 100vh;
+	overflow-y: auto;
+	padding: 22px 14px 22px 20px;
+	border-right: 1px solid var(--border);
+	font-size: 14px;
+}
+nav.side .brand {
+	font-weight: 650;
+	font-size: 15px;
+	line-height: 1.3;
+	margin-bottom: 4px;
+}
+nav.side .sub {
+	color: var(--ink2);
+	font-size: 12.5px;
+	margin-bottom: 16px;
+}
+nav.side a {
+	display: block;
+	padding: 6px 10px;
+	margin: 1px 0;
+	border-radius: 6px;
+	color: var(--ink2);
+	text-decoration: none;
+	line-height: 1.3;
+}
+nav.side a:hover {
+	color: var(--ink);
+	background: var(--band);
+}
+nav.side a.on {
+	color: var(--ink);
+	background: var(--wash);
+	font-weight: 600;
+	box-shadow: inset 3px 0 0 var(--s1);
+}
+nav.side a .n {
+	display: inline-block;
+	width: 1.5em;
+	color: var(--ink2);
+	font-variant-numeric: tabular-nums;
+}
+nav.side .theme {
+	margin-top: 18px;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+}
+button {
+	font: inherit;
+	font-size: 13px;
+	color: var(--ink);
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 5px 10px;
+	cursor: pointer;
+}
+button:hover {
+	background: var(--band);
+}
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+	outline: 2px solid var(--s1);
+	outline-offset: 2px;
+}
+main {
+	padding: 30px 36px 80px;
+	min-width: 0;
+	max-width: 1010px;
+}
+header.top h1 {
+	font-size: 30px;
+	line-height: 1.2;
+	margin: 0 0 8px;
+	letter-spacing: -0.01em;
+}
+header.top p.lede {
+	font-size: 17px;
+	color: var(--ink2);
+	margin: 0 0 14px;
+	max-width: 760px;
+}
+.meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 8px;
+	font-size: 12.5px;
+	color: var(--ink2);
+	margin-bottom: 8px;
+}
+.meta span {
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 2px 10px;
+	background: var(--surface);
+}
+section {
+	margin-top: 54px;
+	padding-top: 6px;
+}
+section > h2 {
+	font-size: 24px;
+	line-height: 1.25;
+	margin: 0 0 4px;
+	letter-spacing: -0.01em;
+}
+section > h2 .n {
+	color: var(--ink2);
+	font-weight: 500;
+	margin-right: 8px;
+}
+section > p.about {
+	color: var(--ink2);
+	margin: 0 0 18px;
+	font-size: 14.5px;
+}
+h3 {
+	font-size: 18px;
+	margin: 30px 0 8px;
+	line-height: 1.3;
+}
+h4 {
+	font-size: 15.5px;
+	margin: 20px 0 6px;
+}
+p {
+	margin: 0 0 12px;
+	max-width: 800px;
+}
+ul,
+ol {
+	margin: 0 0 14px;
+	padding-left: 22px;
+	max-width: 800px;
+}
+li {
+	margin: 4px 0;
+}
+code {
+	font: 13px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace;
+	background: var(--code);
+	padding: 1px 5px;
+	border-radius: 4px;
+	overflow-wrap: anywhere;
+}
+pre {
+	font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+	background: var(--code);
+	padding: 12px 14px;
+	border-radius: 8px;
+	overflow-x: auto;
+	max-width: 860px;
+	margin: 0 0 14px;
+}
+pre code {
+	background: none;
+	padding: 0;
+	font: inherit;
+}
+a {
+	color: var(--s1);
+}
+.short {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-left: 4px solid var(--s1);
+	border-radius: 8px;
+	padding: 14px 18px 8px;
+	margin: 0 0 20px;
+	max-width: 860px;
+}
+.short .h {
+	font-size: 12px;
+	font-weight: 650;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--ink2);
+	margin-bottom: 6px;
+}
+.short ul {
+	margin-bottom: 8px;
+}
+.note {
+	border: 1px solid var(--border);
+	background: var(--surface);
+	border-radius: 8px;
+	padding: 12px 16px 4px;
+	margin: 0 0 16px;
+	max-width: 860px;
+	font-size: 14.5px;
+}
+.note .h {
+	font-weight: 650;
+	margin-bottom: 4px;
+}
+.tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 12px;
+	margin: 0 0 20px;
+	max-width: 900px;
+}
+.tile {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 14px 16px 12px;
+}
+.tile .l {
+	font-size: 13px;
+	color: var(--ink2);
+	line-height: 1.3;
+}
+.tile .v {
+	font-size: 28px;
+	font-weight: 650;
+	line-height: 1.2;
+	margin: 4px 0 2px;
+}
+.tile .v small {
+	font-size: 15px;
+	font-weight: 500;
+	color: var(--ink2);
+}
+.tile .d {
+	font-size: 12.5px;
+	color: var(--ink2);
+	line-height: 1.35;
+}
+figure.card {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 16px 18px 12px;
+	margin: 0 0 22px;
+	max-width: 900px;
+}
+figure.card figcaption {
+	margin-bottom: 10px;
+}
+figure.card .ft {
+	font-weight: 650;
+	font-size: 15.5px;
+	line-height: 1.3;
+}
+figure.card .fs {
+	color: var(--ink2);
+	font-size: 13.5px;
+	line-height: 1.4;
+	margin-top: 2px;
+}
+figure.card svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: visible;
+}
+figure.card .foot {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 14px;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 8px;
+	font-size: 12.5px;
+	color: var(--ink2);
+}
+.legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 16px;
+	font-size: 13px;
+	color: var(--ink2);
+	margin: 0 0 8px;
+}
+.legend .k {
+	display: inline-block;
+	width: 11px;
+	height: 11px;
+	border-radius: 2px;
+	margin-right: 6px;
+	vertical-align: -1px;
+}
+.legend .kl {
+	display: inline-block;
+	width: 16px;
+	height: 0;
+	border-top: 2px solid;
+	margin-right: 6px;
+	vertical-align: 4px;
+}
+svg text {
+	fill: var(--ink2);
+	font: 12px system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+svg text.tick {
+	font-variant-numeric: tabular-nums;
+}
+svg text.endlab {
+	fill: var(--ink);
+	font-size: 12.5px;
+}
+svg text.val {
+	fill: var(--ink);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.hbar {
+	display: grid;
+	grid-template-columns: minmax(120px, 36%) minmax(0, 1fr) 92px;
+	gap: 5px 10px;
+	align-items: center;
+	font-size: 13.5px;
+}
+.hbar .lab {
+	color: var(--ink);
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+}
+.hbar .lab small {
+	color: var(--ink2);
+	display: block;
+	font-size: 12px;
+}
+.hbar .track {
+	display: flex;
+	gap: 2px;
+	height: 16px;
+	align-items: stretch;
+	border-left: 1px solid var(--axis);
+	cursor: default;
+}
+.hbar .track {
+	position: relative;
+}
+.hbar .markline {
+	position: absolute;
+	top: -5px;
+	bottom: -5px;
+	width: 0;
+	border-left: 2px dashed var(--ink2);
+	z-index: 1;
+}
+.hbar .seg {
+	height: 16px;
+	min-width: 1px;
+}
+.hbar .seg:last-child {
+	border-radius: 0 4px 4px 0;
+}
+.hbar .track:hover .seg,
+.hbar .track:focus-visible .seg {
+	filter: brightness(1.12);
+}
+.hbar .num {
+	font-variant-numeric: tabular-nums;
+	color: var(--ink);
+	white-space: nowrap;
+}
+.tblwrap {
+	overflow-x: auto;
+	margin: 0 0 18px;
+	max-width: 900px;
+}
+table {
+	border-collapse: collapse;
+	font-size: 13.5px;
+	width: 100%;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+th,
+td {
+	text-align: left;
+	padding: 7px 10px;
+	border-bottom: 1px solid var(--grid);
+	vertical-align: top;
+	line-height: 1.4;
+}
+th {
+	font-weight: 600;
+	color: var(--ink2);
+	font-size: 12.5px;
+	background: var(--plane);
+	white-space: nowrap;
+}
+tr:last-child td {
+	border-bottom: 0;
+}
+td.num,
+th.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+td .mini {
+	display: inline-block;
+	height: 8px;
+	background: var(--s1);
+	border-radius: 0 3px 3px 0;
+	vertical-align: middle;
+	margin-right: 6px;
+}
+td:first-child > a > code {
+	white-space: nowrap;
+}
+figure.card .panel + .panel {
+	margin-top: 14px;
+}
+figure.card .panel .pl {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--ink);
+	margin: 2px 0 2px;
+}
+.ctrl-ten {
+	margin: 14px 0 6px;
+}
+table.wrapth th {
+	white-space: normal;
+}
+code.path {
+	font-size: 12px;
+	overflow-wrap: normal;
+	word-break: normal;
+}
+table.keepcode code {
+	white-space: nowrap;
+	overflow-wrap: normal;
+}
+table.dense td,
+table.dense th {
+	padding: 5px 8px;
+	font-size: 12.5px;
+}
+.figtbl {
+	margin-top: 10px;
+}
+.figtbl[hidden] {
+	display: none;
+}
+.sug {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 14px 18px 8px;
+	margin: 0 0 14px;
+	max-width: 900px;
+}
+.sug .sh {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 10px;
+	align-items: baseline;
+	margin-bottom: 6px;
+}
+.sug .id {
+	font: 600 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace;
+	background: var(--code);
+	border-radius: 5px;
+	padding: 1px 7px;
+}
+.sug .st {
+	font-weight: 650;
+	font-size: 15.5px;
+	line-height: 1.3;
+}
+.sug dl {
+	display: grid;
+	grid-template-columns: 124px minmax(0, 1fr);
+	gap: 4px 14px;
+	margin: 6px 0 8px;
+	font-size: 14px;
+}
+.sug dt {
+	color: var(--ink2);
+	font-size: 12.5px;
+	padding-top: 2px;
+}
+.sug dd {
+	margin: 0;
+}
+.tag {
+	display: inline-block;
+	font-size: 12px;
+	line-height: 1.5;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 0 9px;
+	white-space: nowrap;
+	background: var(--plane);
+}
+.tag.ok {
+	color: var(--ok);
+}
+.tag.warn {
+	color: var(--warn);
+}
+.tag.bad {
+	color: var(--bad);
+}
+.tag.info {
+	color: var(--ink2);
+}
+.strip {
+	display: grid;
+	grid-template-columns: 170px minmax(0, 1fr);
+	gap: 6px 12px;
+	align-items: center;
+	font-size: 13px;
+	margin: 6px 0 4px;
+}
+.strip .cells {
+	display: grid;
+	grid-template-columns: repeat(30, minmax(0, 1fr));
+	gap: 2px;
+}
+.strip .c {
+	height: 18px;
+	border-radius: 2px;
+	background: var(--grid);
+}
+.strip .c.a {
+	background: var(--s1);
+}
+.strip .c.b {
+	background: var(--s2);
+}
+.strip .c.d {
+	background: var(--s3);
+}
+.strip .lab small {
+	display: block;
+	color: var(--ink2);
+	font-size: 12px;
+}
+.flow {
+	counter-reset: st;
+	list-style: none;
+	padding: 0;
+	max-width: 860px;
+}
+.flow > li {
+	counter-increment: st;
+	position: relative;
+	padding: 10px 14px 6px 52px;
+	margin: 0 0 8px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+.flow > li::before {
+	content: counter(st);
+	position: absolute;
+	left: 14px;
+	top: 10px;
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+	background: var(--wash);
+	color: var(--ink);
+	font-weight: 650;
+	font-size: 13.5px;
+	display: grid;
+	place-items: center;
+}
+.flow > li b.t {
+	display: block;
+	margin-bottom: 2px;
+}
+.cols {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+	gap: 14px;
+	max-width: 900px;
+	margin: 0 0 16px;
+}
+.cols > div {
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 14px 16px 6px;
+	font-size: 14.5px;
+}
+.cols > div h4 {
+	margin-top: 0;
+}
+.tip {
+	position: fixed;
+	z-index: 20;
+	pointer-events: none;
+	background: var(--surface);
+	color: var(--ink);
+	border: 1px solid var(--border);
+	box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+	border-radius: 8px;
+	padding: 8px 11px;
+	font-size: 12.5px;
+	line-height: 1.5;
+	max-width: 320px;
+}
+.tip[hidden] {
+	display: none;
+}
+.tip .tt {
+	color: var(--ink2);
+	margin-bottom: 2px;
+}
+.tip .tr b {
+	font-variant-numeric: tabular-nums;
+}
+.tip .tk {
+	display: inline-block;
+	width: 12px;
+	height: 0;
+	border-top: 3px solid;
+	margin-right: 6px;
+	vertical-align: 3px;
+}
+.small {
+	font-size: 13px;
+	color: var(--ink2);
+}
+.unv {
+	font-size: 11.5px;
+	color: var(--warn);
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	padding: 0 5px;
+	white-space: nowrap;
+}
+footer.end {
+	margin-top: 60px;
+	padding-top: 16px;
+	border-top: 1px solid var(--border);
+	color: var(--ink2);
+	font-size: 13px;
+}
+@media (max-width: 900px) {
+	.layout {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	nav.side {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		height: auto;
+		background: var(--plane);
+		border-right: 0;
+		border-bottom: 1px solid var(--border);
+		padding: 8px 12px;
+		display: flex;
+		gap: 4px;
+		overflow-x: auto;
+		white-space: nowrap;
+	}
+	nav.side .brand,
+	nav.side .sub,
+	nav.side .theme {
+		display: none;
+	}
+	nav.side a {
+		display: inline-block;
+		padding: 5px 9px;
+	}
+	nav.side a.on {
+		box-shadow: inset 0 -3px 0 var(--s1);
+	}
+	main {
+		padding: 20px 16px 60px;
+	}
+	html {
+		scroll-padding-top: 56px;
+	}
+	.sug dl {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.strip {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.hbar {
+		grid-template-columns: minmax(96px, 40%) minmax(0, 1fr) 76px;
+	}
+}
+@media print {
+	nav.side {
+		display: none;
+	}
+	.layout {
+		display: block;
+	}
+	section {
+		break-inside: auto;
+	}
+	figure.card,
+	.sug {
+		break-inside: avoid;
+	}
+}
+
+details { margin: 0 0 16px; max-width: 900px; }
+details summary { cursor: pointer; margin-bottom: 8px; }
+.legend .kd { display: inline-block; width: 16px; height: 0; border-top: 2px dashed; margin-right: 6px; vertical-align: 4px; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="side" aria-label="Sections">
+	<div class="brand">Sunrise control runs</div>
+	<div class="sub">Headless games of 2026-12-29</div>
+	<a href="#summary"><span class="n">1</span>Summary</a>
+	<a href="#question"><span class="n">2</span>The question, and what was known</a>
+	<a href="#runs"><span class="n">3</span>The runs</a>
+	<a href="#meter"><span class="n">4</span>The meter</a>
+	<a href="#sunrise"><span class="n">5</span>Result: the step at sunrise</a>
+	<a href="#level"><span class="n">6</span>Result: what each kind of bot costs</a>
+	<a href="#lobby"><span class="n">7</span>Two lobby games of the same evening</a>
+	<a href="#limits"><span class="n">8</span>What does not fit, and the limits</a>
+	<a href="#open"><span class="n">9</span>What is open</a>
+	<a href="#repeat"><span class="n">10</span>How to repeat it</a>
+</nav>
+<main>
+<header class="top">
+	<h1>Sunrise control runs: idle heroes, Valve's bots, ours</h1>
+	<p class="lede">A bot game gets slower at every sunrise. Three kinds of bots were run on the same server meter to see whether that step needs our scripts, any bots at all, or nobody.</p>
+	<div class="meta">
+		<span>Four headless games, 2026-12-29, 20:32 to 21:17</span>
+		<span>One server at a time, no client, speed-up 10</span>
+		<span>Our build: test/next 3ce81e9</span>
+		<span>Meter: CPU time of the server process per tick</span>
+		<span>Plus nine headless games of the night before (games 313, 315 to 322)</span>
+		<span>Two lobby games with a capture, 21:55 and 22:27</span>
+		<span>Issue #543</span>
+	</div>
+</header>
+
+<section id="summary">
+<h2><span class="n">1</span>Summary</h2>
+<p class="about">A tick is one step of the game server, 30 a second. "ms a tick" is the server's CPU time for one step. A sunrise is every ten game minutes, at 10:00, 20:00 and so on; the nights are minutes 5 to 10, 15 to 20 and so on.</p>
+<div class="short">
+	<div class="h">Short version</div>
+	<ul>
+		<li><b>With nobody playing there is no step.</b> Ten heroes standing in the fountain with an empty <code>Think()</code>: −0.08 ± 0.10 ms a tick over 5 sunrises. The day clock, the creeps and the towers do not cause it.</li>
+		<li><b>With Valve's default bots there is a step, without any script of ours.</b> +0.39 ± 0.11 ms a tick, up at 7 of 9 sunrises in two games.</li>
+		<li><b>With our bots the step is larger in ms.</b> +1.61 ± 0.39 in the one game on the same meter (4 sunrises), +0.89 ± 0.23 over 39 sunrises of the night before on a meter that reads about 1.5 times higher.</li>
+		<li><b>As a share of the tick it is about the same, on the server and in a lobby.</b> About 9% with Valve's bots, 6% (the night before) to 15% (the one game that evening) with ours. Our tick is 2.5 times larger, so the same share is more ms. A lobby capture reads every tick longer and the step with it: 11% with Valve's bots (24 Dec), 7 to 10% with ours. Whether ours is larger as a share is not settled.</li>
+		<li><b>Our timed script time is not where the step sits.</b> −0.15 ± 0.17 ms over the 39 sunrises of the night before; the part outside the timed calls is +1.04 ± 0.08. The one game that evening read +0.60 ± 0.31 for the script, from four sunrises.</li>
+		<li><b>So the step comes with heroes that are out and acting.</b> What the work is has not been found: the sight of heroes on the map, paths, or the engine's own bot layer.</li>
+		<li><b>In a lobby the idle game holds 60 FPS.</b> 60.0 FPS in every five minutes of a 31-minute game. At 60 FPS a step cannot show in the FPS, because a frame with a tick still fits its 16.7 ms slot; read in ms, the tick frame is 6.5 to 8.5 ms and its two full sunrises read +0.04 and +0.46 ms. The same evening's lobby game with our bots ran at 54.5 FPS early and 46.8 FPS after minute 20 (<a href="#lobby">section 7</a>).</li>
+	</ul>
+</div>
+<div class="tiles">
+	<div class="tile"><div class="l">Sunrise step, idle heroes</div><div class="v">−0.08 <small>ms</small></div><div class="d">± 0.10, 5 sunrises. Tick: 2.7 to 3.9 ms.</div></div>
+	<div class="tile"><div class="l">Sunrise step, Valve's bots</div><div class="v">+0.39 <small>ms</small></div><div class="d">± 0.11, 9 sunrises in two games. Tick: 3.3 to 5.0 ms.</div></div>
+	<div class="tile"><div class="l">Sunrise step, our bots</div><div class="v">+1.61 <small>ms</small></div><div class="d">± 0.39, 4 sunrises in one game. Tick: 8.9 to 11.6 ms.</div></div>
+	<div class="tile"><div class="l">Our bots over Valve's, per tick</div><div class="v">5.1 <small>to</small> 7.3 <small>ms</small></div><div class="d">4.4 to 5.4 ms of it is timed script time.</div></div>
+</div>
+</section>
+
+<section id="question">
+<h2><span class="n">2</span>The question, and what was known</h2>
+<p>Maintainer, 2026-12-29: "should we run a game where the bot doing completely nothing, standing at fountain with empty Think() and other functions? for control that without any Lua logic, does the sunrise fps drop still happen".</p>
+<p>What was known before these runs:</p>
+<ul>
+	<li><b>Lobby game 314</b> (28 Dec, our bots, with a capture): a frame with a server tick got 1.3, 2.2, 2.2 and 1.6 ms longer at its four sunrises, and the game lost 2.7 to 4.2 FPS each time. Our timed script time was +0.04, +0.47, −0.32 and +0.53 ms of that.</li>
+	<li><b>The frame tick report</b> (<a href="frame_tick_report_game244.html#measure">section 9, M7</a>) read +0.9, +1.2 and +1.3 ms at sunrise from a lobby capture with Valve's bots, and concluded that the step shows up whoever's bots play.</li>
+	<li><b>Not known:</b> whether the step is the map's own (the day clock, creeps, towers), and how large it is on the server alone, without a client drawing the game.</li>
+</ul>
+<p>The idle game was run headless, on a server with no client, so it cost no playing time. Valve's bots and ours were then run the same way, because an idle game reads one way only (see <a href="#limits">section 8</a>).</p>
+</section>
+
+<section id="runs">
+<h2><span class="n">3</span>The runs</h2>
+<p class="about">All four on the maintainer's laptop, one server at a time, the Dota client idle in the menu. Started with <code>node tools/headless-game.js --timescale 10</code>; each game ended by itself.</p>
+<div class="tblwrap"><table class="wrapth"><thead><tr><th>Run</th><th>Who plays</th><th>Heroes (Radiant / Dire)</th><th class="num">Started</th><th class="num">Game length</th><th class="num">Sunrises read</th><th class="num">Seconds in which the server was the limit</th></tr></thead><tbody><tr><td>Idle</td><td>ten heroes standing in the fountain, an empty Think()</td><td>sniper, invoker, magnataur, techies, wisp / bloodseeker, puck, earthshaker, primal_beast, life_stealer</td><td class="num">20:32</td><td class="num">56:32</td><td class="num">5</td><td class="num">38%</td></tr><tr><td>Valve's bots, run 1</td><td>Valve's default bots</td><td>the same ten heroes as the idle run</td><td class="num">20:42</td><td class="num">55:10</td><td class="num">5</td><td class="num">91%</td></tr><tr><td>Valve's bots, run 2</td><td>Valve's default bots</td><td>luna, necrolyte, nevermore, bloodseeker, skywrath_mage / earthshaker, warlock, oracle, crystal_maiden, tiny (the ten of the 24 Dec control game)</td><td class="num">21:08</td><td class="num">49:20</td><td class="num">4</td><td class="num">71%</td></tr><tr><td>Ours</td><td>our bots, test/next 3ce81e9</td><td>sniper, invoker, magnataur, techies, wisp / naga_siren, keeper_of_the_light, puck, earthshaker, primal_beast</td><td class="num">20:51</td><td class="num">41:52</td><td class="num">4</td><td class="num">100%</td></tr></tbody></table></div>
+<ul>
+	<li><b>Idle.</b> A <code>Think()</code> in <code>bot_generic.lua</code> takes a bot over completely: the engine runs no mode, no item or ability use and no purchase for it. No hero moved from its spawn point (0 units on both teams) and all ten were alive in every line. Creeps took the first tower at 16:43 and the Radiant ancient at 56:32.</li>
+	<li><b>Valve's bots.</b> The bot folder held only a hero pick and a clock (<code>team_desires.lua</code> with a <code>TeamThink</code> and no desire function), so every decision was Valve's. The heroes moved (up to 14719 units from spawn) and levelled (team totals of 68 and 67 at the end of run 1, 68 and 79 in run 2). Run 2 uses the ten heroes Valve's own pick chose in the control game of 24 Dec.</li>
+	<li><b>Ours.</b> The exported test build as it was, with the per-second probe (<code>[SHy-PERFSEC]</code>) that gives the game clock and the timed script time.</li>
+	<li><b>The night before.</b> Nine headless games of our bots (313, 315 to 322; builds 64ed91d to 99d88a1), run two servers side by side at speed-up 4. They have the probe but no CPU samples, so their meter is wall time per game second.</li>
+</ul>
+</section>
+
+<section id="meter">
+<h2><span class="n">4</span>The meter</h2>
+<p class="about">Why the usual headless meter does not work for a light server, and what was used instead.</p>
+<ul>
+	<li><b>Wall time fails when the server is not the limit.</b> A headless server runs each tick as soon as the speed-up allows. The speed-up tops out at 10 (asking for 40 gave 10), which is a 3.3 ms slot per tick. Our bots need 9 to 12 ms a tick, so the server is the limit and wall time per game second is its cost. Idle heroes and Valve's bots need 2.7 to 5 ms: early in those games a tick fits the slot and the server waits out the rest, so wall time reads a flat 3.3 ms whatever the tick costs.</li>
+	<li><b>CPU time of the server process works in both cases.</b> Its total CPU time was read five times a second, and the difference between two readings was cut on the game clock (a line every ten game seconds that holds the wall time of each game second).</li>
+	<li><b>The wait is a sleep, not a spin.</b> In the pre-game of the idle run the server used 0.30 of a core while wall time sat on the slot. A spinning wait would read 1.0 and CPU time would be no meter.</li>
+	<li><b>Where both meters work they agree.</b> Our run: 9.11 ms a tick by CPU time and 9.11 by wall time in the first five minutes, and within 0.1 ms in every later block.</li>
+	<li><b>The meter itself costs little.</b> The clock is one comparison per frame on one bot of each team, and one line per ten game seconds.</li>
+	<li><b>The night before reads higher.</b> Those nine games ran two servers at once. Their tick averaged 15.42 ms and their timed script 7.15 ms over minutes 1 to 40, against 10.26 and 4.82 in the one-server game: 1.50 and 1.48 times as much. Their steps are quoted in their own ms and compared as a share of their own tick.</li>
+</ul>
+<p>A step is the mean of the 90 seconds after a mark minus the mean of the 90 seconds before it, with 10 seconds left out on each side. "Day against the nights around it" is the mean of a day's five minutes minus the mean of the two nights next to it, which takes a straight-line trend out. A standard error is the spread of the steps divided by the square root of their number.</p>
+</section>
+
+<section id="sunrise">
+<h2><span class="n">5</span>Result: the step at sunrise</h2>
+<p class="about">Each sunrise of each run, then the series they come from.</p>
+<figure class="card">
+	<figcaption><div class="ft">No step with idle heroes, a small one with Valve's bots, a larger one with ours</div><div class="fs">Each dot is one sunrise: the server's cost per tick in the 90 seconds after it minus the 90 seconds before. The black mark is the mean, the bar its standard error.</div></figcaption>
+	<div class="legend"><span><span class="k" style="background:var(--s3)"></span>idle heroes</span><span><span class="k" style="background:var(--s2)"></span>Valve's bots</span><span><span class="k" style="background:var(--s1)"></span>our bots</span></div>
+	<svg viewBox="0 0 880 384" role="img" aria-label="Every sunrise step as a dot, by kind of run, with the mean and its standard error."><line x1="232" x2="232" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="232" y="366" text-anchor="middle">−3</text><line x1="312" x2="312" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="312" y="366" text-anchor="middle">−2</text><line x1="392" x2="392" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="392" y="366" text-anchor="middle">−1</text><line x1="472" x2="472" y1="14" y2="350" stroke="var(--axis)" stroke-width="1"/><text class="tick" x="472" y="366" text-anchor="middle">0</text><line x1="552" x2="552" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="552" y="366" text-anchor="middle">+1</text><line x1="632" x2="632" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="632" y="366" text-anchor="middle">+2</text><line x1="712" x2="712" y1="14" y2="350" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="712" y="366" text-anchor="middle">+3</text><text x="218" y="54" text-anchor="end" style="fill:var(--ink);font-size:13px">Idle heroes</text><text x="218" y="69" text-anchor="end" style="font-size:11px">1 game, CPU meter</text><circle cx="437.7" cy="50.0" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>Idle heroes, sunrise at 50:00: −0.43 ms a tick</title></circle><circle cx="458.3" cy="50.0" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>Idle heroes, sunrise at 10:00: −0.17 ms a tick</title></circle><circle cx="474.0" cy="50.0" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>Idle heroes, sunrise at 20:00: +0.02 ms a tick</title></circle><circle cx="477.5" cy="40.5" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>Idle heroes, sunrise at 40:00: +0.07 ms a tick</title></circle><circle cx="480.8" cy="59.5" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>Idle heroes, sunrise at 30:00: +0.11 ms a tick</title></circle><line x1="457.7" x2="473.6" y1="89" y2="89" stroke="var(--ink)" stroke-width="2"/><line x1="465.7" x2="465.7" y1="84" y2="94" stroke="var(--ink)" stroke-width="2"/><text class="val" x="764" y="60">−0.08 ± 0.10</text><text x="218" y="138" text-anchor="end" style="fill:var(--ink);font-size:13px">Valve's bots</text><text x="218" y="153" text-anchor="end" style="font-size:11px">2 games, CPU meter</text><circle cx="467.0" cy="134.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 1, sunrise at 50:00: −0.06 ms a tick</title></circle><circle cx="470.4" cy="124.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 2, sunrise at 40:00: −0.02 ms a tick</title></circle><circle cx="473.1" cy="143.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 1, sunrise at 40:00: +0.01 ms a tick</title></circle><circle cx="501.1" cy="134.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 1, sunrise at 30:00: +0.36 ms a tick</title></circle><circle cx="516.0" cy="134.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 2, sunrise at 10:00: +0.55 ms a tick</title></circle><circle cx="520.0" cy="124.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 2, sunrise at 30:00: +0.60 ms a tick</title></circle><circle cx="521.8" cy="143.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 1, sunrise at 10:00: +0.62 ms a tick</title></circle><circle cx="524.9" cy="115.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 2, sunrise at 20:00: +0.66 ms a tick</title></circle><circle cx="534.3" cy="134.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Valve's bots, run 1, sunrise at 20:00: +0.78 ms a tick</title></circle><line x1="494.4" x2="511.9" y1="173" y2="173" stroke="var(--ink)" stroke-width="2"/><line x1="503.2" x2="503.2" y1="168" y2="178" stroke="var(--ink)" stroke-width="2"/><text class="val" x="764" y="144">+0.39 ± 0.11</text><line x1="12" x2="872" y1="98" y2="98" stroke="var(--grid)" stroke-width="1"/><text x="218" y="222" text-anchor="end" style="fill:var(--ink);font-size:13px">Ours, same evening</text><text x="218" y="237" text-anchor="end" style="font-size:11px">1 game, CPU meter</text><circle cx="528.4" cy="218.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, sunrise at 20:00: +0.71 ms a tick</title></circle><circle cx="571.7" cy="218.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, sunrise at 10:00: +1.25 ms a tick</title></circle><circle cx="637.7" cy="218.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, sunrise at 30:00: +2.07 ms a tick</title></circle><circle cx="664.2" cy="218.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, sunrise at 40:00: +2.40 ms a tick</title></circle><line x1="569.6" x2="631.4" y1="257" y2="257" stroke="var(--ink)" stroke-width="2"/><line x1="600.5" x2="600.5" y1="252" y2="262" stroke="var(--ink)" stroke-width="2"/><text class="val" x="764" y="228">+1.61 ± 0.39</text><line x1="12" x2="872" y1="182" y2="182" stroke="var(--grid)" stroke-width="1"/><text x="218" y="306" text-anchor="end" style="fill:var(--ink);font-size:13px">Ours, the night before</text><text x="218" y="321" text-anchor="end" style="font-size:11px">9 games, wall-time meter</text><circle cx="278.0" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 318, sunrise at 40:00: −2.43 ms a tick</title></circle><circle cx="278.9" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 315, sunrise at 50:00: −2.41 ms a tick</title></circle><circle cx="301.3" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 60:00: −2.13 ms a tick</title></circle><circle cx="332.2" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 319, sunrise at 30:00: −1.75 ms a tick</title></circle><circle cx="363.6" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 318, sunrise at 30:00: −1.36 ms a tick</title></circle><circle cx="397.6" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 316, sunrise at 40:00: −0.93 ms a tick</title></circle><circle cx="430.4" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 313, sunrise at 40:00: −0.52 ms a tick</title></circle><circle cx="475.9" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 320, sunrise at 30:00: +0.05 ms a tick</title></circle><circle cx="487.4" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 315, sunrise at 30:00: +0.19 ms a tick</title></circle><circle cx="489.5" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 313, sunrise at 10:00: +0.22 ms a tick</title></circle><circle cx="512.2" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 319, sunrise at 20:00: +0.50 ms a tick</title></circle><circle cx="528.8" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 320, sunrise at 20:00: +0.71 ms a tick</title></circle><circle cx="529.0" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 316, sunrise at 50:00: +0.71 ms a tick</title></circle><circle cx="546.4" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 318, sunrise at 10:00: +0.93 ms a tick</title></circle><circle cx="549.5" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 317, sunrise at 20:00: +0.97 ms a tick</title></circle><circle cx="557.4" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 321, sunrise at 50:00: +1.07 ms a tick</title></circle><circle cx="557.4" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 315, sunrise at 10:00: +1.07 ms a tick</title></circle><circle cx="560.7" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 10:00: +1.11 ms a tick</title></circle><circle cx="570.0" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 321, sunrise at 10:00: +1.23 ms a tick</title></circle><circle cx="574.5" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 321, sunrise at 30:00: +1.28 ms a tick</title></circle><circle cx="575.4" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 316, sunrise at 30:00: +1.29 ms a tick</title></circle><circle cx="590.9" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 40:00: +1.49 ms a tick</title></circle><circle cx="593.5" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 321, sunrise at 20:00: +1.52 ms a tick</title></circle><circle cx="594.5" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 320, sunrise at 40:00: +1.53 ms a tick</title></circle><circle cx="596.9" cy="283.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 315, sunrise at 20:00: +1.56 ms a tick</title></circle><circle cx="597.3" cy="321.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 317, sunrise at 10:00: +1.57 ms a tick</title></circle><circle cx="600.3" cy="273.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 319, sunrise at 10:00: +1.60 ms a tick</title></circle><circle cx="604.3" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 313, sunrise at 30:00: +1.65 ms a tick</title></circle><circle cx="608.0" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 50:00: +1.70 ms a tick</title></circle><circle cx="612.9" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 318, sunrise at 20:00: +1.76 ms a tick</title></circle><circle cx="617.1" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 315, sunrise at 40:00: +1.81 ms a tick</title></circle><circle cx="619.3" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 20:00: +1.84 ms a tick</title></circle><circle cx="626.2" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 316, sunrise at 20:00: +1.93 ms a tick</title></circle><circle cx="629.0" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 316, sunrise at 10:00: +1.96 ms a tick</title></circle><circle cx="652.2" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 313, sunrise at 20:00: +2.25 ms a tick</title></circle><circle cx="654.7" cy="292.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 320, sunrise at 10:00: +2.28 ms a tick</title></circle><circle cx="659.3" cy="311.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 321, sunrise at 40:00: +2.34 ms a tick</title></circle><circle cx="716.1" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 317, sunrise at 30:00: +3.05 ms a tick</title></circle><circle cx="725.7" cy="302.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Ours, game 322, sunrise at 30:00: +3.17 ms a tick</title></circle><line x1="525.4" x2="561.4" y1="341" y2="341" stroke="var(--ink)" stroke-width="2"/><line x1="543.4" x2="543.4" y1="336" y2="346" stroke="var(--ink)" stroke-width="2"/><text class="val" x="764" y="312">+0.89 ± 0.23</text><line x1="12" x2="872" y1="266" y2="266" stroke="var(--grid)" stroke-width="1"/><text x="492" y="382" text-anchor="middle">step at sunrise, ms a tick (90 s after minus 90 s before)</text><text x="764" y="16" style="font-size:11px">mean ± standard error</text></svg>
+	<div class="foot"><span>The last row is on another meter (wall time, two servers side by side) and reads about 1.5 times higher than the rows above.</span></div>
+</figure>
+<div class="tblwrap"><table><thead><tr><th>Run</th><th class="num">10:00</th><th class="num">20:00</th><th class="num">30:00</th><th class="num">40:00</th><th class="num">50:00</th><th class="num">Mean ± standard error</th><th class="num">Up</th><th class="num">Day five minutes against the nights around it</th></tr></thead><tbody><tr><td>Idle heroes</td><td class="num">−0.17</td><td class="num">+0.02</td><td class="num">+0.11</td><td class="num">+0.07</td><td class="num">−0.43</td><td class="num">−0.08 ± 0.10</td><td class="num">3 of 5</td><td class="num">−0.15 ± 0.08</td></tr><tr><td>Valve's bots, run 1</td><td class="num">+0.62</td><td class="num">+0.78</td><td class="num">+0.36</td><td class="num">+0.01</td><td class="num">−0.06</td><td class="num">+0.34 ± 0.16</td><td class="num">4 of 5</td><td class="num">+0.30 ± 0.12</td></tr><tr><td>Valve's bots, run 2</td><td class="num">+0.55</td><td class="num">+0.66</td><td class="num">+0.60</td><td class="num">−0.02</td><td class="num"></td><td class="num">+0.45 ± 0.16</td><td class="num">3 of 4</td><td class="num">+0.35 ± 0.09</td></tr><tr><td>Ours</td><td class="num">+1.25</td><td class="num">+0.71</td><td class="num">+2.07</td><td class="num">+2.40</td><td class="num"></td><td class="num">+1.61 ± 0.39</td><td class="num">4 of 4</td><td class="num">+0.98 ± 0.20</td></tr></tbody></table></div>
+<details><summary class="small">The 39 sunrise steps of the night before, per game</summary><div class="tblwrap figtbl"><table class="dense"><thead><tr><th>Game</th><th>Length</th><th>Tick step at each sunrise (10:00, 20:00, ...), wall-time ms a tick</th></tr></thead><tbody><tr><td>313</td><td>48 min</td><td class="num" style="text-align:left">+0.22  +2.25  +1.65  −0.52</td></tr><tr><td>315</td><td>60 min</td><td class="num" style="text-align:left">+1.07  +1.56  +0.19  +1.81  −2.41</td></tr><tr><td>316</td><td>60 min</td><td class="num" style="text-align:left">+1.96  +1.93  +1.29  −0.93  +0.71</td></tr><tr><td>317</td><td>38 min</td><td class="num" style="text-align:left">+1.57  +0.97  +3.05</td></tr><tr><td>318</td><td>43 min</td><td class="num" style="text-align:left">+0.93  +1.76  −1.36  −2.43</td></tr><tr><td>319</td><td>38 min</td><td class="num" style="text-align:left">+1.60  +0.50  −1.75</td></tr><tr><td>320</td><td>50 min</td><td class="num" style="text-align:left">+2.28  +0.71  +0.05  +1.53</td></tr><tr><td>321</td><td>57 min</td><td class="num" style="text-align:left">+1.23  +1.52  +1.28  +2.34  +1.07</td></tr><tr><td>322</td><td>63 min</td><td class="num" style="text-align:left">+1.11  +1.84  +3.17  +1.49  +1.70  −2.13</td></tr></tbody></table></div></details>
+<p>Read as a share of the tick the run had in minutes 10 to 40:</p>
+<div class="tblwrap"><table><thead><tr><th>Run</th><th class="num">Tick, minutes 10 to 40</th><th class="num">Sunrise step</th><th class="num">As a share</th><th class="num">Day against the nights around it</th><th class="num">As a share</th></tr></thead><tbody>
+<tr><td>Idle heroes</td><td class="num">3.52 ms</td><td class="num">−0.08 ± 0.10</td><td class="num">−2%</td><td class="num">−0.15 ± 0.08</td><td class="num">−4%</td></tr>
+<tr><td>Valve's bots, two runs</td><td class="num">4.33 ms</td><td class="num">+0.39 ± 0.11</td><td class="num">9%</td><td class="num">+0.32 ± 0.08</td><td class="num">7%</td></tr>
+<tr><td>Ours, same evening</td><td class="num">10.63 ms</td><td class="num">+1.61 ± 0.39</td><td class="num">15%</td><td class="num">+0.98 ± 0.20</td><td class="num">9%</td></tr>
+<tr><td>Ours, the night before (wall-time meter)</td><td class="num">15.42 ms</td><td class="num">+0.89 ± 0.23</td><td class="num">6%</td><td class="num">not read</td><td class="num"></td></tr>
+</tbody></table></div>
+<ul>
+	<li><b>Idle heroes: nothing at sunrise.</b> The five steps lie between −0.43 and +0.11 ms.</li>
+	<li><b>Valve's bots: a step in both games.</b> +0.34 ± 0.16 and +0.45 ± 0.16; the day five minutes cost +0.32 ± 0.08 ms more than the nights around them (7 days).</li>
+	<li><b>Ours: larger in ms, alike as a share.</b> One game against nine gives 15% against 6%, so the share is known only roughly.</li>
+	<li><b>The script part.</b> In the nine games of the night before the timed script time changed by −0.15 ± 0.17 ms at sunrise and the rest of the tick by +1.04 ± 0.08 (+0.99 ± 0.09 without the 10:00 mark, where the laning phase ends). In the one game that evening the script part read +0.60 ± 0.31.</li>
+</ul>
+<figure class="card">
+	<figcaption><div class="ft">The step repeats every ten minutes where bots play, and is absent where they stand</div><div class="fs">Server CPU time per tick, by game minute. Both panels use the same scale (40 pixels a millisecond), on different ranges. Shaded: night. A sunrise is the right edge of a shaded band.</div></figcaption>
+	<div class="legend"><span><span class="kl" style="border-color:var(--s1)"></span>our bots</span><span><span class="kl" style="border-color:var(--s2)"></span>Valve's bots, run 1</span><span><span class="kd" style="border-color:var(--s2)"></span>Valve's bots, run 2</span><span><span class="kl" style="border-color:var(--s3)"></span>idle heroes</span></div>
+	<svg viewBox="0 0 880 480" role="img" aria-label="Server CPU time per tick by game minute for our bots, Valve's bots (two runs) and idle heroes. Nights are shaded."><text x="46" y="16" style="fill:var(--ink);font-weight:600;font-size:13px">Our bots</text><rect x="107.9" y="26" width="61.9" height="200" fill="var(--band)"/><text x="138.9" y="40" text-anchor="middle" style="font-size:11px">night</text><rect x="231.8" y="26" width="61.9" height="200" fill="var(--band)"/><text x="262.8" y="40" text-anchor="middle" style="font-size:11px">night</text><rect x="355.6" y="26" width="61.9" height="200" fill="var(--band)"/><text x="386.6" y="40" text-anchor="middle" style="font-size:11px">night</text><rect x="479.5" y="26" width="61.9" height="200" fill="var(--band)"/><text x="510.5" y="40" text-anchor="middle" style="font-size:11px">night</text><rect x="603.4" y="26" width="61.9" height="200" fill="var(--band)"/><text x="634.3" y="40" text-anchor="middle" style="font-size:11px">night</text><rect x="727.2" y="26" width="24.8" height="200" fill="var(--band)"/><line x1="46" x2="752" y1="226" y2="226" stroke="var(--axis)" stroke-width="1"/><text class="tick" x="38" y="230" text-anchor="end">8</text><line x1="46" x2="752" y1="186" y2="186" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="190" text-anchor="end">9</text><line x1="46" x2="752" y1="146" y2="146" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="150" text-anchor="end">10</text><line x1="46" x2="752" y1="106" y2="106" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="110" text-anchor="end">11</text><line x1="46" x2="752" y1="66" y2="66" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="70" text-anchor="end">12</text><line x1="46" x2="752" y1="26" y2="26" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="30" text-anchor="end">13</text><text class="tick" x="46.0" y="242" text-anchor="middle">0</text><text class="tick" x="107.9" y="242" text-anchor="middle">5</text><text class="tick" x="169.9" y="242" text-anchor="middle">10</text><text class="tick" x="231.8" y="242" text-anchor="middle">15</text><text class="tick" x="293.7" y="242" text-anchor="middle">20</text><text class="tick" x="355.6" y="242" text-anchor="middle">25</text><text class="tick" x="417.6" y="242" text-anchor="middle">30</text><text class="tick" x="479.5" y="242" text-anchor="middle">35</text><text class="tick" x="541.4" y="242" text-anchor="middle">40</text><text class="tick" x="603.4" y="242" text-anchor="middle">45</text><text class="tick" x="665.3" y="242" text-anchor="middle">50</text><text class="tick" x="727.2" y="242" text-anchor="middle">55</text><path d="M52.2 202.7L64.6 175.2L77.0 174.9L89.4 180.8L101.7 175.6L114.1 192.2L126.5 183.5L138.9 202.1L151.3 184.3L163.7 185.8L176.1 127.9L188.4 132.6L200.8 136.0L213.2 123.5L225.6 143.4L238.0 147.1L250.4 138.1L262.8 140.0L275.1 172.2L287.5 126.7L299.9 116.5L312.3 91.2L324.7 48.3L337.1 71.0L349.5 82.7L361.8 125.1L374.2 113.9L386.6 97.3L399.0 186.1L411.4 121.0L423.8 81.1L436.2 103.3L448.5 178.2L460.9 68.3L473.3 83.7L485.7 105.7L498.1 149.6L510.5 117.7L522.9 100.5L535.2 197.4L547.6 52.9" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="547.6" cy="52.9" r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"/><text class="endlab" x="556.6" y="56.9">ours</text><rect x="46.0" y="26" width="12.4" height="200" fill="transparent"><title>Minute 0 to 1 (day): ours 8.58 ms</title></rect><rect x="58.4" y="26" width="12.4" height="200" fill="transparent"><title>Minute 1 to 2 (day): ours 9.27 ms</title></rect><rect x="70.8" y="26" width="12.4" height="200" fill="transparent"><title>Minute 2 to 3 (day): ours 9.28 ms</title></rect><rect x="83.2" y="26" width="12.4" height="200" fill="transparent"><title>Minute 3 to 4 (day): ours 9.13 ms</title></rect><rect x="95.5" y="26" width="12.4" height="200" fill="transparent"><title>Minute 4 to 5 (day): ours 9.26 ms</title></rect><rect x="107.9" y="26" width="12.4" height="200" fill="transparent"><title>Minute 5 to 6 (night): ours 8.84 ms</title></rect><rect x="120.3" y="26" width="12.4" height="200" fill="transparent"><title>Minute 6 to 7 (night): ours 9.06 ms</title></rect><rect x="132.7" y="26" width="12.4" height="200" fill="transparent"><title>Minute 7 to 8 (night): ours 8.60 ms</title></rect><rect x="145.1" y="26" width="12.4" height="200" fill="transparent"><title>Minute 8 to 9 (night): ours 9.04 ms</title></rect><rect x="157.5" y="26" width="12.4" height="200" fill="transparent"><title>Minute 9 to 10 (night): ours 9.01 ms</title></rect><rect x="169.9" y="26" width="12.4" height="200" fill="transparent"><title>Minute 10 to 11 (day): ours 10.45 ms</title></rect><rect x="182.2" y="26" width="12.4" height="200" fill="transparent"><title>Minute 11 to 12 (day): ours 10.33 ms</title></rect><rect x="194.6" y="26" width="12.4" height="200" fill="transparent"><title>Minute 12 to 13 (day): ours 10.25 ms</title></rect><rect x="207.0" y="26" width="12.4" height="200" fill="transparent"><title>Minute 13 to 14 (day): ours 10.56 ms</title></rect><rect x="219.4" y="26" width="12.4" height="200" fill="transparent"><title>Minute 14 to 15 (day): ours 10.07 ms</title></rect><rect x="231.8" y="26" width="12.4" height="200" fill="transparent"><title>Minute 15 to 16 (night): ours 9.97 ms</title></rect><rect x="244.2" y="26" width="12.4" height="200" fill="transparent"><title>Minute 16 to 17 (night): ours 10.20 ms</title></rect><rect x="256.6" y="26" width="12.4" height="200" fill="transparent"><title>Minute 17 to 18 (night): ours 10.15 ms</title></rect><rect x="268.9" y="26" width="12.4" height="200" fill="transparent"><title>Minute 18 to 19 (night): ours 9.35 ms</title></rect><rect x="281.3" y="26" width="12.4" height="200" fill="transparent"><title>Minute 19 to 20 (night): ours 10.48 ms</title></rect><rect x="293.7" y="26" width="12.4" height="200" fill="transparent"><title>Minute 20 to 21 (day): ours 10.74 ms</title></rect><rect x="306.1" y="26" width="12.4" height="200" fill="transparent"><title>Minute 21 to 22 (day): ours 11.37 ms</title></rect><rect x="318.5" y="26" width="12.4" height="200" fill="transparent"><title>Minute 22 to 23 (day): ours 12.44 ms</title></rect><rect x="330.9" y="26" width="12.4" height="200" fill="transparent"><title>Minute 23 to 24 (day): ours 11.87 ms</title></rect><rect x="343.3" y="26" width="12.4" height="200" fill="transparent"><title>Minute 24 to 25 (day): ours 11.58 ms</title></rect><rect x="355.6" y="26" width="12.4" height="200" fill="transparent"><title>Minute 25 to 26 (night): ours 10.52 ms</title></rect><rect x="368.0" y="26" width="12.4" height="200" fill="transparent"><title>Minute 26 to 27 (night): ours 10.80 ms</title></rect><rect x="380.4" y="26" width="12.4" height="200" fill="transparent"><title>Minute 27 to 28 (night): ours 11.22 ms</title></rect><rect x="392.8" y="26" width="12.4" height="200" fill="transparent"><title>Minute 28 to 29 (night): ours 9.00 ms</title></rect><rect x="405.2" y="26" width="12.4" height="200" fill="transparent"><title>Minute 29 to 30 (night): ours 10.63 ms</title></rect><rect x="417.6" y="26" width="12.4" height="200" fill="transparent"><title>Minute 30 to 31 (day): ours 11.62 ms</title></rect><rect x="430.0" y="26" width="12.4" height="200" fill="transparent"><title>Minute 31 to 32 (day): ours 11.07 ms</title></rect><rect x="442.4" y="26" width="12.4" height="200" fill="transparent"><title>Minute 32 to 33 (day): ours 9.19 ms</title></rect><rect x="454.7" y="26" width="12.4" height="200" fill="transparent"><title>Minute 33 to 34 (day): ours 11.94 ms</title></rect><rect x="467.1" y="26" width="12.4" height="200" fill="transparent"><title>Minute 34 to 35 (day): ours 11.56 ms</title></rect><rect x="479.5" y="26" width="12.4" height="200" fill="transparent"><title>Minute 35 to 36 (night): ours 11.01 ms</title></rect><rect x="491.9" y="26" width="12.4" height="200" fill="transparent"><title>Minute 36 to 37 (night): ours 9.91 ms</title></rect><rect x="504.3" y="26" width="12.4" height="200" fill="transparent"><title>Minute 37 to 38 (night): ours 10.71 ms</title></rect><rect x="516.7" y="26" width="12.4" height="200" fill="transparent"><title>Minute 38 to 39 (night): ours 11.14 ms</title></rect><rect x="529.1" y="26" width="12.4" height="200" fill="transparent"><title>Minute 39 to 40 (night): ours 8.72 ms</title></rect><rect x="541.4" y="26" width="12.4" height="200" fill="transparent"><title>Minute 40 to 41 (day): ours 12.33 ms</title></rect><text x="46" y="270" style="fill:var(--ink);font-weight:600;font-size:13px">Valve's bots and the idle heroes</text><rect x="107.9" y="280" width="61.9" height="160" fill="var(--band)"/><rect x="231.8" y="280" width="61.9" height="160" fill="var(--band)"/><rect x="355.6" y="280" width="61.9" height="160" fill="var(--band)"/><rect x="479.5" y="280" width="61.9" height="160" fill="var(--band)"/><rect x="603.4" y="280" width="61.9" height="160" fill="var(--band)"/><rect x="727.2" y="280" width="24.8" height="160" fill="var(--band)"/><line x1="46" x2="752" y1="440" y2="440" stroke="var(--axis)" stroke-width="1"/><text class="tick" x="38" y="444" text-anchor="end">2</text><line x1="46" x2="752" y1="400" y2="400" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="404" text-anchor="end">3</text><line x1="46" x2="752" y1="360" y2="360" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="364" text-anchor="end">4</text><line x1="46" x2="752" y1="320" y2="320" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="324" text-anchor="end">5</text><line x1="46" x2="752" y1="280" y2="280" stroke="var(--grid)" stroke-width="1"/><text class="tick" x="38" y="284" text-anchor="end">6</text><text class="tick" x="46.0" y="456" text-anchor="middle">0</text><text class="tick" x="107.9" y="456" text-anchor="middle">5</text><text class="tick" x="169.9" y="456" text-anchor="middle">10</text><text class="tick" x="231.8" y="456" text-anchor="middle">15</text><text class="tick" x="293.7" y="456" text-anchor="middle">20</text><text class="tick" x="355.6" y="456" text-anchor="middle">25</text><text class="tick" x="417.6" y="456" text-anchor="middle">30</text><text class="tick" x="479.5" y="456" text-anchor="middle">35</text><text class="tick" x="541.4" y="456" text-anchor="middle">40</text><text class="tick" x="603.4" y="456" text-anchor="middle">45</text><text class="tick" x="665.3" y="456" text-anchor="middle">50</text><text class="tick" x="727.2" y="456" text-anchor="middle">55</text><path d="M52.2 380.3L64.6 360.7L77.0 351.1L89.4 360.4L101.7 353.5L114.1 369.1L126.5 362.4L138.9 368.9L151.3 365.4L163.7 372.6L176.1 334.9L188.4 343.7L200.8 332.8L213.2 336.5L225.6 343.7L238.0 350.3L250.4 328.5L262.8 331.9L275.1 341.7L287.5 348.4L299.9 303.5L312.3 330.5L324.7 324.7L337.1 317.3L349.5 326.2L361.8 341.0L374.2 342.1L386.6 350.2L399.0 351.2L411.4 352.4L423.8 337.7L436.2 328.9L448.5 331.4L460.9 341.1L473.3 339.6L485.7 334.5L498.1 345.5L510.5 347.0L522.9 344.4L535.2 342.9L547.6 335.5L560.0 342.3L572.4 321.2L584.8 323.6L597.2 317.4L609.6 308.1L621.9 302.9L634.3 306.0L646.7 318.3L659.1 328.2L671.5 322.1L683.9 330.3L696.3 330.5L708.6 318.2L721.0 331.3" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="721.0" cy="331.3" r="4" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"/><text class="endlab" x="730.0" y="335.3">Valve's bots, run 1</text><path d="M52.2 391.9L64.6 384.9L77.0 384.5L89.4 387.2L101.7 374.4L114.1 385.4L126.5 387.8L138.9 388.5L151.3 387.7L163.7 385.9L176.1 358.6L188.4 363.2L200.8 353.5L213.2 360.9L225.6 366.2L238.0 364.4L250.4 374.8L262.8 363.3L275.1 364.6L287.5 371.4L299.9 334.0L312.3 355.3L324.7 340.1L337.1 353.4L349.5 351.8L361.8 358.6L374.2 367.6L386.6 365.1L399.0 361.3L411.4 364.0L423.8 337.3L436.2 349.8L448.5 347.0L460.9 352.8L473.3 360.9L485.7 353.3L498.1 352.5L510.5 348.3L522.9 342.8L535.2 349.7L547.6 344.5L560.0 344.9L572.4 341.8L584.8 345.5L597.2 348.6L609.6 337.5L621.9 337.8L634.3 334.4L646.7 338.9" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"/><circle cx="646.7" cy="338.9" r="4" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"/><path d="M52.2 436.1L64.6 412.5L77.0 408.6L89.4 408.9L101.7 405.0L114.1 403.6L126.5 405.4L138.9 399.7L151.3 398.4L163.7 395.6L176.1 397.6L188.4 402.1L200.8 397.0L213.2 394.8L225.6 398.2L238.0 382.3L250.4 382.1L262.8 381.9L275.1 382.9L287.5 382.0L299.9 379.0L312.3 381.0L324.7 377.1L337.1 382.1L349.5 384.0L361.8 371.6L374.2 378.1L386.6 374.5L399.0 379.6L411.4 380.3L423.8 373.3L436.2 371.0L448.5 374.8L460.9 371.2L473.3 372.2L485.7 360.9L498.1 365.3L510.5 368.3L522.9 363.8L535.2 365.1L547.6 355.6L560.0 366.1L572.4 367.4L584.8 364.9L597.2 364.0L609.6 339.9L621.9 332.1L634.3 329.3L646.7 327.1L659.1 333.6L671.5 341.2L683.9 348.9L696.3 352.3L708.6 343.2L721.0 324.3L733.4 308.1" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="733.4" cy="308.1" r="4" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"/><text class="endlab" x="742.4" y="312.1">idle heroes</text><rect x="46.0" y="280" width="12.4" height="160" fill="transparent"><title>Minute 0 to 1 (day): Valve's bots, run 1 3.49 ms, Valve's bots, run 2 3.20 ms, idle heroes 2.10 ms</title></rect><rect x="58.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 1 to 2 (day): Valve's bots, run 1 3.98 ms, Valve's bots, run 2 3.38 ms, idle heroes 2.69 ms</title></rect><rect x="70.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 2 to 3 (day): Valve's bots, run 1 4.22 ms, Valve's bots, run 2 3.39 ms, idle heroes 2.78 ms</title></rect><rect x="83.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 3 to 4 (day): Valve's bots, run 1 3.99 ms, Valve's bots, run 2 3.32 ms, idle heroes 2.78 ms</title></rect><rect x="95.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 4 to 5 (day): Valve's bots, run 1 4.16 ms, Valve's bots, run 2 3.64 ms, idle heroes 2.88 ms</title></rect><rect x="107.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 5 to 6 (night): Valve's bots, run 1 3.77 ms, Valve's bots, run 2 3.36 ms, idle heroes 2.91 ms</title></rect><rect x="120.3" y="280" width="12.4" height="160" fill="transparent"><title>Minute 6 to 7 (night): Valve's bots, run 1 3.94 ms, Valve's bots, run 2 3.31 ms, idle heroes 2.87 ms</title></rect><rect x="132.7" y="280" width="12.4" height="160" fill="transparent"><title>Minute 7 to 8 (night): Valve's bots, run 1 3.78 ms, Valve's bots, run 2 3.29 ms, idle heroes 3.01 ms</title></rect><rect x="145.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 8 to 9 (night): Valve's bots, run 1 3.87 ms, Valve's bots, run 2 3.31 ms, idle heroes 3.04 ms</title></rect><rect x="157.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 9 to 10 (night): Valve's bots, run 1 3.69 ms, Valve's bots, run 2 3.35 ms, idle heroes 3.11 ms</title></rect><rect x="169.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 10 to 11 (day): Valve's bots, run 1 4.63 ms, Valve's bots, run 2 4.03 ms, idle heroes 3.06 ms</title></rect><rect x="182.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 11 to 12 (day): Valve's bots, run 1 4.41 ms, Valve's bots, run 2 3.92 ms, idle heroes 2.95 ms</title></rect><rect x="194.6" y="280" width="12.4" height="160" fill="transparent"><title>Minute 12 to 13 (day): Valve's bots, run 1 4.68 ms, Valve's bots, run 2 4.16 ms, idle heroes 3.08 ms</title></rect><rect x="207.0" y="280" width="12.4" height="160" fill="transparent"><title>Minute 13 to 14 (day): Valve's bots, run 1 4.59 ms, Valve's bots, run 2 3.98 ms, idle heroes 3.13 ms</title></rect><rect x="219.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 14 to 15 (day): Valve's bots, run 1 4.41 ms, Valve's bots, run 2 3.85 ms, idle heroes 3.04 ms</title></rect><rect x="231.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 15 to 16 (night): Valve's bots, run 1 4.24 ms, Valve's bots, run 2 3.89 ms, idle heroes 3.44 ms</title></rect><rect x="244.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 16 to 17 (night): Valve's bots, run 1 4.79 ms, Valve's bots, run 2 3.63 ms, idle heroes 3.45 ms</title></rect><rect x="256.6" y="280" width="12.4" height="160" fill="transparent"><title>Minute 17 to 18 (night): Valve's bots, run 1 4.70 ms, Valve's bots, run 2 3.92 ms, idle heroes 3.45 ms</title></rect><rect x="268.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 18 to 19 (night): Valve's bots, run 1 4.46 ms, Valve's bots, run 2 3.89 ms, idle heroes 3.43 ms</title></rect><rect x="281.3" y="280" width="12.4" height="160" fill="transparent"><title>Minute 19 to 20 (night): Valve's bots, run 1 4.29 ms, Valve's bots, run 2 3.72 ms, idle heroes 3.45 ms</title></rect><rect x="293.7" y="280" width="12.4" height="160" fill="transparent"><title>Minute 20 to 21 (day): Valve's bots, run 1 5.41 ms, Valve's bots, run 2 4.65 ms, idle heroes 3.53 ms</title></rect><rect x="306.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 21 to 22 (day): Valve's bots, run 1 4.74 ms, Valve's bots, run 2 4.12 ms, idle heroes 3.48 ms</title></rect><rect x="318.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 22 to 23 (day): Valve's bots, run 1 4.88 ms, Valve's bots, run 2 4.50 ms, idle heroes 3.57 ms</title></rect><rect x="330.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 23 to 24 (day): Valve's bots, run 1 5.07 ms, Valve's bots, run 2 4.17 ms, idle heroes 3.45 ms</title></rect><rect x="343.3" y="280" width="12.4" height="160" fill="transparent"><title>Minute 24 to 25 (day): Valve's bots, run 1 4.85 ms, Valve's bots, run 2 4.20 ms, idle heroes 3.40 ms</title></rect><rect x="355.6" y="280" width="12.4" height="160" fill="transparent"><title>Minute 25 to 26 (night): Valve's bots, run 1 4.48 ms, Valve's bots, run 2 4.03 ms, idle heroes 3.71 ms</title></rect><rect x="368.0" y="280" width="12.4" height="160" fill="transparent"><title>Minute 26 to 27 (night): Valve's bots, run 1 4.45 ms, Valve's bots, run 2 3.81 ms, idle heroes 3.55 ms</title></rect><rect x="380.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 27 to 28 (night): Valve's bots, run 1 4.25 ms, Valve's bots, run 2 3.87 ms, idle heroes 3.64 ms</title></rect><rect x="392.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 28 to 29 (night): Valve's bots, run 1 4.22 ms, Valve's bots, run 2 3.97 ms, idle heroes 3.51 ms</title></rect><rect x="405.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 29 to 30 (night): Valve's bots, run 1 4.19 ms, Valve's bots, run 2 3.90 ms, idle heroes 3.49 ms</title></rect><rect x="417.6" y="280" width="12.4" height="160" fill="transparent"><title>Minute 30 to 31 (day): Valve's bots, run 1 4.56 ms, Valve's bots, run 2 4.57 ms, idle heroes 3.67 ms</title></rect><rect x="430.0" y="280" width="12.4" height="160" fill="transparent"><title>Minute 31 to 32 (day): Valve's bots, run 1 4.78 ms, Valve's bots, run 2 4.26 ms, idle heroes 3.73 ms</title></rect><rect x="442.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 32 to 33 (day): Valve's bots, run 1 4.71 ms, Valve's bots, run 2 4.33 ms, idle heroes 3.63 ms</title></rect><rect x="454.7" y="280" width="12.4" height="160" fill="transparent"><title>Minute 33 to 34 (day): Valve's bots, run 1 4.47 ms, Valve's bots, run 2 4.18 ms, idle heroes 3.72 ms</title></rect><rect x="467.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 34 to 35 (day): Valve's bots, run 1 4.51 ms, Valve's bots, run 2 3.98 ms, idle heroes 3.70 ms</title></rect><rect x="479.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 35 to 36 (night): Valve's bots, run 1 4.64 ms, Valve's bots, run 2 4.17 ms, idle heroes 3.98 ms</title></rect><rect x="491.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 36 to 37 (night): Valve's bots, run 1 4.36 ms, Valve's bots, run 2 4.19 ms, idle heroes 3.87 ms</title></rect><rect x="504.3" y="280" width="12.4" height="160" fill="transparent"><title>Minute 37 to 38 (night): Valve's bots, run 1 4.32 ms, Valve's bots, run 2 4.29 ms, idle heroes 3.79 ms</title></rect><rect x="516.7" y="280" width="12.4" height="160" fill="transparent"><title>Minute 38 to 39 (night): Valve's bots, run 1 4.39 ms, Valve's bots, run 2 4.43 ms, idle heroes 3.90 ms</title></rect><rect x="529.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 39 to 40 (night): Valve's bots, run 1 4.43 ms, Valve's bots, run 2 4.26 ms, idle heroes 3.87 ms</title></rect><rect x="541.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 40 to 41 (day): Valve's bots, run 1 4.61 ms, Valve's bots, run 2 4.39 ms, idle heroes 4.11 ms</title></rect><rect x="553.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 41 to 42 (day): Valve's bots, run 1 4.44 ms, Valve's bots, run 2 4.38 ms, idle heroes 3.85 ms</title></rect><rect x="566.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 42 to 43 (day): Valve's bots, run 1 4.97 ms, Valve's bots, run 2 4.46 ms, idle heroes 3.82 ms</title></rect><rect x="578.6" y="280" width="12.4" height="160" fill="transparent"><title>Minute 43 to 44 (day): Valve's bots, run 1 4.91 ms, Valve's bots, run 2 4.36 ms, idle heroes 3.88 ms</title></rect><rect x="591.0" y="280" width="12.4" height="160" fill="transparent"><title>Minute 44 to 45 (day): Valve's bots, run 1 5.06 ms, Valve's bots, run 2 4.28 ms, idle heroes 3.90 ms</title></rect><rect x="603.4" y="280" width="12.4" height="160" fill="transparent"><title>Minute 45 to 46 (night): Valve's bots, run 1 5.30 ms, Valve's bots, run 2 4.56 ms, idle heroes 4.50 ms</title></rect><rect x="615.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 46 to 47 (night): Valve's bots, run 1 5.43 ms, Valve's bots, run 2 4.55 ms, idle heroes 4.70 ms</title></rect><rect x="628.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 47 to 48 (night): Valve's bots, run 1 5.35 ms, Valve's bots, run 2 4.64 ms, idle heroes 4.77 ms</title></rect><rect x="640.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 48 to 49 (night): Valve's bots, run 1 5.04 ms, Valve's bots, run 2 4.53 ms, idle heroes 4.82 ms</title></rect><rect x="652.9" y="280" width="12.4" height="160" fill="transparent"><title>Minute 49 to 50 (night): Valve's bots, run 1 4.79 ms, idle heroes 4.66 ms</title></rect><rect x="665.3" y="280" width="12.4" height="160" fill="transparent"><title>Minute 50 to 51 (day): Valve's bots, run 1 4.95 ms, idle heroes 4.47 ms</title></rect><rect x="677.7" y="280" width="12.4" height="160" fill="transparent"><title>Minute 51 to 52 (day): Valve's bots, run 1 4.74 ms, idle heroes 4.28 ms</title></rect><rect x="690.1" y="280" width="12.4" height="160" fill="transparent"><title>Minute 52 to 53 (day): Valve's bots, run 1 4.74 ms, idle heroes 4.19 ms</title></rect><rect x="702.5" y="280" width="12.4" height="160" fill="transparent"><title>Minute 53 to 54 (day): Valve's bots, run 1 5.04 ms, idle heroes 4.42 ms</title></rect><rect x="714.8" y="280" width="12.4" height="160" fill="transparent"><title>Minute 54 to 55 (day): Valve's bots, run 1 4.72 ms, idle heroes 4.89 ms</title></rect><rect x="727.2" y="280" width="12.4" height="160" fill="transparent"><title>Minute 55 to 56 (night): idle heroes 5.30 ms</title></rect><text x="399" y="474" text-anchor="middle">game minute</text><text x="12" y="16" style="font-size:11px">ms</text></svg>
+	<div class="foot"><span>Hover a minute for its values. Idle game: first tower lost at 16:43, ancient at 56:32.</span></div>
+</figure>
+<details><summary class="small">The numbers behind the chart, per game minute</summary><div class="tblwrap figtbl"><table class="dense"><thead><tr><th>Minute</th><th class="num">Idle heroes</th><th class="num">Valve's bots, run 1</th><th class="num">Valve's bots, run 2</th><th class="num">Ours</th></tr></thead><tbody><tr><td>0</td><td class="num">2.10</td><td class="num">3.49</td><td class="num">3.20</td><td class="num">8.58</td></tr><tr><td>1</td><td class="num">2.69</td><td class="num">3.98</td><td class="num">3.38</td><td class="num">9.27</td></tr><tr><td>2</td><td class="num">2.78</td><td class="num">4.22</td><td class="num">3.39</td><td class="num">9.28</td></tr><tr><td>3</td><td class="num">2.78</td><td class="num">3.99</td><td class="num">3.32</td><td class="num">9.13</td></tr><tr><td>4</td><td class="num">2.88</td><td class="num">4.16</td><td class="num">3.64</td><td class="num">9.26</td></tr><tr><td>5</td><td class="num">2.91</td><td class="num">3.77</td><td class="num">3.36</td><td class="num">8.84</td></tr><tr><td>6</td><td class="num">2.87</td><td class="num">3.94</td><td class="num">3.31</td><td class="num">9.06</td></tr><tr><td>7</td><td class="num">3.01</td><td class="num">3.78</td><td class="num">3.29</td><td class="num">8.60</td></tr><tr><td>8</td><td class="num">3.04</td><td class="num">3.87</td><td class="num">3.31</td><td class="num">9.04</td></tr><tr><td>9</td><td class="num">3.11</td><td class="num">3.69</td><td class="num">3.35</td><td class="num">9.01</td></tr><tr><td>10</td><td class="num">3.06</td><td class="num">4.63</td><td class="num">4.03</td><td class="num">10.45</td></tr><tr><td>11</td><td class="num">2.95</td><td class="num">4.41</td><td class="num">3.92</td><td class="num">10.33</td></tr><tr><td>12</td><td class="num">3.08</td><td class="num">4.68</td><td class="num">4.16</td><td class="num">10.25</td></tr><tr><td>13</td><td class="num">3.13</td><td class="num">4.59</td><td class="num">3.98</td><td class="num">10.56</td></tr><tr><td>14</td><td class="num">3.04</td><td class="num">4.41</td><td class="num">3.85</td><td class="num">10.07</td></tr><tr><td>15</td><td class="num">3.44</td><td class="num">4.24</td><td class="num">3.89</td><td class="num">9.97</td></tr><tr><td>16</td><td class="num">3.45</td><td class="num">4.79</td><td class="num">3.63</td><td class="num">10.20</td></tr><tr><td>17</td><td class="num">3.45</td><td class="num">4.70</td><td class="num">3.92</td><td class="num">10.15</td></tr><tr><td>18</td><td class="num">3.43</td><td class="num">4.46</td><td class="num">3.89</td><td class="num">9.35</td></tr><tr><td>19</td><td class="num">3.45</td><td class="num">4.29</td><td class="num">3.72</td><td class="num">10.48</td></tr><tr><td>20</td><td class="num">3.53</td><td class="num">5.41</td><td class="num">4.65</td><td class="num">10.74</td></tr><tr><td>21</td><td class="num">3.48</td><td class="num">4.74</td><td class="num">4.12</td><td class="num">11.37</td></tr><tr><td>22</td><td class="num">3.57</td><td class="num">4.88</td><td class="num">4.50</td><td class="num">12.44</td></tr><tr><td>23</td><td class="num">3.45</td><td class="num">5.07</td><td class="num">4.17</td><td class="num">11.87</td></tr><tr><td>24</td><td class="num">3.40</td><td class="num">4.85</td><td class="num">4.20</td><td class="num">11.58</td></tr><tr><td>25</td><td class="num">3.71</td><td class="num">4.48</td><td class="num">4.03</td><td class="num">10.52</td></tr><tr><td>26</td><td class="num">3.55</td><td class="num">4.45</td><td class="num">3.81</td><td class="num">10.80</td></tr><tr><td>27</td><td class="num">3.64</td><td class="num">4.25</td><td class="num">3.87</td><td class="num">11.22</td></tr><tr><td>28</td><td class="num">3.51</td><td class="num">4.22</td><td class="num">3.97</td><td class="num">9.00</td></tr><tr><td>29</td><td class="num">3.49</td><td class="num">4.19</td><td class="num">3.90</td><td class="num">10.63</td></tr><tr><td>30</td><td class="num">3.67</td><td class="num">4.56</td><td class="num">4.57</td><td class="num">11.62</td></tr><tr><td>31</td><td class="num">3.73</td><td class="num">4.78</td><td class="num">4.26</td><td class="num">11.07</td></tr><tr><td>32</td><td class="num">3.63</td><td class="num">4.71</td><td class="num">4.33</td><td class="num">9.19</td></tr><tr><td>33</td><td class="num">3.72</td><td class="num">4.47</td><td class="num">4.18</td><td class="num">11.94</td></tr><tr><td>34</td><td class="num">3.70</td><td class="num">4.51</td><td class="num">3.98</td><td class="num">11.56</td></tr><tr><td>35</td><td class="num">3.98</td><td class="num">4.64</td><td class="num">4.17</td><td class="num">11.01</td></tr><tr><td>36</td><td class="num">3.87</td><td class="num">4.36</td><td class="num">4.19</td><td class="num">9.91</td></tr><tr><td>37</td><td class="num">3.79</td><td class="num">4.32</td><td class="num">4.29</td><td class="num">10.71</td></tr><tr><td>38</td><td class="num">3.90</td><td class="num">4.39</td><td class="num">4.43</td><td class="num">11.14</td></tr><tr><td>39</td><td class="num">3.87</td><td class="num">4.43</td><td class="num">4.26</td><td class="num">8.72</td></tr><tr><td>40</td><td class="num">4.11</td><td class="num">4.61</td><td class="num">4.39</td><td class="num">12.33</td></tr><tr><td>41</td><td class="num">3.85</td><td class="num">4.44</td><td class="num">4.38</td><td class="num"></td></tr><tr><td>42</td><td class="num">3.82</td><td class="num">4.97</td><td class="num">4.46</td><td class="num"></td></tr><tr><td>43</td><td class="num">3.88</td><td class="num">4.91</td><td class="num">4.36</td><td class="num"></td></tr><tr><td>44</td><td class="num">3.90</td><td class="num">5.06</td><td class="num">4.28</td><td class="num"></td></tr><tr><td>45</td><td class="num">4.50</td><td class="num">5.30</td><td class="num">4.56</td><td class="num"></td></tr><tr><td>46</td><td class="num">4.70</td><td class="num">5.43</td><td class="num">4.55</td><td class="num"></td></tr><tr><td>47</td><td class="num">4.77</td><td class="num">5.35</td><td class="num">4.64</td><td class="num"></td></tr><tr><td>48</td><td class="num">4.82</td><td class="num">5.04</td><td class="num">4.53</td><td class="num"></td></tr><tr><td>49</td><td class="num">4.66</td><td class="num">4.79</td><td class="num"></td><td class="num"></td></tr><tr><td>50</td><td class="num">4.47</td><td class="num">4.95</td><td class="num"></td><td class="num"></td></tr><tr><td>51</td><td class="num">4.28</td><td class="num">4.74</td><td class="num"></td><td class="num"></td></tr><tr><td>52</td><td class="num">4.19</td><td class="num">4.74</td><td class="num"></td><td class="num"></td></tr><tr><td>53</td><td class="num">4.42</td><td class="num">5.04</td><td class="num"></td><td class="num"></td></tr><tr><td>54</td><td class="num">4.89</td><td class="num">4.72</td><td class="num"></td><td class="num"></td></tr><tr><td>55</td><td class="num">5.30</td><td class="num"></td><td class="num"></td><td class="num"></td></tr></tbody></table></div></details>
+</section>
+
+<section id="level">
+<h2><span class="n">6</span>Result: what each kind of bot costs</h2>
+<p class="about">The same runs read for their level instead of their steps. Server CPU ms per tick, per five game minutes.</p>
+<div class="tblwrap"><table class="wrapth"><thead><tr><th>Game minutes</th><th class="num">Idle heroes</th><th class="num">Valve's bots, run 1</th><th class="num">Valve's bots, run 2</th><th class="num">Ours</th><th class="num">Ours: timed script</th><th class="num">Ours minus Valve's (run 1 / run 2)</th><th class="num">Of it not timed script (run 1 / run 2)</th></tr></thead><tbody><tr><td>0 to 5 (day)</td><td class="num">2.65</td><td class="num">3.97</td><td class="num">3.39</td><td class="num">9.11</td><td class="num">4.53</td><td class="num">5.1 / 5.7</td><td class="num">0.6 / 1.2</td></tr><tr><td>5 to 10 (night)</td><td class="num">2.99</td><td class="num">3.81</td><td class="num">3.32</td><td class="num">8.91</td><td class="num">4.62</td><td class="num">5.1 / 5.6</td><td class="num">0.5 / 1.0</td></tr><tr><td>10 to 15 (day)</td><td class="num">3.05</td><td class="num">4.54</td><td class="num">3.99</td><td class="num">10.33</td><td class="num">4.95</td><td class="num">5.8 / 6.3</td><td class="num">0.8 / 1.4</td></tr><tr><td>15 to 20 (night)</td><td class="num">3.44</td><td class="num">4.50</td><td class="num">3.81</td><td class="num">10.03</td><td class="num">4.85</td><td class="num">5.5 / 6.2</td><td class="num">0.7 / 1.4</td></tr><tr><td>20 to 25 (day)</td><td class="num">3.48</td><td class="num">4.99</td><td class="num">4.33</td><td class="num">11.60</td><td class="num">5.40</td><td class="num">6.6 / 7.3</td><td class="num">1.2 / 1.9</td></tr><tr><td>25 to 30 (night)</td><td class="num">3.58</td><td class="num">4.32</td><td class="num">3.92</td><td class="num">10.43</td><td class="num">4.97</td><td class="num">6.1 / 6.5</td><td class="num">1.1 / 1.5</td></tr><tr><td>30 to 35 (day)</td><td class="num">3.69</td><td class="num">4.61</td><td class="num">4.26</td><td class="num">11.08</td><td class="num">4.79</td><td class="num">6.5 / 6.8</td><td class="num">1.7 / 2.0</td></tr><tr><td>35 to 40 (night)</td><td class="num">3.88</td><td class="num">4.43</td><td class="num">4.27</td><td class="num">10.30</td><td class="num">4.39</td><td class="num">5.9 / 6.0</td><td class="num">1.5 / 1.6</td></tr></tbody></table></div>
+<ul>
+	<li><b>The idle map costs 2.7 to 3.9 ms a tick</b> over the first 40 minutes, and grows by itself as creeps and their upgrades add up.</li>
+	<li><b>Valve's bots add little to it:</b> 0.3 to 0.9 ms in run 2 and 0.5 to 1.5 ms in run 1.</li>
+	<li><b>Our bots cost 5.1 to 6.6 ms more than Valve's run 1 and 5.6 to 7.3 ms more than run 2.</b> 4.4 to 5.4 ms of that is timed script time, which leaves 0.5 to 1.7 ms (run 1) or 1.0 to 2.0 ms (run 2) outside the timed calls.</li>
+	<li><b>This matches the lobby pair of 24 Dec</b> in the frame tick report: 6.2 to 7.0 ms more than Valve's bots per tick frame, 5.0 to 5.3 ms of it script time, 0.5 to 1.7 ms not.</li>
+	<li>Run 1 is the closer match in heroes (eight of our ten). Run 2 has the heroes Valve's own pick chose for its bots on 24 Dec.</li>
+</ul>
+</section>
+
+<section id="lobby">
+<h2><span class="n">7</span>Two lobby games of the same evening</h2>
+<p class="about">After the headless runs the maintainer played both ends in a Local Host lobby with CapFrameX running: our bots (21:55, ten bots, no human hero, left at 25:49) and the idle stub (22:27, nine idle bots and the maintainer's hero on Dire, which stayed at its spawn point; left at 31:00). The camera was asked to be parked on the mid river; that is not in the data. "Tick frame" is the CPU time a frame with a server tick takes over a frame without one, so the drawing is taken out.</p>
+<div class="tblwrap"><table class="wrapth"><thead><tr><th>Game minutes</th><th class="num">Idle, lobby: FPS</th><th class="num">Idle, lobby: tick frame</th><th class="num">Idle, headless: tick</th><th class="num">Ours, lobby: FPS</th><th class="num">Ours, lobby: tick frame</th><th class="num">Ours, lobby: timed script</th><th class="num">Ours, headless: tick</th></tr></thead><tbody><tr><td>0 to 5 (day)</td><td class="num">60.0</td><td class="num">6.48</td><td class="num">2.65</td><td class="num">54.5</td><td class="num">15.64</td><td class="num">5.19</td><td class="num">9.11</td></tr><tr><td>5 to 10 (night)</td><td class="num">60.0</td><td class="num">7.25</td><td class="num">2.99</td><td class="num">54.4</td><td class="num">15.56</td><td class="num">5.15</td><td class="num">8.91</td></tr><tr><td>10 to 15 (day)</td><td class="num">60.0</td><td class="num">7.33</td><td class="num">3.05</td><td class="num">50.3</td><td class="num">17.73</td><td class="num">5.55</td><td class="num">10.33</td></tr><tr><td>15 to 20 (night)</td><td class="num">60.0</td><td class="num">8.28</td><td class="num">3.44</td><td class="num">49.4</td><td class="num">18.35</td><td class="num">5.95</td><td class="num">10.03</td></tr><tr><td>20 to 25 (day)</td><td class="num">60.0</td><td class="num">8.51</td><td class="num">3.48</td><td class="num">46.8</td><td class="num">19.59</td><td class="num">6.22</td><td class="num">11.60</td></tr><tr><td>25 to 30 (night)</td><td class="num">60.0</td><td class="num">8.31</td><td class="num">3.58</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr></tbody></table></div>
+<ul>
+	<li><b>Idle heroes: 60 FPS all game.</b> The lowest second was 58.9 FPS. Maintainer after the game: "smooth like butter ~60 fps". A frame with a tick needs 10.2 to 12.9 ms of CPU (tick plus drawing), inside the 16.7 ms slot.</li>
+	<li><b>No clear sunrise step at idle in the lobby either:</b> +0.04 and +0.46 ms at 10:00 and 20:00. The first tower fell at 19:57, three seconds before the second one, so that reading is not clean. The game was left one minute after the third sunrise, too early to read it. Its sunsets read +0.84, +0.79, +0.06 ms, and the level shifts for good at 15:00 as in the headless idle run.</li>
+	<li><b>The day and night change itself costs a fifth of a second.</b> The maintainer saw dips at capture seconds 411, 711, 1011 and 1311. They are game time 5:00, 10:00, 15:00 and 20:00, and 25:00 and 30:00 show the same: three or four frames of 28 to 45 ms within 0.2 s (usual frames there are about 10 and 23 ms), CPU time 15 to 34 ms in them, GPU time unchanged, 59 frames in that second instead of 60. It happens at sunset and sunrise alike, with no bot doing anything, and it is not the lasting step this report is about. In the game with our bots it cannot be told from ordinary frames (38 to 48 ms are common there).</li>
+	<li><b>Frames alternate short and long even at a steady 60 FPS.</b> Half the frames of the idle game are under 12 ms and half over 21 ms: a frame with a tick is presented late and the next one catches up. The maintainer called that game smooth, so the alternation by itself is not what feels rough in a game with our bots; there the long frame runs past its slot.</li>
+	<li><b>Our bots: 54.5 FPS early, 46.8 FPS after minute 20.</b> The tick frame is 15.6 to 19.6 ms, 5.1 to 6.2 ms of it timed script. That is 8.3 to 11.1 ms over the idle lobby game.</li>
+	<li><b>Its two sunrises:</b> +1.68 and +0.97 ms a tick frame (−3.2 and −2.0 FPS), timed script +0.13 and +0.05 ms of it. The headless game of the same build and heroes read +1.25 and +0.71 ms at the same marks, so the lobby adds 0.3 to 0.4 ms there, which is inside the spread between games.</li>
+	<li><b>Lobby minus headless.</b> For the same bots a lobby tick frame is 3.8 to 5.0 ms longer than a headless tick with idle heroes and 6.5 to 8.3 ms longer with ours. In a lobby the same process is also the client, and its work in a tick frame is in that gap. It is not all client work: our timed script time, the same code on the same heroes, reads 11 to 23% higher in the lobby, so the same work also runs slower there. With the headless tick scaled up by that ratio the gap with our bots is 5.2 to 6.2 ms. These are different games of the same kind, so read it as approximate.</li>
+	<li><b>The two lobby games are not matched for drawing.</b> The idle one was played from the Dire seat (9.4 to 10.0 ms of GPU a frame), ours was watched (7.0 to 7.8 ms). The tick-frame figure takes the drawing's CPU out; the FPS does not.</li>
+	<li><b>How they were joined.</b> The idle game by the stub's clock lines, with the capture start taken 4 s before the file's time (the offset the two games with a fitted clock gave). Our game by the probe lines, the clock fitted by the correlation of script time and tick-frame time per second (r = 0.63 at the best offset, 0.2 to 0.4 one second to either side).</li>
+</ul>
+</section>
+
+<section id="limits">
+<h2><span class="n">8</span>What does not fit, and the limits</h2>
+<ul>
+	<li><b>The idle game reads one way.</b> No step there clears the day clock, the creeps and the towers. It does not clear heroes that are out on the map: idle heroes see only their own base, fight nobody and give no orders.</li>
+	<li><b>It does not blame our scripts either.</b> Valve's bots show the step with no script of ours, and our timed script time does not carry it.</li>
+	<li><b>In ms a lobby reads the step two to three times larger than the headless server; as a share it reads the same.</b> The frame tick report read +0.9 to +1.3 ms with Valve's bots from a lobby capture, and its control data give +1.01, +1.21, +1.45 ms on a tick frame of 11.4 ms: 11%. The headless server reads +0.39 on 4.3 ms: 9%. So the two do not disagree: a lobby tick frame is longer than a headless tick by the gap in <a href="#lobby">section 7</a>, and the step grows with it. The report's sentence that the step "shows up whoever's bots play" holds.</li>
+	<li><b>One game of ours on the CPU meter.</b> Its four sunrises read higher than the 39 of the night before. Until more games are on the same meter, "ours is larger than Valve's as a share" is not shown.</li>
+	<li><b>Different heroes.</b> Our run used the test lineup of that evening, which shares eight heroes with the idle run and Valve run 1 and one (Earthshaker) with Valve run 2.</li>
+	<li><b>The idle game is not quiet all the way.</b> Creeps take towers from 16:43 on and the ancient at 56:32. Its nights read 0.15 ms dearer than its days and its sunsets step up (+0.31 ± 0.09, 6 of 6). The cause was not looked for; the level also shifts for good at 15:00 and 45:00, so it may be the creep waves and not the night.</li>
+	<li><b>The headless runs are server only.</b> They hold no FPS number. The FPS loss at sunrise in a lobby (2.7 to 4.2 FPS in game 314, 2.0 and 3.2 in the lobby game of this evening) holds the server's step and whatever the client adds; the two lobby games in <a href="#lobby">section 7</a> are one of each kind.</li>
+	<li><b>Valve's bots level slowly headless</b> (team totals of 67 to 79 after 49 to 55 minutes, in both runs). Two candidates, neither tested: the stub's hero pick defines no <code>UpdateLaneAssignments</code>, and a headless server has no lobby difficulty setting. A lobby game with them may be busier.</li>
+</ul>
+</section>
+
+<section id="open">
+<h2><span class="n">9</span>What is open</h2>
+<ol>
+	<li><b>What the day work is.</b> Candidates: the engine's sight work for heroes that are out among trees and units, paths for orders, the engine's own bot layer under the scripts. A profile of the server by day and by night would name it (<code>vprof</code>, then <code>wpr</code>).</li>
+	<li><b>More of our games on the CPU meter</b>, to settle the share. A headless run with the sampler costs about 14 minutes each.</li>
+	<li><b>Lobby against headless at sunrise.</b> One lobby game of ours against one headless game differs by a few tenths of a ms, inside the spread. A lobby game with Valve's default bots under the present video settings, with the console log kept, gives the same pair for Valve's bots. It waits for the maintainer.</li>
+	<li><b>Heroes on the map without decisions.</b> A stub that walks each hero to a fixed spot and then does nothing would separate "heroes are out" from "bots act".</li>
+	<li><b>The frame tick report</b> (M7) can take one line: on the headless server the step with Valve's bots is +0.39 ms, the same share of the tick as in its lobby capture.</li>
+</ol>
+<p>None of these changes a bot script. The cuts that raise the FPS stay the ones in the frame tick report: the level of our timed script time.</p>
+</section>
+
+<section id="repeat">
+<h2><span class="n">10</span>How to repeat it</h2>
+<p class="about">The stubs go only into Dota's <code>scripts/vscripts/bots</code>, never into the clone. Move the exported build aside first, put it back afterwards, and check that <code>bots/customize/build_info.lua</code> names the build again.</p>
+<ol>
+	<li>Check that no match is running, then move <code>vscripts/bots</code> aside and make an empty <code>vscripts/bots</code>.</li>
+	<li>Put in <code>hero_selection.lua</code> (below, with the heroes of the idle run and Valve run 1; <code>tools/headless-game.js</code> refuses to start without one) and either <code>bot_generic.lua</code> for the idle game or <code>team_desires.lua</code> for Valve's bots.</li>
+	<li>Start <code>node tools/headless-game.js --timescale 10 --minutes 12</code> and, beside it, the sampler below with an output file.</li>
+	<li>Move the run's <code>console.1&lt;15 digits&gt;.log</code> out of the Dota folder, so <code>tools/after-game.js</code> does not number it as a game of ours.</li>
+	<li>Read it: the stub lines (<code>[IDLE-SEC]</code>) give the wall time of each game second and so the clock; the sampler gives CPU time against the same wall clock.</li>
+</ol>
+<p>The reading scripts and the data of these runs are local and git-ignored: <code>local/frame-tick-report/idle/</code> (<code>idle_cpu.js</code>, <code>report_data.js</code>, <code>build_report.js</code>, the consoles and CPU samples) and <code>local/frame-tick-report/fight-join/headless_day.js</code> for the night before.</p>
+<h3>Hero pick (both stubs)</h3>
+<pre><code>-- TEST-ONLY #543: idle floor game. Picks ten fixed heroes and does nothing else. Not our hero selection.
+local PICKS = {
+    [TEAM_RADIANT] = {
+        "npc_dota_hero_sniper",
+        "npc_dota_hero_invoker",
+        "npc_dota_hero_magnataur",
+        "npc_dota_hero_techies",
+        "npc_dota_hero_wisp",
+    },
+    [TEAM_DIRE] = {
+        "npc_dota_hero_bloodseeker",
+        "npc_dota_hero_puck",
+        "npc_dota_hero_earthshaker",
+        "npc_dota_hero_primal_beast",
+        "npc_dota_hero_life_stealer",
+    },
+}
+
+function Think()
+    local team = GetTeam()
+    local taken = {}
+    for _, side in ipairs({ TEAM_RADIANT, TEAM_DIRE }) do
+        for _, playerId in ipairs(GetTeamPlayers(side)) do
+            local name = GetSelectedHeroName(playerId)
+            if name ~= nil and name ~= "" then
+                taken[name] = true
+            end
+        end
+    end
+    for _, playerId in ipairs(GetTeamPlayers(team)) do
+        if IsPlayerBot(playerId) then
+            local name = GetSelectedHeroName(playerId)
+            if name == nil or name == "" then
+                for _, hero in ipairs(PICKS[team] or {}) do
+                    if not taken[hero] then
+                        SelectHero(playerId, hero)
+                        taken[hero] = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+end</code></pre>
+<h3>Idle heroes: <code>bot_generic.lua</code></h3>
+<pre><code>-- TEST-ONLY #543: idle floor game. A Think() here takes the bot over completely: the engine runs no mode, no item or
+-- ability use and no purchase for it, so the hero stands where it spawned. The only work is the meter below, on one
+-- bot per team: wall-clock ms per game second, ten values a line, and how far any hero of the team has moved.
+local bot = GetBot()
+local isClock = nil
+local second, wallAt, from = nil, nil, nil
+local values = {}
+local home = {}
+
+print(string.format("[IDLE-LOAD] t=%.0f %s team=%d", DotaTime(), bot:GetUnitName(), GetTeam()))
+
+function Think()
+    if isClock == nil then
+        isClock = false
+        for slot = 1, 5 do
+            local member = GetTeamMember(slot)
+            if member ~= nil and member:IsBot() then
+                isClock = member == bot
+                break
+            end
+        end
+    end
+    if not isClock then
+        return
+    end
+    local now = math.floor(DotaTime())
+    if second == nil then
+        second, wallAt, from = now, RealTime(), now
+        return
+    end
+    if now == second then
+        return
+    end
+    local wall = RealTime()
+    values[#values + 1] = string.format("%.1f", (wall - wallAt) * 1000)
+    second, wallAt = now, wall
+    if #values &lt; 10 then
+        return
+    end
+    local moved, alive = 0, 0
+    for slot = 1, 5 do
+        local member = GetTeamMember(slot)
+        if member ~= nil then
+            local at = member:GetLocation()
+            if home[slot] == nil then
+                home[slot] = at
+            end
+            local dx, dy = at.x - home[slot].x, at.y - home[slot].y
+            moved = math.max(moved, math.sqrt(dx * dx + dy * dy))
+            if member:IsAlive() then
+                alive = alive + 1
+            end
+        end
+    end
+    print(
+        string.format(
+            "[IDLE-SEC] t=%d team=%d from=%d n=%d wall=%.3f day=%.3f alive=%d moved=%.0f wallMs=%s",
+            now,
+            GetTeam(),
+            from,
+            #values,
+            wall,
+            GetTimeOfDay(),
+            alive,
+            moved,
+            table.concat(values, ",")
+        )
+    )
+    values, from = {}, now
+end</code></pre>
+<h3>Valve's bots with a clock: <code>team_desires.lua</code></h3>
+<pre><code>-- TEST-ONLY #543: Valve's default bots on the server meter. This file only keeps a clock: it defines TeamThink and no
+-- desire function, so every decision stays Valve's. One line per ten game seconds, as in the idle stub.
+local second, wallAt, from = nil, nil, nil
+local values = {}
+local home = {}
+
+print(string.format("[IDLE-LOAD] t=%.0f team_desires team=%d", DotaTime(), GetTeam()))
+
+function TeamThink()
+    local now = math.floor(DotaTime())
+    if second == nil then
+        second, wallAt, from = now, RealTime(), now
+        return
+    end
+    if now == second then
+        return
+    end
+    local wall = RealTime()
+    values[#values + 1] = string.format("%.1f", (wall - wallAt) * 1000)
+    second, wallAt = now, wall
+    if #values &lt; 10 then
+        return
+    end
+    local alive, moved, levels = 0, 0, 0
+    for slot = 1, 5 do
+        local member = GetTeamMember(slot)
+        if member ~= nil then
+            local at = member:GetLocation()
+            if home[slot] == nil then
+                home[slot] = at
+            end
+            local dx, dy = at.x - home[slot].x, at.y - home[slot].y
+            moved = math.max(moved, math.sqrt(dx * dx + dy * dy))
+            levels = levels + member:GetLevel()
+            if member:IsAlive() then
+                alive = alive + 1
+            end
+        end
+    end
+    print(
+        string.format(
+            "[IDLE-SEC] t=%d team=%d from=%d n=%d wall=%.3f day=%.3f alive=%d moved=%.0f wallMs=%s levels=%d",
+            now,
+            GetTeam(),
+            from,
+            #values,
+            wall,
+            GetTimeOfDay(),
+            alive,
+            moved,
+            table.concat(values, ","),
+            levels
+        )
+    )
+    values, from = {}, now
+end</code></pre>
+<h3>CPU sampler (PowerShell)</h3>
+<pre><code># Samples the CPU time of the headless Dota server (dota2.exe -dedicated) five times a second until it exits.
+param([string]$Out)
+$p = $null
+for ($i = 0; $i -lt 200 -and -not $p; $i++) {
+    $p = Get-CimInstance Win32_Process -Filter "name='dota2.exe'" | Where-Object { $_.CommandLine -like '* -dedicated *' } | Select-Object -First 1
+    if (-not $p) { Start-Sleep -Milliseconds 300 }
+}
+if (-not $p) { "no server found" | Set-Content $Out; exit 1 }
+$proc = Get-Process -Id $p.ProcessId
+$w = New-Object System.IO.StreamWriter($Out, $false)
+$w.AutoFlush = $true
+$w.WriteLine("utc_ms,cpu_ms,user_ms,pid=" + $p.ProcessId)
+$epoch = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+$t0 = [DateTime]::UtcNow
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+while (-not $proc.HasExited) {
+    $proc.Refresh()
+    try {
+        $now = ($t0.AddTicks($sw.Elapsed.Ticks) - $epoch).TotalMilliseconds
+        $w.WriteLine(("{0:F1},{1:F3},{2:F3}" -f $now, $proc.TotalProcessorTime.TotalMilliseconds, $proc.UserProcessorTime.TotalMilliseconds))
+    } catch { break }
+    Start-Sleep -Milliseconds 200
+}
+$w.Close()</code></pre>
+</section>
+
+<footer class="end">Sunrise control runs, written 2026-12-29 for issue #543. Four headless games and two lobby games of that evening and nine headless games of the night before; every number is computed from their console logs, CPU samples and captures. No bot code was changed.</footer>
+</main>
+</div>
+</body>
+</html>

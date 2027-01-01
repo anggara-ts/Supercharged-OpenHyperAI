@@ -8,15 +8,45 @@ local DodgeRules = {}
 -- goes out. An estimate, not game data; the [SHy-DODGE] result lines (hit=) show whether it is enough.
 DodgeRules.LATENCY = 0.1
 -- The item think does not run every tick: ShouldThrottleHeavyThink (ability_item_usage_generic.lua) skips up to
--- 3 ticks * Customize ThinkLess while the bot is locked on a safe target, and an earlier item in the same think can
--- take the frame. A dodge fires when the projectile lands within this much time after the reaction time, so one
--- skipped think does not turn "too early" into "too late".
+-- 3 ticks * Customize ThinkLess while the bot is locked on a safe target or in a calm frame (no danger, no enemy hero
+-- within 1600: #543), and an earlier item in the same think can take the frame. A dodge fires when the projectile
+-- lands within this much time after the reaction time, so one skipped think does not turn "too early" into "too
+-- late".
 DodgeRules.SLACK = 0.35
 -- A tracking projectile seen for the first time has no measured speed; the spell's speed value is used when it
 -- has one, this otherwise (the tti= in the log then carries src=default).
 DodgeRules.DEFAULT_SPEED = 1000
 -- A unit's own radius for the will-hit test when unit:GetBoundingRadius() gives none (an estimate, not game data).
 DodgeRules.HERO_HULL = 30
+
+-- (#621, headless game 294) A tracking projectile from a passive proc (no cast) is not worth a dodge item or spell.
+-- Invoker's Rattlecage (items.txt 2026-12-11 item_rattlecage: DOTA_ABILITY_BEHAVIOR_PASSIVE; after 220 damage taken
+-- it fires at 2 enemies within 600: projectile_damage 110, slow 100 for slow_duration 0.2) drew Bloodseeker's BKB,
+-- Earthshaker's Eul's / Wind Waker, Puck's Linken's on allies and Phase Shift. The names seen as dodged in match logs
+-- (passive in the 2026-12-11 files): item_rattlecage (114 dodge lines over the logs, 4 Manta dodges),
+-- luna_moon_glaive (a Blink), troll_warlord_berserkers_rage (a BKB). Any ability whose handle says passive is skipped
+-- (PASSIVE_BIT: ABILITY_BEHAVIOR_PASSIVE = 2, docs/BOT_API_RUNTIME.md); the list is the floor when the handle does not
+-- answer. The handle is read first, so by= on the skip line tells which read works in game.
+DodgeRules.PASSIVE_PROC = {
+	item_rattlecage = true,
+	luna_moon_glaive = true,
+	troll_warlord_berserkers_rage = true,
+}
+DodgeRules.PASSIVE_BIT = 2
+-- Is the projectile's ability a passive proc? name: its GetName(); passive: its IsPassive() (nil: no answer);
+-- behavior: its GetBehavior() (nil: no answer). Returns true and by= "list" | "passive" | "behavior", or false.
+function DodgeRules.PassiveProc(name, passive, behavior)
+	if passive == true then
+		return true, "passive"
+	end
+	if type(behavior) == "number" and bit.band(behavior, DodgeRules.PASSIVE_BIT) ~= 0 then
+		return true, "behavior"
+	end
+	if name ~= nil and DodgeRules.PASSIVE_PROC[name] then
+		return true, "list"
+	end
+	return false
+end
 
 -- Dangerous linear skillshots: a dodge item is worth spending on them. Values from Valve's datafeed
 -- (https://www.dota2.com/datafeed/herodata?language=english&hero_id=N, read 2026-11-21):

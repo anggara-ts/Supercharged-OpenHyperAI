@@ -11,6 +11,14 @@ local GameValues = {}
 
 GameValues.source = "2026-12-11"
 
+-- BlinkRange[item]: blink_range of the Blinks from scripts/npc/items.txt (a cast past it lands short).
+GameValues.BlinkRange = {
+	item_arcane_blink = 1400,
+	item_blink = 1200,
+	item_overwhelming_blink = 1200,
+	item_swift_blink = 1200,
+}
+
 GameValues.Tower = {
 	[1] = {
 		ArmorPhysical = 12,
@@ -57,6 +65,82 @@ GameValues.Tower = {
 		StatusHealth = 2600,
 	},
 }
+
+-- NeutralTier[tier]: scripts/npc/neutral_items.txt neutral_tiers (start_time in game seconds, craft_cost and
+-- recraft_cost in Madstone). NeutralItemTier[item]: the tier of each trinket in the tiers' item pools.
+-- MadstoneNoLimitTime: madstone_limits madstone_no_limit_time in game seconds (nil: not in the file).
+GameValues.NeutralTier = {
+	[1] = {
+		craft_cost = 6,
+		start_time = 0,
+	},
+	[2] = {
+		craft_cost = 10,
+		start_time = 900,
+	},
+	[3] = {
+		craft_cost = 10,
+		start_time = 1800,
+	},
+	[4] = {
+		craft_cost = 14,
+		recraft_cost = 6,
+		start_time = 3000,
+	},
+}
+
+GameValues.NeutralItemTier = {
+	item_ash_legion_shield = 1,
+	item_balmhook = 3,
+	item_brick = 2,
+	item_ceremonial_robe = 3,
+	item_chipped_vest = 1,
+	item_conjurers_catalyst = 4,
+	item_crippling_crossbow = 2,
+	item_dandelion_amulet = 3,
+	item_defiant_shell = 2,
+	item_demonicon = 4,
+	item_dezun_bloodrite = 4,
+	item_divine_regalia = 4,
+	item_dormant_curio = 1,
+	item_enchanters_bauble = 3,
+	item_fallen_sky = 4,
+	item_flicker = 4,
+	item_foragers_kit = 1,
+	item_giants_ring = 4,
+	item_gunpowder_gauntlets = 2,
+	item_harmonizer = 3,
+	item_heavy_blade = 4,
+	item_helm_of_the_hivemind = 4,
+	item_idol_of_screeauk = 3,
+	item_imp_claw = 2,
+	item_jidi_pollen_bag = 2,
+	item_kobold_cup = 1,
+	item_mana_draught = 2,
+	item_metamorphic_mandible = 2,
+	item_mind_breaker = 4,
+	item_minotaur_horn = 4,
+	item_partisans_brand = 2,
+	item_pogo_stick = 1,
+	item_polliwog_charm = 1,
+	item_possessed_mask = 1,
+	item_prophets_pendulum = 3,
+	item_psychic_headband = 2,
+	item_rattlecage = 3,
+	item_red_ledger = 1,
+	item_revenants_brooch = 3,
+	item_riftshadow_prism = 4,
+	item_safety_bubble = 2,
+	item_seeds_of_serenity = 1,
+	item_serrated_shiv = 3,
+	item_spellslinger = 2,
+	item_stonefeather_satchel = 1,
+	item_stormcrafter = 3,
+	item_vile_phial = 3,
+	item_weighted_dice = 1,
+}
+
+GameValues.MadstoneNoLimitTime = 3900
 
 GameValues.Ability = {
 	abaddon_aphotic_shield = {
@@ -2150,6 +2234,7 @@ GameValues.Ability = {
 		caustic_finale_radius = 400,
 	},
 	sandking_epicenter = {
+		epicenter_radius_base = 450,
 		shard_radius = 0,
 	},
 	sandking_sand_storm = {
@@ -2990,7 +3075,12 @@ GameValues.Ability = {
 	},
 }
 
-GameValues.Item = {}
+GameValues.Item = {
+	item_madstone_bundle = {
+		AbilityCastRange = 100,
+		die_time = 20,
+	},
+}
 
 local function atLevel(value, level)
 	if type(value) ~= "table" then
@@ -3023,6 +3113,30 @@ GameValues.ItemRange = {
 -- Aether Lens and other cast range bonuses are not in it.
 function GameValues.ItemCastRange(itemName, level)
 	return atLevel(GameValues.ItemRange[itemName], level)
+end
+
+-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
+-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).
+GameValues.AbilityValue = {
+	miniboss_unyielding_shield = {
+		absorb_bonus_per_interval = 50,
+		damage_absorb = 4000,
+		regen_bonus_per_interval = 5,
+		regen_per_second = 20,
+	},
+	sniper_shrapnel = {
+		damage_delay = 1.2,
+		duration = 10,
+	},
+}
+
+-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.
+function GameValues.Value(abilityName, key, level)
+	local ability = GameValues.AbilityValue[abilityName]
+	if ability == nil then
+		return nil
+	end
+	return atLevel(ability[key], level)
 end
 
 -- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose

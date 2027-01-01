@@ -117,3 +117,70 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
 - **What switching costs.** A variant runs one frame at a time. A change that only pays off after several frames in a
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
+
+## Where the script time goes: the five-minute lines
+
+Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/perf.lua`), in every build whose
+`[SHy-*]` console lines are on:
+
+- `[SHy-PERFSUM]`: the total (`ms/s`), the six biggest entry points (`top=`), every part of `ItemUsageThink`
+  (`parts=`, they add up to it) and the ten biggest named helpers (`detail=`).
+- `Perf.Step(name)` (#543): back-to-back steps of one timed call, listed with the named helpers. The desires of
+  team roam (`roam.*`), retreat (`retreat.*`), defend (`defend.*`, the three lanes together) and push (`push.*`)
+  are cut into 11 to 17 steps each, at the top-level blocks of the function; a step ends where the next begins or
+  where the call returns. They change no decision: one clock read per boundary.
+- `[SHy-PERFALL]` (#543): the same 5 minutes in full. `kind=fn` lists every timed entry point as
+  `<name>=<ms>ms/<calls>`, `kind=detail` every named helper; a list is cut into lines (`line=1/2`) because the
+  console cuts a line at about 1024 characters. `top=6` named only 74 to 75% of a bot's script time.
+
+`node tools/perf-split.js <log> [<log> ...]` adds the bots up and prints each name in ms per server tick and as a
+share of the timed script, with calls per second and the time of one call for the entry points. With several logs
+it prints the mean and the lowest and highest game: one game's ranking moves with its heroes and its length.
+
+`node tools/perf-split.js <log> --windows` prints the timed script as a timeline, with one column per 5 game
+minutes (the game minute the window ends at). For the entry points it prints four tables, all bots added up: ms
+per tick, the total ms of the window, the calls in it, and the time of one call in us. For the parts of
+`ItemUsageThink` it prints ms per tick (the parts have no call count). A name whose row climbs grows with the game,
+and the calls and us-per-call tables say whether that is more calls or slower ones. In the lobby game of 2026-12-30
+(nine bots, 60 minutes) the whole script stayed between 4.2 and 4.75 ms a tick while the tick frame grew from 15.5
+to 21.8 ms; `ItemUsageThink` went from 81,000 calls of 223 us to 66,000 to 70,000 calls of 250 to 280 us (dead bots
+do not think, and a late-game bot has more items and spells to look at).
+
+What the split looked like before any cut (eleven games of 2026-12-28 and 29, ten bots): `ItemUsageThink` is half
+of the timed script, because it runs on every frame (about 30 calls a second per bot, against about 3 for a mode's
+`GetDesire`); no named helper is above 2%; and the ten heroes of a game each take 9 to 13%. So the time is in the
+shared code that runs every frame, not in one hero or one item rule.
+
+## Where the time goes inside a game: the per-second line
+
+The A/B harness compares two versions of our code. It does not say which seconds of a game are dear, or whether the
+extra time of a fight is ours. `[SHy-PERFSEC]` (#543, `bots/lib/systems/perf_second.lua`) does: every 10 game seconds
+each team prints one line with one value per game second, in every build whose `[SHy-*]` console lines are on.
+
+| Field | Per game second |
+|---|---|
+| `wallMs` | Wall time (`RealTime`) per game second. In a headless game `wallMs / 30` is the cost of one server tick: engine and both teams' scripts. In a lobby it is about 1000 and says nothing. |
+| `ms`, `calls`, `peakMs`, `gc` | The team's timed script time (every `Perf.Wrap` call, none left out), the number of calls, the longest call, and how many calls ended in a collection. |
+| `probeMs` | What reading the state below cost. It runs after the timed call has ended, so it is in `wallMs` and not in `ms`, `[SHy-PERF]` or `[SHy-PERFSUM]`. |
+| `alive` | Own heroes alive. |
+| `atk`, `ret` | Own bots in attack or defend-ally mode, and in retreat mode. |
+| `push`, `def`, `lane`, `farm` | Own bots in a push-tower mode, a defend-tower mode, laning mode and farm mode. |
+| `hit` | Own heroes an enemy hero damaged within the last second. |
+| `near` | Own heroes with an enemy hero within 1600: the fight marker. |
+| `eHeroes`, `eUnits` | Enemy heroes alive in the team's unit list, and all enemy units in it (buildings included). |
+
+`from=` is the first game second of the line, `wall=` the clock at its start, and `-1` means the state could not be
+read in that second.
+
+`node tools/perf-seconds.js <log>` adds the two teams up per game second and prints the tick, script and remaining
+time per 5 game minutes, and how seconds with many heroes near each other, many enemies in sight or many heroes hit
+differ from the median of their own 5 minutes. `--json <file>` writes the seconds, to join a frame capture.
+
+What it can and cannot say:
+
+- **Headless game**: the server's tick cost per second, split into our scripts and the rest (the engine), against
+  what was on the map. No client runs, so nothing here is about drawing.
+- **Lobby game**: only the script time and the state. The frame time comes from a frame capture (CapFrameX); what a
+  lobby frame costs beyond the headless tick is the client's share, known by subtraction only.
+- **It names no engine or client work.** It gives markers (fight, enemies in sight, heroes alive) to hold against a
+  time. Which engine system spends the time needs the engine's own profiler or an operating-system trace.
