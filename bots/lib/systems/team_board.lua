@@ -19,6 +19,8 @@
 -- ready=R/P's P, game 245 fix; left_hurt= the enemies not counted because they left nearly dead, game 252 fix),
 -- [SHy-BOARD] opener-cast-skip (a cast the call
 -- did not follow; r= disabled= cast_ago= retreat_ago=, night 12-23 fix),
+-- [SHy-DEFEND] opener-skip why=retreat (a ready bot not named the opener because it retreats: src=mode|leave|hold,
+-- game 364 fix; once per hero and spot every LOG_EVERY s),
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
 -- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why),
 -- [SHy-BOARD] go-no-hero (GoStep: a bot not committed yet took the go's step with no enemy hero in sight, game 314
@@ -521,6 +523,18 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 			if entry.blind then
 				blind = blind + 1
 			end
+			-- A retreating bot does not open (TeamBoardRules.Retreating, game 364 fix): its mode, or the retreat mode's hard
+			-- or outnumbered leave hold, which are on in the frame before the mode changes.
+			if entry.opener ~= nil then
+				entry.retreating, entry.retreatSrc = Rules.Retreating(
+					member:GetActiveMode() == BOT_MODE_RETREAT,
+					member._hardRetreatUntil,
+					member._outnumberedLeaveUntil,
+					now
+				)
+			else
+				entry.retreating, entry.retreatSrc = false, nil
+			end
 			-- Someone at the spot just went in with a listed opener (any mode; live game 236 fix). The caster nearest the
 			-- enemies is kept, with its reach (nil: no enemy hero seen), limit and whether it was retreating (an escape
 			-- spell, not an opener: game 237 t=1182 Puck's Orb, t=1325 Techies' Blast Off; since the night 12-23 fix also
@@ -558,10 +572,11 @@ local function ReadSpot(bot, building, enemies, now, tier, inGo)
 	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
 	local enemyPower = Rules.EnemyPower(seenPower, seen, powerEnemies, knownPower, known)
 	local power, ratio, rawRatio = Rules.PowerTag(allyPower, enemyPower, seen, deficit)
-	local present, ready, opener, caught, skipped = Rules.Count(entries)
+	local present, ready, opener, caught, skipped, retreatSkips = Rules.Count(entries)
 	return {
 		entries = entries,
 		skipped = skipped,
+		retreatSkips = retreatSkips,
 		enemies = counted,
 		seen = seen,
 		src = src,
@@ -805,6 +820,36 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 					cast.retreatAgo or -1
 				)
 			)
+		end
+	end
+	-- A ready bot the call did not name the opener only because it was retreating (game 364 fix): once per hero and spot
+	-- every LOG_EVERY s while it repeats.
+	if s.retreatSkips ~= nil then
+		rec.retreatSkipAt = rec.retreatSkipAt or {}
+		for _, entry in ipairs(s.retreatSkips) do
+			local key = entry.pid or entry.name
+			if now >= (rec.retreatSkipAt[key] or -999) then
+				rec.retreatSkipAt[key] = now + Rules.LOG_EVERY
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s opener-skip why=retreat src=%s lane=%s spot=%s state=%s call_why=%s opener=%s ready=%d/%d need=%d enemy_dist=%d hp=%.2f",
+						now,
+						tostring(entry.name),
+						tostring(entry.retreatSrc),
+						(string.gsub(tostring(spot), "%d+$", "")),
+						tostring(spot),
+						tostring(call.state),
+						tostring(call.why),
+						call.opener or (s.opener ~= nil and s.opener.name) or "-",
+						s.ready or 0,
+						s.present or 0,
+						s.need or 0,
+						math.floor(entry.enemyDist or -1),
+						entry.hp or -1
+					)
+				)
+			end
 		end
 	end
 	if early ~= nil then

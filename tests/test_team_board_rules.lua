@@ -1265,6 +1265,120 @@ T.test("team board rules: a blind bot is never the opener (game 216 t=2113, Puck
 	T.eq(skipped, 1)
 end)
 
+-- Game 364 t=1191, Radiant top T2 (PR #514 item 11): Viper's hard retreat (`hard-retreat healthy-outnumbered leave=true`)
+-- came before the go that named him (`engage state=go why=ready ready=4/4 opener=viper power=even r=0.91 enemies=5`); his
+-- defend stamp was under DEFEND_FRESH old, so CanOpen passed, and he opened 2.9 s after the go.
+T.test("team board rules: a retreating bot is not named the opener; the next one is (game 364 t=1191)", function()
+	local R = rules()
+	-- The retreat read: the mode, the outnumbered leave hold, the hard hold; a hold that ended is none.
+	T.eq(select(2, R.Retreating(true, nil, nil, 1191)), "mode")
+	local retreating, src = R.Retreating(false, 1193, 1194, 1191)
+	T.ok(retreating)
+	T.eq(src, "leave", "t=1191: Viper's leave hold (3 s) and hard hold (2 s) both on")
+	T.eq(select(2, R.Retreating(false, 1193, nil, 1192)), "hold")
+	T.eq(R.Retreating(false, 1193, 1194, 1194), false, "t=1194: leave-hold-end, not retreating")
+	T.eq(R.Retreating(false, nil, nil, 1191), false)
+	T.eq(R.Retreating(nil, 1193, 1194, nil), false, "no time: only the mode counts")
+	local function viper()
+		return {
+			alive = true,
+			dist = 746,
+			enemyDist = 931,
+			hp = 1,
+			fightReady = true,
+			opener = "viper_viper_strike",
+			listed = false,
+			inDefend = true,
+			retreating = true,
+			retreatSrc = "leave",
+			name = "viper",
+			pid = 1,
+		}
+	end
+	local kunkka = {
+		alive = true,
+		dist = 740,
+		enemyDist = 1000,
+		hp = 1,
+		fightReady = true,
+		opener = "kunkka_ghostship",
+		listed = false,
+		inDefend = true,
+		name = "kunkka",
+		pid = 2,
+	}
+	local follower = { alive = true, dist = 860, hp = 1, fightReady = true, inDefend = true, name = "phantom_assassin" }
+	local v = viper()
+	T.eq(R.CanOpen(v), false, "retreating: never the opener")
+	v.retreating = false
+	T.ok(R.CanOpen(v), "the same entry, not retreating, opens")
+	v.retreating = true
+	-- Viper is nearer the enemies (931 against 1000), yet Kunkka is named; Viper still counts as ready to follow.
+	local present, ready, opener, _, skipped, retreatSkips = R.Count({ v, kunkka, follower })
+	T.eq(present, 3)
+	T.eq(ready, 3, "a retreating hero still counts as ready")
+	T.eq(opener.name, "kunkka", "the next ready candidate")
+	T.eq(skipped, 1)
+	T.eq(#retreatSkips, 1)
+	T.eq(retreatSkips[1].name, "viper", "the skip line names Viper")
+	-- Not retreating: the nearer one opens, no skip.
+	v.retreating = false
+	present, ready, opener, _, skipped, retreatSkips = R.Count({ v, kunkka, follower })
+	T.eq(opener.name, "viper")
+	T.eq(retreatSkips, nil)
+	-- A bot refused for another reason too (out of the defend Think) is not a retreat skip.
+	v.retreating, v.inDefend = true, false
+	_, _, _, _, skipped, retreatSkips = R.Count({ v, follower })
+	T.eq(skipped, 1)
+	T.eq(retreatSkips, nil, "out of the defend Think: not listed as a retreat skip")
+	-- Viper the only candidate: no opener, so the t=1191 read is a ready-check for one, not a go named Viper.
+	local only = viper()
+	present, ready, opener, _, skipped, retreatSkips = R.Count({ only, follower, follower, follower })
+	T.eq(opener, nil)
+	T.eq(#retreatSkips, 1)
+	local s = {
+		need = 4,
+		present = 4,
+		ready = ready,
+		opener = opener,
+		power = "even",
+		ratio = 0.91,
+		enemies = 5,
+		seen = 5,
+		powerEnemies = 5,
+		deficit = 0,
+		tier = 2,
+		towerHp = 1,
+		inTower = 3,
+		disabled = 0,
+	}
+	local hold = { state = "hold", why = "power", since = 1180, latchUntil = 1183 }
+	local call = R.Step(hold, s, 1191)
+	T.eq(call.state, "ready-check")
+	T.eq(call.why, "opener", "waits for an opener")
+	-- Viper out of his hold a second later: named, the go at once.
+	only.retreating = false
+	_, ready, opener = R.Count({ only, follower, follower, follower })
+	s.ready, s.opener = ready, opener
+	local go = R.Step(call, s, 1192)
+	T.eq(go.state, "go")
+	T.eq(go.opener, "viper")
+	-- Still retreating at the ready-check's timeout: the timeout go, with no opener named (followers go at once).
+	s.opener = nil
+	local timeout = R.Step(call, s, 1191 + R.READY_CHECK_MAX)
+	T.eq(timeout.state, "go")
+	T.eq(timeout.why, "timeout")
+	T.eq(timeout.opener, nil)
+	-- The wiring: the board reads the retreat mode and both holds of each opener candidate, and prints the skip line.
+	local src = T.read("bots/lib/systems/team_board.lua")
+	T.ok(src:find("member._hardRetreatUntil", 1, true) ~= nil, "the hard hold")
+	T.ok(src:find("member._outnumberedLeaveUntil", 1, true) ~= nil, "the leave hold")
+	T.ok(src:find("opener-skip why=retreat src=", 1, true) ~= nil, "the skip line")
+	local retreat = T.read("bots/mode_retreat_generic.lua")
+	T.ok(retreat:find("bot._hardRetreatUntil = now", 1, true) ~= nil, "the retreat mode still writes the hard hold")
+	T.ok(retreat:find("bot._outnumberedLeaveUntil = now", 1, true) ~= nil, "and the leave hold")
+end)
+
 -- Game 244, Radiant top T2: with one of the four in sight the read said enemy=2307 (his 577 four times, t=2681), five
 -- seconds later, all four in sight, 1010. Maintainer, 2026-12-25: "let's try using average last known strength".
 T.test("team board rules: an unseen enemy counts with the average last known power (game 244 t=2681)", function()

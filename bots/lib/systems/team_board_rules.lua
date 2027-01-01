@@ -482,10 +482,32 @@ function TeamBoardRules.OpenerCastGate(s)
 	return true, nil
 end
 
--- May a ready entry open? It has an opener spell, runs the defend Think (inDefend), is not blind (entry.blind: its own
--- sight has no enemy hero; game 216 fix: Puck opened at t=2113 on a strength read with `power=blind enemyRaw=0`) and the
--- nearest enemy hero seen at the spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts).
-function TeamBoardRules.CanOpen(entry)
+-- Is an ally retreating, so it is not named the opener (game 364 fix, PR #514 item 11)? inRetreat: its active mode is
+-- retreat; hardUntil: the end of the retreat mode's hard hold (mode_retreat_generic.lua bot._hardRetreatUntil, 2-3 s
+-- from a hard retreat); leaveUntil: the end of its outnumbered leave hold (bot._outnumberedLeaveUntil, LEAVE_HOLD 3 s,
+-- extended while they outnumber us). The holds count before the mode: the retreat desire is set in the frame before the
+-- mode changes. Game 364 t=1191, Radiant top T2: `[SHy-RETREAT] viper hard-retreat healthy-outnumbered ... leave=true`,
+-- then the go named Viper the same second (`engage ... state=go why=ready opener=viper`); he left the hold at t=1194
+-- (`leave-hold-end age=3.1`) and opened 2.9 s after the go (`lane-initiate role=opener after=2.9`) while Kunkka and
+-- Phantom Assassin had gone in at 0.7 s and 1 s. Returns retreating and its source ("mode", "leave", "hold"; nil when not).
+function TeamBoardRules.Retreating(inRetreat, hardUntil, leaveUntil, now)
+	if inRetreat == true then
+		return true, "mode"
+	end
+	if type(now) ~= "number" then
+		return false, nil
+	end
+	if type(leaveUntil) == "number" and now < leaveUntil then
+		return true, "leave"
+	end
+	if type(hardUntil) == "number" and now < hardUntil then
+		return true, "hold"
+	end
+	return false, nil
+end
+
+-- CanOpen without the retreat check: an opener spell, the defend Think, not blind, and in reach.
+local function OpensIfStaying(entry)
 	if entry.opener == nil or entry.inDefend ~= true or entry.blind == true then
 		return false
 	end
@@ -496,12 +518,22 @@ function TeamBoardRules.CanOpen(entry)
 	return (reach or math.huge) <= TeamBoardRules.OpenReach(entry)
 end
 
+-- May a ready entry open? It has an opener spell, runs the defend Think (inDefend), is not blind (entry.blind: its own
+-- sight has no enemy hero; game 216 fix: Puck opened at t=2113 on a strength read with `power=blind enemyRaw=0`), the
+-- nearest enemy hero seen at the spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts), and it
+-- is not retreating (entry.retreating, TeamBoardRules.Retreating; game 364 fix). The defend Think's stamp
+-- (DEFEND_FRESH) does not show a retreat: a bot that stamped it 0.5 s ago may be in its hard retreat hold now.
+function TeamBoardRules.CanOpen(entry)
+	return OpensIfStaying(entry) and entry.retreating ~= true
+end
+
 -- Counts the readiness entries at the spot: entries = { { alive, dist, enemyDist, inDefend, hp, fightReady, opener,
 -- listed, castRange, caught, name, pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH),
 -- the opener entry (ready and CanOpen: a listed opener first, then the nearest to the enemies), caught (an ally at the
--- spot disabled while heroes hit it) and skipped (ready heroes with an opener spell that CanOpen refused).
+-- spot disabled while heroes hit it), skipped (ready heroes with an opener spell that CanOpen refused) and retreatSkips
+-- (those of them CanOpen refused only for retreating, game 364 fix: the list, nil when none; the next one opens).
 function TeamBoardRules.Count(entries)
-	local present, ready, opener, caught, skipped = 0, 0, nil, false, 0
+	local present, ready, opener, caught, skipped, retreatSkips = 0, 0, nil, false, 0, nil
 	for _, entry in ipairs(entries or {}) do
 		if entry.alive ~= false and (entry.dist or math.huge) <= TeamBoardRules.PRESENT_RADIUS then
 			present = present + 1
@@ -517,6 +549,10 @@ function TeamBoardRules.Count(entries)
 				ready = ready + 1
 				if entry.opener ~= nil and not TeamBoardRules.CanOpen(entry) then
 					skipped = skipped + 1
+					if entry.retreating == true and OpensIfStaying(entry) then
+						retreatSkips = retreatSkips or {}
+						retreatSkips[#retreatSkips + 1] = entry
+					end
 				elseif entry.opener ~= nil then
 					local reach = entry.enemyDist or entry.dist or 0
 					local best = opener ~= nil and (opener.enemyDist or opener.dist or 0) or 0
@@ -531,7 +567,7 @@ function TeamBoardRules.Count(entries)
 			end
 		end
 	end
-	return present, ready, opener, caught, skipped
+	return present, ready, opener, caught, skipped, retreatSkips
 end
 
 local RANK = { hold = 0, chip = 0, ["ready-check"] = 1, go = 2 }
