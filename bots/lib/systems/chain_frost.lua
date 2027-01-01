@@ -448,12 +448,18 @@ local function Evaluate(bot, now)
 		others = 1
 	end
 	local immune = bot:IsMagicImmune() or bot:HasModifier("modifier_black_king_bar_immune")
+	-- The talent as read: true, false or nil (not read). "cast.unlimited or nil" made a read "not taken" unread, and
+	-- a caster of level 25 and more then counted as unlimited (found in the first games of the rule, 2027-01-02).
+	local castLevel, castUnlimited = nil, nil
+	if cast ~= nil then
+		castLevel, castUnlimited = cast.level, cast.unlimited
+	end
 	local verdict, rule = ChainFrost.Decide({
 		immune = immune,
 		why = why,
 		others = others,
-		level = cast ~= nil and cast.level or nil,
-		unlimited = cast ~= nil and cast.unlimited or nil,
+		level = castLevel,
+		unlimited = castUnlimited,
 	})
 	if verdict == nil then
 		return false
@@ -471,8 +477,8 @@ local function Evaluate(bot, now)
 				frostbound = bound + (selfBound and 1 or 0),
 				creepSlowed = creepSlowed,
 				creepFrostbound = creepBound,
-				level = cast ~= nil and cast.level or nil,
-				unlimited = cast ~= nil and cast.unlimited or nil,
+				level = castLevel,
+				unlimited = castUnlimited,
 			}))
 		end)
 	end

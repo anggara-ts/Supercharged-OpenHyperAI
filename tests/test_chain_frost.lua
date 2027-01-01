@@ -339,6 +339,33 @@ T.test("chain frost: a crowd stays, an unlimited orb makes it leave, an immune b
 	T.ok(string.find(lines("chain-frost-spread")[1], "rule=unlimited heroes=4 creeps=0", 1, true) ~= nil)
 	T.ok(string.find(lines("chain-frost-spread")[1], "level=25 unlimited=yes", 1, true) ~= nil)
 
+	-- The caster is level 25 and more and did not take the talent: the read "no" stands, the crowd stays. (The first
+	-- games of the rule printed unlimited=? on every decision whose cast line read unlimited=no.)
+	ChainFrost, hook = load()
+	bot = GetBot()
+	near = place(bot, 4)
+	hook.cast(enemyCast(near[1], {
+		caster = {
+			GetLevel = function()
+				return 27
+			end,
+			GetAbilityByName = function()
+				return {
+					IsTrained = function()
+						return false
+					end,
+				}
+			end,
+		},
+	}))
+	T.stub.time = T.stub.time + 0.1
+	T.eq(ChainFrost.Consider(bot), false, "level 27 without the talent: shared in a crowd")
+	T.ok(string.find(lines("chain-frost-stay")[1], "rule=crowd heroes=4 creeps=0", 1, true) ~= nil)
+	T.ok(
+		string.find(lines("chain-frost-stay")[1], "level=27 unlimited=no", 1, true) ~= nil,
+		lines("chain-frost-stay")[1]
+	)
+
 	-- A debuff-immune bot is not a target.
 	ChainFrost, hook = load()
 	bot = GetBot()
