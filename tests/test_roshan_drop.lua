@@ -294,6 +294,16 @@ T.test("roshan drop: a backpack item goes into a free main slot by a drop and a 
 			ally._loc = Vector(ally._loc.x + 3000, ally._loc.y, 0)
 		end
 	end
+	-- #119 item 40: not while a TP scroll channels (games 349, 372, 385: the drop did not land) or a cast hold is on.
+	unit.IsChanneling = function()
+		return true
+	end
+	T.eq(Item.RoshanDropDesire(unit), 0, "not during a TP channel")
+	T.eq(world.printed("backpack%-move%-skip why=channel item=gem from=7"), 1, "the skip line")
+	unit.IsChanneling = nil
+	unit._castHoldUntil = Stub.time + 1
+	T.eq(Item.RoshanDropDesire(unit), 0, "not during a hero's cast hold")
+	unit._castHoldUntil = nil
 	T.eq(Item.RoshanDropDesire(unit), 0.97, "team roam for the move")
 	unit.GetActiveMode = function()
 		return BOT_MODE_TEAM_ROAM

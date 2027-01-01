@@ -904,4 +904,33 @@ function RoshanDropRules.BackpackMoveWait(courierValue)
 	return nil
 end
 
+-- A backpack move also waits while the bot is busy with an order of its own: the drop order does not land, or the
+-- teleport takes the bot away from the item (#119 item 40). In the logs of games 252-385, 18 of 22 backpack moves that
+-- started within 3 s after a TP scroll ended `result=backpack why=still-held` (the fountain TP out: games 349 t=2948,
+-- 372 t=1673, 385 t=2775), against 11 of 181 with no TP. Game 341, t=2848: Io's Glimmer Cape hold around the Relocate
+-- return sent a move every think (`glimmer-hold ... moves=88`) and the drop never went down either; her next try, at
+-- t=2856, landed (`result=main`). o: { channeling (bot:IsChanneling(): a TP scroll), casting (IsUsingAbility or
+-- IsCastingAbility), castHold (a hero file's cast hold is on, bot._castHoldUntil: its own orders go out every think),
+-- teleporting (modifier_teleporting), relocate (modifier_wisp_relocate_return: Io goes back within 12 s,
+-- relocate_rules.lua) }. Returns "channel", "cast", "cast-hold", "teleport", "relocate" or nil (not busy).
+function RoshanDropRules.BackpackMoveBusy(o)
+	o = o or {}
+	if o.channeling then
+		return "channel"
+	end
+	if o.teleporting then
+		return "teleport"
+	end
+	if o.castHold then
+		return "cast-hold"
+	end
+	if o.casting then
+		return "cast"
+	end
+	if o.relocate then
+		return "relocate"
+	end
+	return nil
+end
+
 return RoshanDropRules

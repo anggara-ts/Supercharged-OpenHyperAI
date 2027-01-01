@@ -882,3 +882,17 @@ T.test("backpack move: waits while the courier carries items for the bot", funct
 	T.eq(R.BackpackMoveWait(0), nil, "an empty courier: the move goes ahead")
 	T.eq(R.BackpackMoveWait(nil), nil)
 end)
+
+T.test("backpack move: waits while a TP, a cast or a cast hold has the bot's orders", function()
+	local R = rules()
+	-- #119 item 40: 18 of 22 moves started within 3 s after a TP scroll did not land (why=still-held); game 341,
+	-- t=2848: Io's Glimmer Cape hold sent a move every think and the drop never went down.
+	T.eq(R.BackpackMoveBusy({ channeling = true }), "channel", "a TP scroll channel")
+	T.eq(R.BackpackMoveBusy({ teleporting = true }), "teleport")
+	T.eq(R.BackpackMoveBusy({ castHold = true }), "cast-hold", "Io's glimmer hold, Puck's Phase Shift")
+	T.eq(R.BackpackMoveBusy({ casting = true }), "cast")
+	T.eq(R.BackpackMoveBusy({ relocate = true }), "relocate", "Io goes back within 12 s")
+	T.eq(R.BackpackMoveBusy({ channeling = true, castHold = true }), "channel", "the channel names it first")
+	T.eq(R.BackpackMoveBusy({}), nil, "free: the move goes ahead")
+	T.eq(R.BackpackMoveBusy(nil), nil)
+end)

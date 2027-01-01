@@ -3235,8 +3235,15 @@ function Item.BackpackMoveDue(bot)
 		end
 	end
 	-- Not while the courier brings this bot items: they take the free main slot (RoshanDropRules.BackpackMoveWait).
+	-- Nor while a TP, a cast or a hero's cast hold has its orders (RoshanDropRules.BackpackMoveBusy, #119 item 40).
 	local courierValue = bot:GetCourierValue() or 0
-	local wait = RoshanDropRules.BackpackMoveWait(courierValue)
+	local wait = RoshanDropRules.BackpackMoveBusy({
+		channeling = bot:IsChanneling(),
+		casting = bot:IsUsingAbility() or bot:IsCastingAbility(),
+		castHold = bot._castHoldUntil ~= nil and now < bot._castHoldUntil,
+		teleporting = bot:HasModifier("modifier_teleporting"),
+		relocate = bot:HasModifier("modifier_wisp_relocate_return"),
+	}) or RoshanDropRules.BackpackMoveWait(courierValue)
 	if wait ~= nil then
 		if now >= (bot._bpMoveWaitLogAt or -999) then
 			bot._bpMoveWaitLogAt = now + 10
