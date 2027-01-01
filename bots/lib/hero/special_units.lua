@@ -124,6 +124,73 @@ function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
 		)
 	)
 end
+-- A creep another hero controls (#14; maintainer, 2027-01-01: "yes those should have same rule" for Lifestealer's and
+-- Enchantress's creeps as for a Helm of the Dominator or Holy Persuasion creep). What a bot reads on one was probed
+-- in three all-bot games (2027-01-02, [SHy-CTRLCREEP], 4,778 unit lines; issue 14 and docs/BOT_API_RUNTIME.md):
+--   - a Helm of the Dominator, Enchant or Holy Persuasion creep reads IsDominated() true, its controller's team and
+--     his player ID (1,039 lines; no uncontrolled unit and no hero's own summon read true). A Helm also takes an
+--     enemy's summon (a boar, a hawk, an eidolon), which then reads the same;
+--   - modifier_dominated, which this rule asked for before, was on no unit; modifier_chen_holy_persuasion was on
+--     every persuaded creep, and each of those read IsDominated() true as well;
+--   - the enemy lane creep or neutral Lifestealer's Infest takes reads his team and his player ID but
+--     IsDominated() false, and carries no modifier of his. A lane creep or neutral with a player ID and no
+--     domination was only ever his host; nobody's creep reads -1. His own lane creep as host is not controlled and
+--     reads like any lane creep: it cannot be told and stays out.
+-- So: a lane creep or neutral (by name) with a player ID, or any other creep that reads IsDominated(). One engine
+-- call per unit. Returns "dominated", "host" or nil.
+X.CONTROLLED_NAME_PARTS = { "creep_goodguys", "creep_badguys", "goodguys_siege", "badguys_siege", "npc_dota_neutral_" }
+local controlledNameCache = {}
+function X.IsLaneOrNeutralName(unitName)
+	local answer = controlledNameCache[unitName]
+	if answer == nil then
+		answer = false
+		for _, part in ipairs(X.CONTROLLED_NAME_PARTS) do
+			if string.find(unitName, part, 1, true) then
+				answer = true
+				break
+			end
+		end
+		controlledNameCache[unitName] = answer
+	end
+	return answer
+end
+function X.ControlledCreepKind(unit, unitName)
+	if X.IsLaneOrNeutralName(unitName) then
+		local playerId = unit:GetPlayerID()
+		if type(playerId) ~= "number" or playerId < 0 then
+			return nil
+		end
+		return unit:IsDominated() and "dominated" or "host"
+	end
+	if unit:IsDominated() and unit:IsCreep() then
+		return "dominated"
+	end
+	return nil
+end
+-- [SHy-ROAM] t= <hero> special-unit-controlled why=dominated|host name= pid=<the controller's player ID> dist= range=
+-- hp=<left>/<max>: the bot picked an enemy's controlled creep in attack range (desire 0.5), once per 5 s per creep.
+function X.LogControlledCreep(unit, unitName, why)
+	local now = DotaTime()
+	if unit == bot._controlledLogUnit and now < (bot._controlledLogAt or -99) then
+		return
+	end
+	bot._controlledLogUnit = unit
+	bot._controlledLogAt = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-controlled why=%s name=%s pid=%s dist=%.0f range=%d hp=%d/%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			(string.gsub(unitName, "npc_dota_", "")),
+			tostring(unit:GetPlayerID()),
+			GetUnitToUnitDistance(bot, unit),
+			bot:GetAttackRange(),
+			unit:GetHealth(),
+			unit:GetMaxHealth()
+		)
+	)
+end
 function X.ThinkCloudResult()
 	local pick = bot._cloudPick
 	if pick == nil then
@@ -460,11 +527,9 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if
-					unit:HasModifier("modifier_dominated")
-					or unit:HasModifier("modifier_chen_holy_persuasion")
-					or string.find(unitName, "visage_familiar")
-				then
+				-- A creep another hero controls (#14): Helm of the Dominator, Enchant, Holy Persuasion, Infest's host.
+				local controlledWhy = X.ControlledCreepKind(unit, unitName)
+				if controlledWhy ~= nil or string.find(unitName, "visage_familiar") then
 					local unitDamage = X.GetUnitAttackDamageWithinTime(unit, 5.5)
 					botDamage = X.GetUnitAttackDamageWithinTime(bot, 5.0)
 					if
@@ -474,6 +539,9 @@ function X.GetDesire(thinkingBot)
 						and botDamage > unitHpRatio
 						and unitDamage < health
 					then
+						if controlledWhy ~= nil then
+							pcall(X.LogControlledCreep, unit, unitName, controlledWhy)
+						end
 						return 0.5
 					end
 				end
