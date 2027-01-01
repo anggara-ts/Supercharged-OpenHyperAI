@@ -526,7 +526,8 @@ bots with the control's ten heroes on the same sides, spectated, 60 minutes, the
 
 - **Our bots cost 5 FPS with the same heroes, and that is the timed script.** A tick frame costs 2.9 to 4.7 ms more
   (twelve windows, mean 3.8). Game 356 drew a lighter picture than the control on every frame (light frame 3.8
-  against 4.9 ms, GPU 7.6 against 9.6 ms; which camera or setting differed is not recorded), and a tick frame holds
+  against 4.9 ms, GPU 7.6 against 9.6 ms: in game 356 the camera was parked in a map corner, in the control it was
+  not; maintainer, 2027-01-01), and a tick frame holds
   a drawn frame too: with the light frame taken off both, the gap is 3.9 to 5.9 ms, mean 4.9. That subtraction is
   an approximation. The timed script is 4.2 to 4.9 ms a tick in every window, the Lua VM 3.9, 4.0 and 2.8 ms a tick
   in the recordings, and `server.dll` costs no more than with Valve's bots.
@@ -715,10 +716,13 @@ A slow game is not always the scripts. Check these first:
 - Name the engine's share by function: the engine's profiler switches on a headless server. The trace above has
   module names only.
 - Why our tick frames are more uneven than Valve's at the same median cost (game 356: 5.3% against 1.9% of them
-  5 ms or more above the median): time the script per tick, and see whether the bots' desire rounds land on the
-  same ticks.
-- Why the light frames grow with our bots in game 356 (3.2 to 4.6 ms) and not with Valve's, and which camera or
-  setting made its picture lighter than the control's (GPU 7.6 against 9.6 ms a frame).
+  5 ms or more above the median). From the script's side the lumps are there: in six headless games of 2027-01-01 a
+  team's script time was 4 ms or more in 17 to 36% of the ticks and 8 ms or more in 1.5 to 5.7%, at a mean of 2.4 to
+  3.5 ms (`[SHy-AB]` `over4=` / `over8=` of the `off` arm). What those ticks hold (several bots' desire rounds,
+  several heavy item thinks, a collection) is what `[SHy-PERFTICK]` and `tools/perf-ticks.js` read
+  (`docs/MEASURING_PERFORMANCE.md`); no game with the probe yet.
+- Why the light frames grow with our bots in game 356 (3.2 to 4.6 ms) and not with Valve's. (Its lighter picture,
+  GPU 7.6 against 9.6 ms a frame, is the camera: parked in a corner in game 356, not in the control.)
 - Heroes against seat: game 343 cost 4.7 ms more on a tick frame than game 356 with the same script time. A game
   of ours with the control's heroes that the maintainer plays would separate the two.
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
