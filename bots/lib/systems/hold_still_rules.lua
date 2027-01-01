@@ -132,10 +132,12 @@ end
 --   1.5 s), towerHit (an enemy tower hits the bot and it is in the tower's reach), towerDps (that tower's damage per
 --   second on the bot), towerOut (the walk out of its reach), inZone (inside an enemy damaging ground effect), zoneOut
 --   (the walk out of it), exitDist (the walk out of the minefield, when its sign is seen), channelling (casting or
---   channelling: a TP home stands already), cost (Rules.MoveCost of walking the time left, for the log) }
+--   channelling: a TP home stands already), cost (Rules.MoveCost of walking the time left, for the log),
+--   graveLeft (seconds of Shallow Grave left on the bot, nil: none; Rules.GraveWalk) }
 -- Returns act ("stand" | "move" | nil: leave the bot alone), reason, and the walk cost the decision used (nil: none).
 -- Every move needs a walk the bot survives (Rules.WalkSafe). A move reason whose walk it would not survive stands
--- ("no-escape"): running only kills it faster; it stands and hits back.
+-- ("no-escape"): running only kills it faster; it stands and hits back. Under Shallow Grave a ruptured no-escape walks
+-- instead ("grave", Rules.GraveWalk).
 function Rules.Decide(s)
 	if s.channelling then
 		return nil, "channel", nil
@@ -178,9 +180,26 @@ function Rules.Decide(s)
 		end
 	end
 	if blocked ~= nil then
+		if Rules.GraveWalk(s) then
+			return "move", "grave", blocked
+		end
 		return "stand", "no-escape", blocked
 	end
 	return "stand", "cheaper", nil
+end
+
+-- #375 (maintainer, 2026-12-29, Q13: "a hero in Shallow Grave (not False Promise) walks under Rupture, only when the
+-- Rupture rule already says no escape"). Shallow Grave: "cannot die while under its protection" (abilities_english.txt,
+-- DOTA_Tooltip_ability_dazzle_shallow_grave_Description), so Rupture's walk damage stops at 1 HP while it lasts. A
+-- no-escape stand dies when the grave ends (games 256 t=3230, 257 t=1302: Dazzle stood under his own grave and died as
+-- it ended); a walk at least gains ground toward allies or the fountain. False Promise is not a grave: it holds the
+-- damage taken while walking and deals it at the end (s.graveLeft is read for Dazzle's modifier only).
+-- The walk stops GRAVE_MIN_LEFT before the grave ends: the facts refresh every 0.2 s (hold_still.lua FACTS_GAP), so
+-- a stop with 0.5 s left lands before the grave is gone.
+Rules.GRAVE_MODIFIER = "modifier_dazzle_shallow_grave"
+Rules.GRAVE_MIN_LEFT = 0.5
+function Rules.GraveWalk(s)
+	return s.why == "rupture" and type(s.graveLeft) == "number" and s.graveLeft > Rules.GRAVE_MIN_LEFT
 end
 
 -- Hysteresis: a "move" taken at prevAt holds MOVE_KEEP seconds against a new "stand". Returns the act to use. A move

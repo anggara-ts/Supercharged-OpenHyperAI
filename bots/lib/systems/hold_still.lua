@@ -25,9 +25,10 @@
 --
 -- Logs (on change only):
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
---   reason=cheaper|no-escape|tower|zone|danger|fight|ending|cap left= enemies= hp= cost= threat= walk= mode=
+--   reason=cheaper|no-escape|tower|zone|danger|fight|grave|ending|cap left= enemies= hp= cost= threat= walk= mode= grave=
 --   cost: walking the time left; walk: the walk the decision weighed (its debuff damage, the chasers' and the tower's
---   hits on the way; -1: none); walkHp: walk as a share of the bot's HP (a move needs it under 0.85)
+--   hits on the way; -1: none); walkHp: walk as a share of the bot's HP (a move needs it under 0.85, except
+--   reason=grave); grave: Shallow Grave seconds left (-1: none; #375: a ruptured no-escape walks under it)
 -- [SHy-HOLDSTILL] t= <hero> why= end stood= moved= hpLost= walkCost= restops= casts= hits= skips= acted=yes|no died=0|1
 --   stood: seconds stood; moved: distance moved while standing (single-think jumps over JUMP, a TP, left out); hpLost:
 --   HP lost while standing; walkCost: what walking at the bot's speed for the stood seconds would have cost
@@ -283,6 +284,11 @@ local function facts(bot, why, left)
 	if why == "minefield" and sign ~= nil and type(sign.signDist) == "number" then
 		exitDist = math.max(0, Rules.MINEFIELD_AURA_RADIUS - sign.signDist) + Rules.EXIT_PAD
 	end
+	-- #375: Shallow Grave left (Rules.GraveWalk); one HasModifier per fact refresh, under Rupture only.
+	local graveLeft = nil
+	if why == "rupture" and bot:HasModifier(Rules.GRAVE_MODIFIER) then
+		graveLeft = Fu.GetModifierTime(bot, Rules.GRAVE_MODIFIER)
+	end
 	return {
 		why = why,
 		left = left,
@@ -301,6 +307,7 @@ local function facts(bot, why, left)
 		cost = Rules.MoveCost(why, speed, left, magicResist),
 		speed = speed,
 		magicResist = magicResist,
+		graveLeft = graveLeft,
 	}
 end
 
@@ -308,7 +315,7 @@ local function logDecision(bot, now, hold, s, walk)
 	pcall(
 		print,
 		string.format(
-			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d walk=%d walkHp=%.2f mode=%s",
+			"[SHy-HOLDSTILL] t=%.0f %s why=%s act=%s reason=%s left=%.1f enemies=%d hp=%.2f cost=%d threat=%d walk=%d walkHp=%.2f mode=%s grave=%.1f",
 			now,
 			heroName(bot),
 			hold.why,
@@ -321,7 +328,8 @@ local function logDecision(bot, now, hold, s, walk)
 			math.floor(s.threat or 0),
 			walk ~= nil and math.floor(walk) or -1,
 			walk ~= nil and walk / math.max(1, s.health or 1) or -1,
-			modeName(bot:GetActiveMode())
+			modeName(bot:GetActiveMode()),
+			type(s.graveLeft) == "number" and s.graveLeft or -1
 		)
 	)
 end

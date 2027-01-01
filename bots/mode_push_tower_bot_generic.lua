@@ -10,10 +10,21 @@ function GetDesire()
 	if ShouldSkipBotThink(bot) then
 		return 0
 	end
-	return StrengthPush.LaneDesire(bot, LANE_BOT, Push.GetPushDesire(bot, LANE_BOT))
+	-- After the strength floor (#12, game 314 13:22): no dive into five unseen enemies, no such push for a hurt bot
+	-- (bots/lib/systems/push_dive.lua).
+	return require(GetScriptDirectory() .. "/lib/systems/push_dive").DiveDesire(
+		bot,
+		LANE_BOT,
+		StrengthPush.LaneDesire(bot, LANE_BOT, Push.GetPushDesire(bot, LANE_BOT))
+	)
 end
 function Think()
 	if ShouldSkipBotThink(bot) then
+		return
+	end
+	-- A lone hurt enemy hero this bot kills first is chased before the push steps (#333, game 314 37:40;
+	-- bots/lib/systems/push_dive.lua).
+	if require(GetScriptDirectory() .. "/lib/systems/push_dive").ChaseThink(bot, LANE_BOT) then
 		return
 	end
 	Push.PushThink(bot, LANE_BOT)

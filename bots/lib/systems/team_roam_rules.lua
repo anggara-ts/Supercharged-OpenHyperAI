@@ -141,15 +141,23 @@ function Rules.OverlaySkipWhy(s)
 end
 
 -- Modes whose Think is ours (Lua) for every hero: the last-hit overlay can hold them while it owns a hit
--- (OhaCastGuard skips their Think). Defend, item, side shop, roam, defend ally and evasive maneuvers are Valve's
--- (no Think in our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and
--- wisdom shrine have a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- (OhaCastGuard skips their Think). Item, side shop, roam, defend ally and evasive maneuvers are Valve's (no Think in
+-- our files), and so is attack for the heroes not on Utils.BuggyHeroesDueToValveTooLazy. Lotus and wisdom shrine have
+-- a Lua Think that does not call the guard. Names as RoamStats.ModeName.
+-- #165 (games 306-318): the three defend modes have had our Think since #196 (mode_defend_tower_*_generic.lua, wrapped
+-- as DEFEND_TOWER_*_Think, so OhaCastGuard skips it), one day after this list called defend Valve's. Left out here, a
+-- snipe in defend still won team roam as a mode for one hit: team_roam:1.50(snipe) <> defend_tower_* 0.75 made ~210
+-- [SHy-FLIP] steps in those games, with 460 `snipe-path path=mode mode=defend_tower_*` lines. tower_deny_rules.lua
+-- already holds the defend modes.
 local HOLDABLE_MODES = {
 	laning = true,
 	farm = true,
 	push_tower_top = true,
 	push_tower_mid = true,
 	push_tower_bot = true,
+	defend_tower_top = true,
+	defend_tower_mid = true,
+	defend_tower_bot = true,
 	assemble = true,
 	rune = true,
 	secret_shop = true,
@@ -231,6 +239,58 @@ function Rules.SpecialUnitCap(desire, allies, enemies, retreatDesire, exempt)
 		return cap, true
 	end
 	return desire, false
+end
+
+-- Diagnostic (#410, game 126 t=2015): why the cap above did not cut a special unit that wins at SPECIAL_UNCUT_LOG_MIN or
+-- more with an enemy hero near. Huskar (hp 0.03) died in team_roam/1.00 on a Techies land mine (a mine in attack range
+-- is 1, at any HP) one frame after `special-unit-capped ... allies=2 enemies=3 retreat=0.98`; the same in games 265,
+-- 283, 296 and 307 (team_roam/1.00 at death, a capped mine line 0-3 s before). The cap stays off in four cases, and the
+-- logs do not tell which one won: "exempt" (serpent ward escape, nearly dead Tombstone), "retreat-unknown" (retreat's
+-- desire older than 1 s), "retreat-zero" (retreat published 0, e.g. while hold_still.lua stands the bot still: game 265
+-- Naga Siren, `[SHy-HOLDSTILL] why=rupture act=stand` at t=3650, died t=3651) and "even" (team roam counts as many of
+-- ours: allies within 2200, enemies within 2000, and the desire beats retreat). nil: none of these (cut, or under
+-- retreat). final: after the cap and team roam's own cut (adjustDesire); the rest as for SpecialUnitCap. Log only.
+Rules.SPECIAL_UNCUT_LOG_MIN = 0.9
+function Rules.SpecialUnitUncutWhy(final, allies, enemies, retreatDesire, exempt)
+	if (final or 0) < Rules.SPECIAL_UNCUT_LOG_MIN or (enemies or 0) < 1 then
+		return nil
+	end
+	if exempt then
+		return "exempt"
+	end
+	if retreatDesire == nil then
+		return "retreat-unknown"
+	end
+	if retreatDesire <= 0 then
+		return "retreat-zero"
+	end
+	if allies >= enemies and final > retreatDesire then
+		return "even"
+	end
+	return nil
+end
+
+-- An enemy ward (bot._specialUnitWhy == "ward": the deward pick or its fallback) in team roam (#165, game 276
+-- 29:21-29:25): the ward's 0.95-1.25 used to skip the HP remap that every special unit under 0.95 gets, and the
+-- outnumbered cap above let it through at 4 v 4, so Techies (hp 0.13-0.30, retreat 0.70) went retreat -> team roam
+-- 1.15 on a Dire sentry and died; Io the same second. Now a ward is 0 while retreat wants WARD_RETREAT_OFF or more,
+-- and otherwise always takes the HP remap (hp 0.1 -> 0, hp 0.8 and up -> the full desire). Returns the desire and
+-- why it is 0 ("retreat" | "low-hp") or nil. retreatDesire: retreat's last desire (nil when unknown).
+-- WARD_RETREAT_OFF is a choice (BOT_MODE_DESIRE_MODERATE), under the 0.70 Techies' retreat read at t=1761.
+Rules.WARD_RETREAT_OFF = 0.5
+Rules.WARD_HP_ZERO = 0.1
+Rules.WARD_HP_FULL = 0.8
+function Rules.WardDesire(desire, hp, retreatDesire)
+	if retreatDesire ~= nil and retreatDesire >= Rules.WARD_RETREAT_OFF then
+		return 0, "retreat"
+	end
+	local scale = ((hp or 0) - Rules.WARD_HP_ZERO) / (Rules.WARD_HP_FULL - Rules.WARD_HP_ZERO)
+	scale = math.max(0, math.min(1, scale))
+	local scaled = (desire or 0) * scale
+	if scaled <= 0 then
+		return 0, "low-hp"
+	end
+	return scaled, nil
 end
 
 -- Which special units the outnumbered cap above leaves alone, or nil to cap. specialWhy: bot._specialUnitWhy;

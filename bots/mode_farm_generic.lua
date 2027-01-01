@@ -23,6 +23,9 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 -- #333: the team's wave watch (one bot goes to an enemy wave walking to our T1/T2), on FarmMode: no new chunk local.
 FarmMode.WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+-- #116: the bot's Madstone estimate (camp clears) and the lane slack while it still needs Madstone; on FarmMode too.
+FarmMode.Madstone = require(GetScriptDirectory() .. "/lib/systems/madstone")
+FarmMode.MadstoneRules = require(GetScriptDirectory() .. "/lib/systems/madstone_rules")
 local radiantBaseLocation = Vector(-7174.000000, -6671.00000, 0.000000)
 local direBaseLocation = Vector(7023.000000, 6450.000000, 0.000000)
 local botName = bot:GetUnitName()
@@ -1060,11 +1063,22 @@ local function IdleFallback(rawDesire)
 	end
 	local activeMode = bot:GetActiveMode()
 	local activeDesire = bot:GetActiveModeDesire()
-	local fire, idleFor = FarmRules.IdleStep(idleState, now, activeDesire, IdleBusy())
+	-- #140 (game 092, Puck at 23% HP): a hurt bot with no heal running fires after 3s and walks to our fountain.
+	local hp = Fu.GetHP(bot)
+	local lowHp = FarmRules.IdleLowHp(hp, hp < FarmRules.IDLE_LOW_HP and FarmMode.IdleHealing())
+	local fire, idleFor = FarmRules.IdleStep(idleState, now, activeDesire, IdleBusy(), nil, FarmRules.IdleAfter(lowHp))
 	if not fire then
 		return nil
 	end
-	local to, kind, camp = IdleTarget()
+	local to, kind, camp = nil, nil, nil
+	if lowHp then
+		local fountain = Fu.GetTeamFountain()
+		if fountain ~= nil and GetUnitToLocationDistance(bot, fountain) > FarmRules.IDLE_ARRIVE then
+			to, kind = fountain, "fountain"
+		end
+	else
+		to, kind, camp = IdleTarget()
+	end
 	if to == nil then
 		-- Nowhere better to go: start the 10s over.
 		idleState.since = now
@@ -1078,7 +1092,7 @@ local function IdleFallback(rawDesire)
 	pcall(
 		print,
 		string.format(
-			"[SHy-IDLE] t=%.0f %s best=%s:%.2f second=%s for=%.0f then=%s to=%.0f,%.0f dist=%d",
+			"[SHy-IDLE] t=%.0f %s best=%s:%.2f second=%s for=%.0f then=%s to=%.0f,%.0f dist=%d hp=%.2f rt=%s",
 			now,
 			ShortName(bot),
 			ModeName(activeMode),
@@ -1088,10 +1102,22 @@ local function IdleFallback(rawDesire)
 			kind,
 			to.x,
 			to.y,
-			math.floor(GetUnitToLocationDistance(bot, to))
+			math.floor(GetUnitToLocationDistance(bot, to)),
+			hp,
+			tostring(bot._retreatLineNow or "-")
 		)
 	)
 	return IDLE_FALLBACK_DESIRE
+end
+-- A heal that is running (FarmRules.IdleLowHp: a hurt bot healing this way is not sent home). Asked only under
+-- FarmRules.IDLE_LOW_HP, once per farm think.
+function FarmMode.IdleHealing()
+	return bot:HasModifier("modifier_flask_healing")
+		or bot:HasModifier("modifier_tango_heal")
+		or bot:HasModifier("modifier_bottle_regeneration")
+		or bot:HasModifier("modifier_item_urn_heal")
+		or bot:HasModifier("modifier_item_spirit_vessel_heal")
+		or bot:HasModifier("modifier_fountain_aura_buff")
 end
 -- #165: [SHy-FARM] defend-ping-leave / defend-ping-stay, each at most every 10s per bot (own throttle, not FarmLog's).
 -- exit= is farm's own exit this think for another reason than the call (e.g. mode_not_suitable_17): a stay line with
@@ -1192,6 +1218,10 @@ function GetDesire()
 	if orderCamp ~= nil then
 		SetPreferredCamp(orderCamp, "human-order")
 		return orderDesire
+	end
+	-- A human called this bot to the Tormentor (#222): no farming meanwhile.
+	if HumanOrders.TormentorCalled(bot) then
+		return 0
 	end
 	local ok, desire = pcall(GetDesireHelper)
 	if not ok then
@@ -2253,7 +2283,11 @@ function Think()
 		return
 	end
 	-- Idle fallback walk (IdleFallback) to a wave or the team; a camp target runs through the camp code below.
-	if idleHold ~= nil and idleHold.kind ~= "camp" and #bot:GetNearbyLaneCreeps(900, true) == 0 then
+	if
+		idleHold ~= nil
+		and idleHold.kind ~= "camp"
+		and (idleHold.kind == "fountain" or #bot:GetNearbyLaneCreeps(900, true) == 0)
+	then
 		bot:Action_MoveToLocation(idleHold.to)
 		return
 	end
@@ -2504,6 +2538,7 @@ function Think()
 				if now - bot._campEmptySince > 1.2 then
 					bot._campEmptySince = 0
 					bot._farmCommitKind = nil
+					FarmMode.MadstoneClear(preferredCamp)
 					Fu.Role["availableCampTable"] =
 						Fu.Site.UpdateAvailableCamp(bot, preferredCamp, Fu.Role["availableCampTable"])
 					availableCamps = FilterCamps(Fu.Role["availableCampTable"])
@@ -2798,15 +2833,36 @@ function FarmMode.LaneOverCamp(lane, loc)
 	end
 	local waveDist = GetUnitToLocationDistance(bot, loc)
 	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
-	if
-		not Rules.PreferLaneOverCamp({
-			creeps = creeps,
-			allyOn = FarmMode.AllyOnSpot(loc, 1200),
-			waveDist = waveDist,
-			campDist = campDist,
-			finishing = finishing,
-		})
-	then
+	-- #116: while the bot still needs Madstone for the open neutral tier, a wave past LANE_NEAR has less slack over
+	-- the camp (MadstoneRules.LaneSlack); a wave within LANE_NEAR still wins.
+	local need, cost = FarmMode.Madstone.Need(bot)
+	local laneRead = {
+		creeps = creeps,
+		allyOn = FarmMode.AllyOnSpot(loc, 1200),
+		waveDist = waveDist,
+		campDist = campDist,
+		finishing = finishing,
+		slack = FarmMode.MadstoneRules.LaneSlack(Rules.LANE_SLACK, need, cost),
+	}
+	if not Rules.PreferLaneOverCamp(laneRead) then
+		laneRead.slack = nil
+		if Rules.PreferLaneOverCamp(laneRead) and now >= (bot._madstonePickLogAt or -999) then
+			-- The plain rule would have taken the wave: the Madstone need kept the camp.
+			bot._madstonePickLogAt = now + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s madstone-pick kind=camp-over-lane need=%d cost=%d wave=%d camp=%s creeps=%d",
+					now,
+					ShortName(bot),
+					need,
+					cost or 0,
+					math.floor(waveDist),
+					campDist ~= nil and tostring(math.floor(campDist)) or "none",
+					creeps
+				)
+			)
+		end
 		return false
 	end
 	read.waveDist, read.campDist = waveDist, campDist
@@ -3049,6 +3105,16 @@ function FarmMode.NoteCamp(campLoc, creeps)
 	end
 	v.n, v.hp, v.maxHp, v.at = n, hp, maxHp, DotaTime()
 	v.why, v.modeEndAt, v.nextMode, v.exit = nil, nil, nil, nil
+end
+-- #116: farm's Think found its camp empty (the cleared path). Counted as this bot's clear only when the bot's camp
+-- visit for that camp saw neutrals there (FarmMode.NoteCamp opens a visit only within 600 with neutrals left), once.
+function FarmMode.MadstoneClear(camp)
+	local v = FarmMode.visit
+	if camp == nil or v == nil or v.key ~= CampKey(camp) or v.madstone then
+		return
+	end
+	v.madstone = true
+	FarmMode.Madstone.OnClear(bot, camp.cattr ~= nil and camp.cattr.type or nil)
 end
 function FarmMode.NoteCampChange(fromKey, toKey, why)
 	local v = FarmMode.visit

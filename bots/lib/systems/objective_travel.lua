@@ -55,6 +55,10 @@ local function TpSpot(loc)
 	return best, bestD
 end
 
+-- The TP item to cast: a ready TP scroll, or Boots of Travel only while they are not passive. In 7.42 both boots are
+-- passive (items.txt: item_travel_boots / item_travel_boots_2 "AbilityBehavior" "DOTA_ABILITY_BEHAVIOR_PASSIVE";
+-- boots 2 gives the scroll tp_channel_time 2), yet IsFullyCastable reads true on them: game 341 t=2295-2322 an order
+-- TP with the scroll on cooldown cast Invoker's boots 176 times ("Passive abilities cannot be cast", #684).
 local function TpItem(unit)
 	for _, slot in ipairs({ 15, 0, 1, 2, 3, 4, 5 }) do
 		local ok, item = pcall(function()
@@ -63,7 +67,7 @@ local function TpItem(unit)
 		if ok and item ~= nil then
 			local name = item:GetName()
 			if name == "item_tpscroll" or name == "item_travel_boots" or name == "item_travel_boots_2" then
-				if item:IsFullyCastable() then
+				if not item:IsPassive() and item:IsFullyCastable() then
 					return item
 				end
 			end
@@ -71,6 +75,21 @@ local function TpItem(unit)
 	end
 	return nil
 end
+ObjectiveTravel.TpItem = TpItem
+
+-- Does unit hold Boots of Travel 2 (its passive gives the TP scroll a 2 s channel)?
+local function HoldsTravelBoots2(unit)
+	for _, slot in ipairs({ 0, 1, 2, 3, 4, 5 }) do
+		local ok, item = pcall(function()
+			return unit:GetItemInSlot(slot)
+		end)
+		if ok and item ~= nil and item:GetName() == "item_travel_boots_2" then
+			return true
+		end
+	end
+	return false
+end
+ObjectiveTravel.HoldsTravelBoots2 = HoldsTravelBoots2
 
 local gates = nil
 local function Gates()
@@ -129,9 +148,11 @@ function ObjectiveTravel.Best(unit, loc)
 	if tp ~= nil then
 		local towerLoc, towerToTarget = TpSpot(loc)
 		if towerLoc ~= nil and Dist(here, towerLoc) > 2500 then
-			-- Boots of Travel 2 channel 2s, the scroll and Boots of Travel 1 3s (7.42 items.txt: item_travel_boots_2
-			-- tp_channel_time 2; bots/lib/systems/concoction_rules.lua cites the same).
-			local channel = tp:GetName() == "item_travel_boots_2" and BOT2_CHANNEL or TP_CHANNEL
+			-- With Boots of Travel 2 held the TP channels 2s, otherwise 3s (7.42 items.txt: item_travel_boots_2
+			-- tp_channel_time 2; bots/lib/systems/concoction_rules.lua cites the same). The boots are passive, so the item
+			-- cast is the scroll: the channel follows the boots held, not the item cast.
+			local channel = (tp:GetName() == "item_travel_boots_2" or HoldsTravelBoots2(unit)) and BOT2_CHANNEL
+				or TP_CHANNEL
 			local tpTime = channel + 1 + towerToTarget / speed
 			if tpTime + MIN_SAVED < best then
 				best, how, extra, spot = tpTime, "tp", tp, towerLoc
