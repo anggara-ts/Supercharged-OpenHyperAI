@@ -5164,11 +5164,25 @@ function Push.GetPushDesire(bot, lane)
 	end
 	-- A human's push order (#222, bots/lib/systems/human_orders.lua: `!push <lane>`, a ping on an enemy building or
 	-- its wave, of any ping type): before the level and lane checks below, which would refuse it.
-	local orderDesire = HumanOrders.PushDesire(bot, lane)
+	-- A request for the lane this bot pushes already is a floor: its own push desire stays when higher (game 276, t=2799:
+	-- an advantage push at 0.90 would drop to the request's 0.75; HumanOrders.PushDesire keepOwn, logged push-own).
+	local orderDesire, keepOwn = HumanOrders.PushDesire(bot, lane)
+	local orderFloor = nil
 	if orderDesire ~= nil then
 		NoteOrderLane(lane)
-		bot.pushDesire = orderDesire
-		return orderDesire
+		if not keepOwn or bot:GetLevel() < 6 then
+			bot.pushDesire = orderDesire
+			return orderDesire
+		end
+		orderFloor = orderDesire
+	end
+	-- A human's danger ping in the enemy base called its siege off, or a human called this bot to the Tormentor (#222,
+	-- game 253). The mark keeps the strength push (strength_push.lua Joins) from raising the lane again.
+	if orderFloor == nil and (HumanOrders.BaseHeld(bot, lane) or HumanOrders.TormentorCalled(bot)) then
+		bot._pushHeldAt = bot._pushHeldAt or {}
+		bot._pushHeldAt[lane] = DotaTime()
+		bot.pushDesire = 0
+		return BotModeDesire.None
 	end
 	if bot:GetLevel() < 6 then
 		return BotModeDesire.None
@@ -5210,6 +5224,10 @@ function Push.GetPushDesire(bot, lane)
 				tostring(lane)
 			)
 		)
+	end
+	if orderFloor ~= nil then
+		HumanOrders.NoteOwnPush(bot, lane, desire, orderFloor)
+		desire = math.max(desire, orderFloor)
 	end
 	-- Farm stays under a group push this bot was asked into (mode_farm_generic.lua reads it).
 	if bot._pushRaisedAt == now and desire >= 0.5 and not yielded then
