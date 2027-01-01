@@ -431,7 +431,7 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     game from the reads left on the engine then (the enemy tower's shot on a creep a bot denies, `last_hit_timing.lua`
     `TowerShotBefore`; the laning tower checks): all go through `Fu.TowerValues` now. Its one probe per tower,
     while the tower is seen, prints
-    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed=`.
+    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed= src=` (`rate`: the interval the scripts use, with the live speed; `speed`: the table's).
     Answered by games 243-395 (2839 lines): `GetAttackDamage` is the table's 90 / 172 on every line; `GetAttackSpeed` is
     `BaseAttackSpeed / 100` (1.100) on 2837, and `GetSecondsPerAttack` is `AttackRate / GetAttackSpeed` on all of them.
     The two others read a buffed speed: 1.450 (Ogre Magi's Bloodlust, `bonus_attack_speed 35` at level 1, targets
