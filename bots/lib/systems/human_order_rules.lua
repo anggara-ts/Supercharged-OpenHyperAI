@@ -874,6 +874,8 @@ end
 -- A bot's state for an order. `b`: alive, hp (0-1), retreating, inFight, losing, holdingBase, busy (the short name
 -- of an active mode above a request's desire, Rules.IsBusy, else nil).
 -- Returns ok, fight, losing, retreat, low-hp, dead, base or busy:<mode> (a request skips it; a forced order takes it).
+-- b.pushGroup: "pushgroup-<lane>" for a Tormentor request when the bot pushes in the group of 4+ the Tormentor call
+-- waits for (spread.lua Spread.PushGroupBusy; #518, 2027-01-01), else nil; it reads busy:pushgroup-<lane>.
 Rules.LOW_HP = 0.35
 function Rules.BotState(b)
 	if not b.alive then
@@ -887,6 +889,9 @@ function Rules.BotState(b)
 	end
 	if b.holdingBase then
 		return "base"
+	end
+	if b.pushGroup ~= nil then
+		return "busy:" .. tostring(b.pushGroup)
 	end
 	if b.inFight then
 		return b.losing and "losing" or "fight"
@@ -902,6 +907,11 @@ end
 -- ally) is a chase and backs off.
 function Rules.IsDefendState(state)
 	return type(state) == "string" and state:sub(1, 12) == "busy:defend-"
+end
+
+-- A pusher of the push group of 4+ the Tormentor call waits for (Rules.BotState's busy:pushgroup-<lane>).
+function Rules.IsPushGroupState(state)
+	return type(state) == "string" and state:sub(1, 15) == "busy:pushgroup-"
 end
 
 -- A single ping on an enemy hero at a tower the bots already defend (kinds gank, focus, chase). Its defenders counted as
@@ -958,7 +968,9 @@ end
 -- `leaveBase`: the bot is in the enemy base and a danger ping calls the siege off (Rules.CallsBaseOff): one that loses its
 -- fight there leaves at once, one that holds its own leaves after it.
 -- A Tormentor call needs the team, so a bot busy with a team call (push, farm, a Roshan gather) goes too, as for a
--- danger ping; a tower's defenders stay.
+-- danger ping; a tower's defenders stay, and so does a pusher of a push group of 4+ at an enemy building
+-- (busy:pushgroup-<lane>, Rules.IsPushGroupState; maintainer 2027-01-01 on #518: "a bot standing in a push group of 4
+-- or more at an enemy building skips the Tormentor call until the push finishes or breaks").
 function Rules.Answer(kind, state, atLane, chasing, defendsThere, leaveBase)
 	if state == "ok" or (defendsThere and Rules.IsDefendState(state)) then
 		return "obey"
@@ -968,7 +980,10 @@ function Rules.Answer(kind, state, atLane, chasing, defendsThere, leaveBase)
 	end
 	if (kind == "danger" or kind == "tormentor") and type(state) == "string" and state:sub(1, 5) == "busy:" then
 		-- A tower defence keeps defending (maintainer decision, 2026-12-23: "X-ping do not take off defend").
-		return Rules.IsDefendState(state) and "ignore" or "obey"
+		if Rules.IsDefendState(state) or (kind == "tormentor" and Rules.IsPushGroupState(state)) then
+			return "ignore"
+		end
+		return "obey"
 	end
 	if kind == "danger" and chasing and (state == "fight" or state == "losing") then
 		return "obey"
@@ -1523,6 +1538,8 @@ end
 Rules.BUSY_KEYS = {
 	roshan = "busy-roshan",
 	push = "busy-push",
+	-- A pusher of the push group the Tormentor call waits for (busy:pushgroup-<lane>): "Pushing <lane>".
+	pushgroup = "busy-push",
 	defend = "busy-defend",
 	farm = "busy-farm",
 	laning = "busy-laning",

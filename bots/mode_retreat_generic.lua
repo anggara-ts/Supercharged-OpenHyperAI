@@ -1816,6 +1816,13 @@ function GetDesireHelper()
 			return RetreatTag(142, BOT_MODE_DESIRE_NONE)
 		end
 	end
+	-- #518 after-cast leave (maintainer 2026-12-28): a hold-back follower whose group a big area spell caught leaves at
+	-- once when most of the caught allies died or the enemy has more heroes alive (spread.lua AfterCastStep,
+	-- [SHy-SPREAD] after-cast act=leave), above the attack mode's 0.95. Headless games 250-307: held out of 44 push
+	-- Echo Slams, Techies died 16 times within 12 s, mostly already in the retreat mode, with no team gain.
+	if bot._spreadLeaveUntil ~= nil and DotaTime() < bot._spreadLeaveUntil then
+		return RetreatTag(147, 0.98)
+	end
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,
 	-- 4 enemies near, stood idle in attack mode (0.95). 2+ enemy heroes within 1200 under 60% HP,
 	-- or 1 under 35%: retreat, above the attack mode.

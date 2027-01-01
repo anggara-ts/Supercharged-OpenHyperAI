@@ -318,6 +318,20 @@ function GetDesireHelper()
 			return BOT_MODE_DESIRE_NONE, why
 		end
 	end
+	-- Not while four or more of us push an enemy building (maintainer 2027-01-01 on #518; headless 347 t=2025: the call
+	-- took all four pushers from under the T2 and Echo Slam caught three of them as they came back): the whole team's
+	-- call waits, before the scout and the take, until the push ends or breaks (Spread.TormentorSkip). A wait, not a
+	-- decline: the acks start again after it. [SHy-TORMENTOR] skip why=push-group / skip-end.
+	X.Spread = X.Spread or require(GetScriptDirectory() .. "/lib/systems/spread")
+	if
+		X.Spread.TormentorSkip(
+			bot,
+			bot.tormentor_state == true or X.Rules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), bot.tormentor_kill_time)
+		)
+	then
+		X.RestartAcks()
+		return BOT_MODE_DESIRE_NONE, "push_group"
+	end
 	coreLevelSum = coreLevelSum / 3
 	supportLevelSum = supportLevelSum / 2
 	if supportLevelSum < 11 then
