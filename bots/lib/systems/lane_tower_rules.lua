@@ -1203,7 +1203,10 @@ end
 --   (ex, ey)   tower -> the enemy fountain (nil: no fountain rule)
 --   away       optional { x =, y = } offset straight away from the tower, the last candidate when no lane is near
 --   floor      optional: every walk's closest point must stay farther than this from the tower (a bot past the
---              reach: the reach, the 12-28 rule)
+--              reach: the reach, the 12-28 rule). With a floor the dip limit is GLYPH_STEP_DIP for every kind
+--              (decision D10, goodnight 2027-01-02): past the reach nothing is lost by refusing a dip, and a
+--              dropped pick falls to another candidate or to pick=stay. Inside the reach it stays GLYPH_ESCAPE_DIP
+--              (the 4 inside picks over 50 in games 369-413 were all blocked, 3 with only 2 candidates).
 -- Returns a list of { x =, y =, kind =, forward = }.
 function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floor)
 	local out = {}
@@ -1220,7 +1223,8 @@ function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floo
 			return
 		end
 		local _, minDist = LaneTowerRules.GlyphWalkExit(ax, ay, point.x, point.y, nil)
-		if minDist < dist - LaneTowerRules.GLYPH_ESCAPE_DIP or (type(floor) == "number" and minDist <= floor) then
+		local dipLimit = type(floor) == "number" and LaneTowerRules.GLYPH_STEP_DIP or LaneTowerRules.GLYPH_ESCAPE_DIP
+		if minDist < dist - dipLimit or (type(floor) == "number" and minDist <= floor) then
 			return
 		end
 		if forward ~= true and not LaneTowerRules.GlyphFountainOk(ax, ay, point.x, point.y, ex, ey) then

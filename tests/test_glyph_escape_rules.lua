@@ -229,3 +229,24 @@ T.test("tower hold: the retreat's hold counts while its timer runs (decision D5)
 	T.ok(not R.TowerHoldOn({ tower = tower, untilTime = 10, finish = true }, tower, 5), "in its finish")
 	T.ok(not R.TowerHoldOn(nil, tower, 5), "no hold")
 end)
+
+T.test("glyph escape: past the reach a lane walk dips at most 25, inside up to 100 (decision D10)", function()
+	local R = rules()
+	-- The bot 1000 out, past the reach 868. The walk to (1000, 600) comes to about 928: still past the reach, but 72
+	-- nearer the tower than the bot.
+	local _, minDist = R.GlyphWalkExit(0, 1000, 1000, 600, nil)
+	T.ok(
+		minDist > 868 and 1000 - minDist > 25 and 1000 - minDist < 100,
+		"the geometry: a dip of about 72 past the reach"
+	)
+	local point = { { x = 1000, y = 600, kind = "back-out" } }
+	T.eq(#R.GlyphEscapeCandidates(0, 1000, point, nil, nil, nil, 868), 0, "past the reach: a dip over 25 is dropped")
+	T.eq(
+		kinds(R.GlyphEscapeCandidates(0, 1000, point, nil, nil, nil, nil)),
+		"back-out",
+		"inside rules: 100 still holds"
+	)
+	-- A dip under 25 past the reach is kept (the walk to (1000, 800) comes to about 980).
+	local small = { { x = 1000, y = 800, kind = "back-far" } }
+	T.eq(kinds(R.GlyphEscapeCandidates(0, 1000, small, nil, nil, nil, 868)), "back-far", "a dip of about 20: kept")
+end)

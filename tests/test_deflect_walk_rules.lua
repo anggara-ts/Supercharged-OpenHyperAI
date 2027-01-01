@@ -442,6 +442,8 @@ T.test("glyph walk-out smoke: past the tower the walk-out goes forward along the
 	Usage.LeaveGlyphedTower()
 	T.eq(countPrinted("glyph-leave-end"), 1, "the end line")
 	T.eq(countPrinted("stayIn=0 switches=3 escMissed=0 escOut=no"), 1, "no hold inside, three switches, never out")
+	-- Decision D10: the end line carries the last pick's planned dip and walk (the step300 walk along the lane line).
+	T.eq(countPrinted("escOut=no planDip=0 walk=clear"), 1, "the last pick: no planned dip, a clear walk")
 end)
 
 -- #297 item 30 (game 369 t=1920: Kunkka about 440 off the lane past the Dire bot T2 took the 200 step from his spot on

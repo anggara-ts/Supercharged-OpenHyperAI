@@ -14917,6 +14917,9 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	GlyphLeave.goalPathed = false
 	GlyphLeave.goalMinDist = math.sqrt(ax * ax + ay * ay)
 	GlyphLeave.goalExit = exitLen or 0
+	-- The pick's planned dip and walk, for glyph-leave-end (decision D10: a fall along the plan or off it).
+	local planDip = math.floor(math.sqrt(ax * ax + ay * ay) - (walkMin or math.sqrt(ax * ax + ay * ay)) + 0.5)
+	GlyphLeave.goalPlanDip, GlyphLeave.goalWalk = planDip, tostring(walk)
 	pcall(
 		print,
 		string.format(
@@ -14947,7 +14950,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			math.floor(math.sqrt(pick.x * pick.x + pick.y * pick.y) - math.sqrt(ax * ax + ay * ay) + 0.5),
 			-- planDip=: how much nearer the tower than the bot the straight walk comes (its closest point); step=yes
 			-- for a short lane step (item 30: at most GLYPH_STEP_DIP).
-			math.floor(math.sqrt(ax * ax + ay * ay) - (walkMin or math.sqrt(ax * ax + ay * ay)) + 0.5),
+			planDip,
 			string.find(pick.kind or "", "-step", 1, true) ~= nil and "yes" or "no",
 			#walks > 0 and table.concat(walks, ",") or "-"
 		)
@@ -15159,6 +15162,7 @@ function GlyphLeave.NoteGoal(hold, goal)
 		hold.progress = nil
 		hold.stalls = math.max(hold.stalls or 0, 2)
 		hold.escSwitches = (hold.escSwitches or 0) + 1
+		hold.escPlanDip, hold.escWalk = GlyphLeave.goalPlanDip, GlyphLeave.goalWalk
 		-- The first pick's time and dist (escOut=short on glyph-leave-end, item 33).
 		if hold.escAt == nil then
 			hold.escAt = DotaTime()
@@ -15991,6 +15995,9 @@ function GlyphLeave.EndHold(why, dist)
 			why ~= "death" and bot:GetCurrentMovementSpeed() or nil
 		)
 		latchTail = latchTail .. " escOut=" .. escOut
+		-- The last escape pick's planned dip and walk (decision D10).
+		latchTail = latchTail
+			.. string.format(" planDip=%d walk=%s", hold.escPlanDip or 0, tostring(hold.escWalk or "-"))
 	end
 	local endX, endY = hold.lastX, hold.lastY
 	if why ~= "death" or endX == nil then
