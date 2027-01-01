@@ -165,17 +165,18 @@ if (curve) {
 			o.lights++;
 		}
 	}
+	// a second in which every frame carries a tick has no light frame: it stays in, its light time is left out
 	const seconds = [...bySecond.values()]
-		.filter((o) => o.ticks >= 25 && o.lights > 0)
+		.filter((o) => o.ticks >= 25)
 		.map((o) => ({
 			s: o.s,
 			fps: o.fps,
 			tick: o.tick / o.ticks,
 			last: o.last / o.ticks,
-			light: o.light / o.lights,
+			light: o.lights ? o.light / o.lights : NaN,
 			gpu: o.gpu / o.fps,
 		}));
-	const avg = (rows, key) => mean(rows.map((r) => r[key]));
+	const avg = (rows, key) => mean(rows.map((r) => r[key]).filter((x) => isFinite(x)));
 	const signed = (x, digits) => (x >= 0 ? "+" : "") + x.toFixed(digits);
 
 	console.log("\nFPS by the tick-frame CPU time of the second (bins of 15 seconds or more)");
@@ -238,7 +239,12 @@ if (curve) {
 	for (let mark = 600; mark + 100 <= lastSecond; mark += 600) {
 		const before = span(mark - 100, mark - 10);
 		const after = span(mark + 10, mark + 100);
-		if (before.length < 60 || after.length < 60) continue;
+		if (before.length < 60 || after.length < 60) {
+			console.log(
+				`  ${String(mark / 60).padStart(3)}:00  not read: ${before.length} and ${after.length} of 90 seconds in focus`
+			);
+			continue;
+		}
 		const step = { tick: avg(after, "tick") - avg(before, "tick"), fps: avg(after, "fps") - avg(before, "fps") };
 		steps.push(step);
 		console.log(
