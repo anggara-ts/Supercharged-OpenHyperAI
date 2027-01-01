@@ -13,7 +13,7 @@ local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_u
 --   the cheap test comes first: the range before Fu.CanBeAttacked in the main loop, the ward's name before it in the
 --   deward fallback (the same tests joined by "and", in another order).
 -- Measured against the old code with the A/B harness in 15 headless games with two lineups: 0.05 to 0.10 ms less per
--- team frame, faster in every read; this form (with the modifier units) in the last three: 0.050 and 0.075 ms (issue
+-- team frame, faster in every read; this form (with the modifier units) in the last three: 0.052 and 0.069 ms (issue
 -- 543, rounds 3 to 6).
 -- No decision changes (tests/test_special_units_scan.lua: the short list against every enemy unit, in 13 scenes).
 -- One field differs: after a desire of 0, bot.special_unit_target is nil or a unit of the short list, where the old
