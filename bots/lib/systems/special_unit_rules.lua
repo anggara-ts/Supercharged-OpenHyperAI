@@ -178,4 +178,20 @@ function SpecialUnitRules.CloudDesire(base, o)
 	return desire, why, cut
 end
 
+-- A Techies land mine (#410; maintainer, 2026-12-29: "remove the +200 range mine attack, and keep the desire 1. melee
+-- hero need to walk and the mine could have blown before hit. the mine damage is quite big so we need to destroy it
+-- when possible"). Game data (npc_dota_hero_techies.txt, techies_land_mines; GameValues: radius 500): radius 500,
+-- activation_delay 1, damage 400/550/700 (magical), proximity_threshold 1.0; npc_units.txt npc_dota_techies_land_mine:
+-- StatusHealth 4, tooltip_health_pips 1 (one hit kills it). A hero that walks within 500 starts the 1 s fuse, and a melee
+-- hero still has to cross most of that 500 before its first hit, so the mine blows first. Before: 1 within attack
+-- range, 0-0.96 by HP within attack range + 200, and farther 0-0.9 with no enemy hero near or 0-0.7 at even counts; all
+-- but the first walked the bot onto the mine. Now: MINE_DESIRE within the bot's own attack range, else 0 (no walk).
+SpecialUnitRules.MINE_DESIRE = 1
+function SpecialUnitRules.MineDesire(dist, attackRange)
+	if dist ~= nil and attackRange ~= nil and dist <= attackRange then
+		return SpecialUnitRules.MINE_DESIRE
+	end
+	return 0
+end
+
 return SpecialUnitRules

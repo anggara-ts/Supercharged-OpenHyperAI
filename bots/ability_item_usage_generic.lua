@@ -85,6 +85,20 @@ local function LogHumanPing()
 		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
 	))
 end
+-- Does the heavy part of the item think wait this frame (#671)? `last` is the game time of its last run, nil before
+-- the first. The game clock is not monotonic: it runs up to 0 while the heroes are picked and steps back to -90 when
+-- the pre-game starts, so a stamp from the pick lies ahead of the clock until the horn. `now - last < interval` was
+-- then true on every frame, also with interval 0 (no attack target), and no bot used an item or a hero spell through
+-- the item think before the horn. A stamp ahead of the clock counts as no stamp. Returns waits, clockBack.
+function Usage.HeavyThinkWaits(now, last, interval)
+	if last == nil then
+		return false, false
+	end
+	if last > now then
+		return false, true
+	end
+	return now - last < interval, false
+end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
 local function ShouldThrottleHeavyThink()
@@ -99,16 +113,34 @@ local function ShouldThrottleHeavyThink()
 		and tgt:IsAlive()
 		and not tgt:IsInvulnerable()
 		and GetUnitToUnitDistance(bot, tgt) <= 1600
-	local urgent = not locked
-		or bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
+	-- Calm frames (#543): a bot that is not in danger and sees no enemy hero within 1600 waits like a locked one, also
+	-- with no attack target or with a creep hitting it (Usage.HeavyThinkCalm). The state is read on every tick, so
+	-- the heavy part runs on the tick a hero comes near, a hero or tower hits, or the health drops below 45%.
+	local danger = bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
 		or bot:WasRecentlyDamagedByAnyHero(1.2)
 		or bot:WasRecentlyDamagedByTower(1.2)
-		or bot:WasRecentlyDamagedByCreep(1.0)
+	local unlocked = not locked or bot:WasRecentlyDamagedByCreep(1.0)
+	local calm = not danger and unlocked and Usage.HeavyThinkCalm(bot)
+	bot._heavyThinkCalm = calm
+	local urgent = danger or (unlocked and not calm)
 	-- Urgent / no target: every tick. Locked & safe: every ~3 ticks * ThinkLess.
 	local interval = urgent and 0 or (0.033 * 3 * math.max(1, thinkLess))
-	local last = bot._ohaHeavyThinkAt or -100
-	if now - last < interval then
+	local last = bot._ohaHeavyThinkAt
+	local waits, clockBack = Usage.HeavyThinkWaits(now, last, interval)
+	if waits then
 		return true
+	end
+	if clockBack then
+		-- Once per clock step: the stamp is set to `now` below (#671).
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think clock-back stamp=%.1f now=%.1f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				last,
+				now
+			)
+		)
 	end
 	bot._ohaHeavyThinkAt = now
 	return false
@@ -2201,6 +2233,32 @@ function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
 	end
 	return true
 end
+-- No farm TP while the bot answers a human order (#684; maintainer, 2026-12-31: "yes" to the default; game 341 t=2292:
+-- Invoker on the way to a Tormentor order, `tpscroll why=飞鞋带线 targetLane=bot` took him to the bottom T2 and the
+-- order gave up). Called last in each farm TP's condition, so it logs only a TP it stops. Line (once per 10s per bot):
+-- [SHy-TP] tp-skip why=order reason= id= kind=.
+function Usage.FarmTpOrderSkip(unit, reason)
+	local order = require(GetScriptDirectory() .. "/lib/systems/human_orders").Responding(unit)
+	if order == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpOrderLogAt or -999) then
+		unit._farmTpOrderLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=order reason=%s id=%s kind=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(order.id),
+				tostring(order.kind)
+			)
+		)
+	end
+	return true
+end
 -- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
 -- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
 -- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
@@ -2226,6 +2284,70 @@ function Usage.FarmTpWindowSkip(unit, reason)
 		)
 	end
 	return true
+end
+-- Calm frames of the item think (#543). In four headless games of 2026-12-30, 64 to 70% of a bot's item thinks had
+-- no attack target, no enemy hero within 1600 and no hero or tower damage, and they held three quarters of the heavy
+-- part's time (item rules, hero spells, last stand, dispel). ShouldThrottleHeavyThink runs the heavy part on every
+-- third tick in those frames, as it does behind a locked target. True when the unit sees no enemy hero within 1600;
+-- the caller has already ruled out danger (low health, a hero or tower hit).
+function Usage.HeavyThinkCalm(unit)
+	local foes = unit:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
+	return foes == nil or #foes == 0
+end
+-- Counts the item thinks at the heavy part's gate and passes `waits` through (#543). One line when a bot's first
+-- item think reaches the gate, then one per five game minutes:
+--   [SHy-THINK] t= <hero> heavy-think calm-rule=on|off thinkless=<Customize.ThinkLess>
+--   [SHy-THINK] t= <hero> heavy-think counts frames= ran= calm= calm-wait= locked-wait= secs=
+-- frames: thinks at the gate; ran: the heavy part ran; calm: calm frames (ran or waited); calm-wait / locked-wait:
+-- frames that waited as calm / behind a locked target.
+function Usage.NoteHeavyThink(unit, waits)
+	local now = DotaTime()
+	local stat = unit._heavyThinkStat
+	if stat == nil then
+		local thinkLess = tonumber(CustomLoader.ThinkLess) or 1
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think calm-rule=%s thinkless=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				thinkLess > 0 and "on" or "off",
+				tostring(thinkLess)
+			)
+		)
+	end
+	-- The clock steps back when the pre-game starts: the window starts again.
+	if stat == nil or now < stat.at then
+		stat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+		unit._heavyThinkStat = stat
+	end
+	stat.frames = stat.frames + 1
+	if unit._heavyThinkCalm then
+		stat.calm = stat.calm + 1
+	end
+	if not waits then
+		stat.ran = stat.ran + 1
+	elseif unit._heavyThinkCalm then
+		stat.calmWait = stat.calmWait + 1
+	else
+		stat.lockedWait = stat.lockedWait + 1
+	end
+	if now - stat.at >= 300 then
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think counts frames=%d ran=%d calm=%d calm-wait=%d locked-wait=%d secs=%.0f",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				stat.frames,
+				stat.ran,
+				stat.calm,
+				stat.calmWait,
+				stat.lockedWait,
+				now - stat.at
+			)
+		)
+		unit._heavyThinkStat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+	end
+	return waits
 end
 -- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
 -- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
@@ -3432,6 +3554,8 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 end
 -- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
 Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+-- Area initiators open into packed enemies when allies can follow (#228, the blink-hold branch below).
+Usage.AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 Usage.BLINK_ITEMS = {
 	item_blink = true,
 	item_overwhelming_blink = true,
@@ -3937,6 +4061,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 				end
 			else
+				-- (#228) An area initiator may still go in: 3+ enemy heroes in its spell's radius at the spot and 2+
+				-- allies who can follow within 3.5s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
+				local areaDesire, areaLocation = Usage.AreaOpen.BlinkOpen(bot, castRange, botTarget)
+				if areaDesire > 0 then
+					return areaDesire, areaLocation, "ground", nil
+				end
 				Usage.LogBlinkInitiate("blink-hold", 10, #alliesNearTarget, enemyCountNearTarget, weAreStronger)
 			end
 		end
@@ -8012,7 +8142,17 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
-		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
+		-- Not while our base needs the bot (#294, game 245 t=2004: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim).
+		-- The fountain TPs back to a lane (tower, front, safe front) are farm TPs too (#684, game 343 t=4160: Invoker
+		-- obeyed a Tormentor order at the fountain, dist=14051, and in the same second `tpscroll why=fountain TP out`
+		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown). Asked last, so it logs only a
+		-- TP it stops.
+		if
+			fountainTpLocation ~= nil
+			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not require(GetScriptDirectory() .. "/lib/systems/defend").FountainTpHold(bot, fountainTpLocation)
+			and not Usage.FarmTpOrderSkip(bot, "fountain-out")
+		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
 			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
@@ -8670,6 +8810,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if tpLocation ~= nil and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "farm") then
 			tpLocation = nil
 		end
+		if tpLocation ~= nil and Usage.FarmTpOrderSkip(bot, "fountain-farm") then
+			tpLocation = nil
+		end
 		if tpLocation ~= nil then
 			hEffectTarget = tpLocation
 			castReason = "出去发育"
@@ -8716,6 +8859,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
 					and #alliesNearLane == 0
 					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+					and not Usage.FarmTpOrderSkip(bot, "boots-lane")
 				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
@@ -8739,6 +8883,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
 				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
+				and not Usage.FarmTpOrderSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
@@ -9799,9 +9944,16 @@ function Usage.TpReachInput(TpHoldRules, chan)
 			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= TpHoldRules.REACH_UNSEEN then
 				local dist = GetUnitToLocationDistance(bot, seen.location)
 				if dist <= scan then
-					local known = seenCache[pid] or {}
+					local known = seenCache[pid]
+					if known == nil or known.name == nil then
+						-- #317: a chaser never seen in sight gets his picked hero's name, read once per player.
+						local okName, selected = pcall(GetSelectedHeroName, pid)
+						known = known or {}
+						known.name = TpHoldRules.ChaserName(known.name, okName and selected or nil, pid)
+						seenCache[pid] = known
+					end
 					chasers[#chasers + 1] = {
-						name = known.name or ("pid" .. tostring(pid)),
+						name = known.name,
 						dist = dist,
 						speed = known.speed,
 						range = known.range,
@@ -9953,6 +10105,8 @@ do
 		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
+		-- #317: what the burst and reach checks read, for the tp-after-skip line below.
+		local burstRead, reachInput = nil, nil
 		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
 		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
 		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
@@ -10020,6 +10174,7 @@ do
 			local regen = bot:GetHealthRegen() or 0
 			local burstDies, burstTtd =
 				TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)
+			burstRead = string.format("%d/%.0f", hitting, burst)
 			if burstDies then
 				dies, ttd, skipWhy = true, burstTtd, "burst"
 				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
@@ -10036,6 +10191,7 @@ do
 				reachChan = itemChan
 			end
 			local input = Usage.TpReachInput(TpHoldRules, reachChan)
+			reachInput = input
 			local plan = TpHoldRules.ReachPlan(input)
 			if plan ~= nil then
 				dies, skipWhy = true, "reach"
@@ -10061,6 +10217,32 @@ do
 			end
 		end
 		if not dies then
+			-- #317 diagnostic (games 300 and 308): a retreat TP let through within DIES_HOLD seconds of a skip (a reach
+			-- skip read again, or a dies hold that ran out) prints what the gate read now, so a death in the channel
+			-- after it names the input: burst= hitters/damage over the channel ("-": HP above BURST_HP, not read), and
+			-- the chaser who reaches the bot first with the rule that let him out (TpHoldRules.ReachSummary). Only after
+			-- a skip, at most every 2s.
+			local skipAgo = now - (bot._tpLastSkipAt or -999)
+			if skipAgo <= TpHoldRules.DIES_HOLD and now >= (bot._tpAfterSkipLogAt or -999) then
+				bot._tpAfterSkipLogAt = now + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s why=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						tostring(bot._tpLastSkipWhy),
+						skipAgo,
+						tostring(castReason),
+						TpHoldRules.ReasonWhy(castReason),
+						Fu.GetHP(bot),
+						rate or 0,
+						ttd or -1,
+						burstRead or "-",
+						TpHoldRules.ReachSummary(reachInput)
+					)
+				)
+			end
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
@@ -10085,6 +10267,8 @@ do
 				)
 			)
 		end
+		-- For the tp-after-skip diagnostic above (every skip, logged or not).
+		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
 		return BOT_ACTION_DESIRE_NONE
 	end
 end
@@ -17770,7 +17954,7 @@ function ItemUsageThink()
 		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
-	if ShouldThrottleHeavyThink() then
+	if Usage.NoteHeavyThink(bot, ShouldThrottleHeavyThink()) then
 		_perfDone()
 		return
 	end
@@ -18057,10 +18241,11 @@ function Usage.SaveBuffLeft()
 	return Fu.SaveBuffLeft(bot)
 end
 -- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
--- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+-- retreating when the buff landed (Fu.SaveLandingLeaving: the note retreat's desire takes, or taken here on the landing
+-- think; game 320 t=2241 beastmaster printed `tp-skip why=grave-fight` there before the note existed).
 function Usage.GraveLeaving()
 	local selfCast = (bot._graveUntil or -999) > DotaTime()
-	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	local leaving = Fu.SaveLandingLeaving(bot)
 	return selfCast, leaving
 end
 function Usage.LeavesUnderSave()

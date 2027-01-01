@@ -1,5 +1,6 @@
 -- Pure rules for the laning harass (#71). No API calls: the laning mode passes plain numbers, so tests/ can check them.
 local LaneHarassRules = {}
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- Heroes with an attack range above this are ranged (the laning mode's own melee / ranged split: LastHitRisk and
 -- LaneStandOff use 326). Game files 7.42: the shortest ranged hero attacks are Luna 330, Morphling 350, Gyrocopter
@@ -373,11 +374,16 @@ end
 -- T2 gone, past 12:00), after the laning phase (ENGAGE_HOLD_UNTIL), under ENGAGE_END_HP (the engage ends why=retreat)
 -- or when the mode already wants more. The laning mode's 0.1 "hurt enemy near" yield is held over on purpose: the
 -- engage is hitting that hero, and the yield would hand him to the retreat mode as often as to the attack mode.
-function LaneHarassRules.HoldDesire(raw, time, hp)
+-- lanePhase: the bot's laning phase (#352: until a T1 of its lane falls, at most 15:00); nil: the clock (to
+-- ENGAGE_HOLD_UNTIL).
+function LaneHarassRules.HoldDesire(raw, time, hp, lanePhase)
 	if raw == nil or raw <= 0 then
 		return nil
 	end
-	if time > LaneHarassRules.ENGAGE_HOLD_UNTIL or hp < LaneHarassRules.ENGAGE_END_HP then
+	if
+		not LanePhaseRules.Or(lanePhase, time <= LaneHarassRules.ENGAGE_HOLD_UNTIL)
+		or hp < LaneHarassRules.ENGAGE_END_HP
+	then
 		return nil
 	end
 	if raw >= LaneHarassRules.ENGAGE_HOLD_DESIRE then

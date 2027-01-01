@@ -48,10 +48,10 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
-- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A script
-  finds `ability_lamp_use` only during Valve's own visit, close to the watcher (game 118: `lamp=nil` on
-  `native-enter` 600-900 away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200), so a
-  replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
+- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A bot has
+  no `ability_lamp_use` until Valve's mode has lit a watcher once (game 118: `lamp=nil` on `native-enter` 600-900
+  away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200; games 306-314: nil on each
+  bot's first `native-enter`, ok on every later one), so a replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
@@ -148,7 +148,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   changes is seen once `Stub.time` moves too (a frame is `1 / 30`).
 - **A performance change is measured in a game** (maintainer, 2026-11-25: "the lua may call fewer API but overall
   CPU usage (API engine vs Lua) should be measured"). Fewer engine calls are not proof. Neither is a timing with the
-  tests' stub (for #251 its interpreted and its compiled run gave opposite answers), and neither are two games, one
+  tests' stub (for #251 its interpreted and its compiled run gave opposite answers; the game runs the interpreter,
+  `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"), and neither are two games, one
   before and one after: two games of one build differ by 7% to 12% in script time (#153). Put the change behind a
   switch of the A/B harness (`PerfAb.Define` in `bots/dev/perf_ab.lua`; the steps are in
   `docs/MEASURING_PERFORMANCE.md`): it runs the change against the old code on neighbouring frames of one game, and
@@ -160,6 +161,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   - **An experiment does not stay.** Its `PerfAb.Define`, its switch tests and the code path that lost come out
     before the PR merges; a build that still has them is not merged, and `tools/export-bots.js` refuses to make a
     Workshop copy of it.
+- **The order of a tick and where its time goes** are in `docs/TICK_AND_PERFORMANCE.md`: the order the engine calls our
+  functions in (`ItemUsageThink` before the active mode's `Think`), what each gives back, and the performance
+  findings of #543. Read it before moving a rule between a think function and a `GetDesire`.
 - Bot chat stays short (maintainer, 2026-11-23): a line that narrates a decision ("Going for X", "Pushing top",
   "Defend mid", lotus / shrine) goes through `ChatRules.SayDecision` (`bots/lib/systems/chat_rules.lua`), which says
   it only while the team's `!chatty` chat mode is on. There is no `!debug` command (maintainer, 2026-11-24: "we

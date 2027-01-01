@@ -6,6 +6,7 @@
 -- then the wait spot at the end of the laning Think (the lane front less the stand-off) walked it back into the enemy
 -- wave: 28 step / end pairs for Templar Assassin alone.
 local NoWaveRules = {}
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- Our wave is "with" the enemy wave when one of our lane creeps is within this of one of the enemy creeps near the bot
 -- (lane_free_wave_rules.lua's OURS_RADIUS): measured from their wave, not from the bot, so a ranged hero standing back
@@ -288,16 +289,13 @@ end
 
 -- s: { active (a hold runs), since (seconds it has run), start (Decide ended a back-off at our tower this think: gone and
 -- why=tower), fresh (creeps of ours above HOLD_FRESH_HP within HOLD_WAVE_RADIUS of the bot), waveBack (Decide's why is
--- wave-back), towerUp (our lane T1 stands), time (DotaTime) }. Returns act ("start" | "keep" | "end" | nil) and why.
+-- wave-back), towerUp (our lane T1 stands), time (DotaTime), lanePhase (the bot's laning phase, #352; nil: the clock,
+-- to HOLD_END_TIME) }. Returns act ("start" | "keep" | "end" | nil) and why.
 function NoWaveRules.Hold(s)
 	local time = s.time or 0
+	local lanePhase = LanePhaseRules.Or(s.lanePhase, time <= NoWaveRules.HOLD_END_TIME)
 	if not s.active then
-		if
-			s.start
-			and s.towerUp
-			and time <= NoWaveRules.HOLD_END_TIME
-			and (s.fresh or 0) < NoWaveRules.HOLD_WAVE_MIN
-		then
+		if s.start and s.towerUp and lanePhase and (s.fresh or 0) < NoWaveRules.HOLD_WAVE_MIN then
 			return "start", "tower"
 		end
 		return nil
@@ -311,7 +309,7 @@ function NoWaveRules.Hold(s)
 	if s.waveBack then
 		return "end", "creep"
 	end
-	if (s.since or 0) >= NoWaveRules.HOLD_MAX or time > NoWaveRules.HOLD_END_TIME then
+	if (s.since or 0) >= NoWaveRules.HOLD_MAX or not lanePhase then
 		return "end", "time"
 	end
 	return "keep"
