@@ -1109,11 +1109,13 @@ function Think()
 	if Item.TryPickupRoshanDrop(bot) then
 		return
 	end
-	if require(GetScriptDirectory() .. "/lib/systems/horn_of_battle").TryPickup(bot) then
-		return
-	end
 	if isAvoidingTower and towerAvoidLocation ~= nil then
 		bot:Action_MoveToLocation(towerAvoidLocation + RandomVector(50))
+		return
+	end
+	-- #696: the horn on the ground, after the Roshan drop and the tower avoid (placed here so it sits apart from the
+	-- Roshan drop guard of #119).
+	if require(GetScriptDirectory() .. "/lib/systems/horn_of_battle").TryPickup(bot) then
 		return
 	end
 	if bot._bearFollowHero then
