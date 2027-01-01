@@ -148,6 +148,15 @@ T.test(
 	end
 )
 
+-- Game 383 (t=798, Ursa): a pin about 3000.7 from the creep printed gap=3000 (floored) and failed the `gap>3000` check;
+-- the rule itself needs more than PIN_DIST, so the line rounds the gap up.
+T.test("lane front: a pin just past PIN_DIST prints a gap over it", function()
+	local bot, Front, creeps, enemies = setup({ x = 3000.4, y = -3000 })
+	T.eq(select(2, Front.Get(bot, LANE_BOT, creeps, enemies)), true)
+	local line = printed("front-pinned act=start")
+	T.ok(line ~= nil and string.find(line, "gap=3001 ", 1, true) ~= nil, tostring(line))
+end)
+
 T.test("lane front: near the engine's front, or with another lane's creeps, the engine's front stays", function()
 	local bot, Front, creeps = setup({ x = 1000, y = -3000 })
 	local loc, pinned = Front.Get(bot, LANE_BOT, creeps)

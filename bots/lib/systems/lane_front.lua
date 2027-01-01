@@ -13,7 +13,8 @@
 -- enemy front).
 -- [SHy-LANE] t= <hero> front-pinned act=start|hold|end lane= engine=x,y creep=x,y gap= botDist= creeps= enemy= laneDist=
 --   secs=   start once per pin (a gap of 6 s with no front read starts a new one), hold every 15 s while it holds, end
---   once; gap: the engine's front to the nearest of our creeps, botDist: the bot to the creep front, creeps: our lane
+--   once; gap: the engine's front to the nearest of our creeps, rounded up (a pin needs more than PIN_DIST, so a
+--   start line never shows gap=3000; game 383's two were about 3000.7, floored), botDist: the bot to the creep front, creeps: our lane
 --   creeps near the bot, enemy: their live lane creeps near the bot (a pin needs 1 or more: maintainer, 2026-12-29; -1
 --   on an end line where they were not counted), laneDist: the creep front's distance
 --   from the lane path, secs: since the pin started
@@ -40,7 +41,7 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 			math.floor(engine.y),
 			creepLoc ~= nil and math.floor(creepLoc.x) or 0,
 			creepLoc ~= nil and math.floor(creepLoc.y) or 0,
-			gap ~= nil and math.floor(gap) or -1,
+			gap ~= nil and math.ceil(gap) or -1,
 			creepLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, creepLoc)) or -1,
 			creeps or 0,
 			enemyCount or -1,
