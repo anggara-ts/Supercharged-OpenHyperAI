@@ -3,33 +3,23 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
--- #543 MEASUREMENT (comes out before the PR merges): two ways to make the walks over the enemy unit list cheaper,
--- timed against the old code inside a game by the A/B harness ([SHy-AB] exp=special).
--- GetDesire walks GetUnitList(UNIT_LIST_ENEMIES), every enemy unit the team sees, four times and more per call: the
--- serpent ward check (once for the bot and once per ally within 1800), the deward fallback, the nearest Tombstone and
--- the main loop. The deward fallback and the main loop ask Fu.CanBeAttacked (some 15 engine calls) for every unit
--- before any cheaper test.
---   cheapfirst  the same walks with the cheap test first: in the main loop the range test before Fu.CanBeAttacked, in
---               the deward fallback the ward name before it. The same tests joined by "and", in another order.
---   onewalk     one walk per call keeps the valid units a rule of this file can pick, in the engine's order, and the
---               walks above go over that short list: the units a rule names (X.SPECIAL_NAME_PARTS) and, within the
---               main loop's 1600, the units a rule picks by a modifier (X.SPECIAL_MODIFIERS: an enemy's dominated or
---               persuaded creep has an ordinary creep name). The first build of this arm kept named units only, so
---               the rule for those creeps never ran in it (found 2027-01-01, before anything was kept).
--- Neither changes a decision (tests/test_special_units_scan.lua runs the old code against both). One field differs
--- with onewalk: after a desire of 0, bot.special_unit_target is nil or a named unit, where the old loop leaves the
--- last attackable unit in range. Nothing reads it then: mode_team_roam_generic.lua reads it behind
+-- The walks over the enemy unit list (#543). GetDesire used to walk GetUnitList(UNIT_LIST_ENEMIES), every enemy unit
+-- the team sees, four times and more per call (the serpent ward check for the bot and for every ally within 1800, the
+-- deward fallback, the nearest Tombstone, the main loop), and two of those walks asked Fu.CanBeAttacked (some 15
+-- engine calls) for every unit before any cheaper test. Now:
+--   one walk per call (X.SpecialCandidates) keeps the valid units a rule of this file can pick, in the engine's
+--   order, and the other walks go over that short list: the units a rule names (X.SPECIAL_NAME_PARTS) and, within the
+--   main loop's 1600, the units a rule picks by a modifier (X.SPECIAL_MODIFIERS);
+--   the cheap test comes first: the range before Fu.CanBeAttacked in the main loop, the ward's name before it in the
+--   deward fallback (the same tests joined by "and", in another order).
+-- Measured against the old code with the A/B harness in 15 headless games with two lineups: 0.05 to 0.10 ms less per
+-- team frame, faster in every read; this form (with the modifier units) in the last three: 0.050 and 0.075 ms (issue
+-- 543, rounds 3 to 6).
+-- No decision changes (tests/test_special_units_scan.lua: the short list against every enemy unit, in 13 scenes).
+-- One field differs: after a desire of 0, bot.special_unit_target is nil or a unit of the short list, where the old
+-- loop left the last attackable unit in range. Nothing reads it then: mode_team_roam_generic.lua reads it behind
 -- hasSpecialUnitTarget, which a desire call sets only with a target it chose itself (the Swarm beetle rule, which
 -- returns before this step, or a special-unit desire above 0), and X.Think has no caller.
---   both        the two together (docs/MEASURING_PERFORMANCE.md: one variant with every piece).
-X.scan = require(GetScriptDirectory() .. "/dev/perf_ab").Define({
-	name = "special",
-	variants = {
-		{ name = "cheapfirst", on = { "cheapfirst" } },
-		{ name = "onewalk", on = { "onewalk" } },
-		{ name = "both", on = { "cheapfirst", "onewalk" } },
-	},
-})
 -- Every text a rule of this file looks for in an enemy unit's name (the main loop of GetDesire, the serpent ward,
 -- ward and Tombstone helpers). A new rule adds its text here: tests/test_special_units_scan.lua compares the list
 -- with the string.find calls of this file.
@@ -93,7 +83,7 @@ function X.HasSpecialModifier(unit)
 	end
 	return false
 end
--- The valid enemy units a rule of this file can pick, in the engine's order (the onewalk arm): the named ones at any
+-- The valid enemy units a rule of this file can pick, in the engine's order: the named ones at any
 -- distance (the helpers have their own ranges), and the ones with a listed modifier within the main loop's 1600 of
 -- the thinking bot (no other walk uses them).
 function X.SpecialCandidates(thinker)
@@ -289,9 +279,8 @@ function X.GetDesire(thinkingBot)
 	local nearbyEnemies = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
 	local botTarget = Fu.GetProperTarget(bot)
 	local botName = bot:GetUnitName()
-	-- #543 measurement: the short list of the onewalk arm (nil: every walk asks the engine, as before).
-	local candidates = X.scan.onewalk and X.SpecialCandidates(bot) or nil
-	local cheapFirst = X.scan.cheapfirst
+	-- One walk over the enemy units for the whole call (#543); the helpers below take the short list.
+	local candidates = X.SpecialCandidates(bot)
 	-- Escape Shadow Shaman serpent ward traps (self or ally) before other specials.
 	-- Below teamfight priority; above creeps when no enemy hero is nearby.
 	do
@@ -329,14 +318,9 @@ function X.GetDesire(thinkingBot)
 			return tombstoneDesire
 		end
 	end
-	for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
-		local inReach
-		if cheapFirst then
-			inReach = Fu.IsValid(unit) and Fu.IsInRange(bot, unit, 1600) and Fu.CanBeAttacked(unit)
-		else
-			inReach = Fu.IsValid(unit) and Fu.CanBeAttacked(unit) and Fu.IsInRange(bot, unit, 1600)
-		end
-		if inReach then
+	for _, unit in ipairs(candidates) do
+		-- The range first: Fu.CanBeAttacked is some 15 engine calls (#543).
+		if Fu.IsValid(unit) and Fu.IsInRange(bot, unit, 1600) and Fu.CanBeAttacked(unit) then
 			bot.special_unit_target = unit
 			local unitName = unit:GetUnitName()
 			local botDamage = X.GetUnitAttackDamageWithinTime(bot, 8.0)
@@ -1124,20 +1108,10 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies, candidates)
 	local bestDist = 99999
 	local searchRange = math.max(1600, attackRange + 400)
 
-	local cheapFirst = X.scan.cheapfirst
 	local function consider(unit)
-		if cheapFirst then
-			-- #543 measurement: the ward name (X.IsEnemyWard asks Fu.IsValid itself) before Fu.CanBeAttacked.
-			if not X.IsEnemyWard(unit) or not Fu.CanBeAttacked(unit) then
-				return
-			end
-		else
-			if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
-				return
-			end
-			if not X.IsEnemyWard(unit) then
-				return
-			end
+		-- The ward's name (X.IsEnemyWard asks Fu.IsValid itself) before Fu.CanBeAttacked (#543).
+		if not X.IsEnemyWard(unit) or not Fu.CanBeAttacked(unit) then
+			return
 		end
 		if bot:GetTeam() == unit:GetTeam() then
 			return

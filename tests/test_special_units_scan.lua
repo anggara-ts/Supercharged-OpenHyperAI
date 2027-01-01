@@ -1,13 +1,11 @@
--- bots/lib/hero/special_units.lua, the #543 measurement (exp=special): the cheapfirst and the onewalk arm must decide
--- what the old walks over the enemy unit list decide. The decision trace's scenarios hold heroes only, so its
--- "decisions: the same" says nothing about this change; these scenes put named units, lane creeps and dead units
--- into the list, in three orders, and compare every arm with the old code.
+-- bots/lib/hero/special_units.lua walks the enemy unit list once per call and keeps a short list for its rules
+-- (#543). The short list may drop no unit a rule acts on. The decision trace's scenarios hold heroes only, so it says
+-- nothing about that; these scenes put named units, lane creeps, dead units and creeps under a modifier into the
+-- list, in three orders, and compare the call with the same call over every enemy unit (what the walks went over
+-- before there was a short list).
 local T = ...
 
 local MODULE = "/lib/hero/special_units"
--- Arm name -> the switches it turns on (the harness's variants of exp=special).
-local ARMS = { "cheapfirst", "onewalk", "both" }
-local SWITCHES = { cheapfirst = { "cheapfirst" }, onewalk = { "onewalk" }, both = { "cheapfirst", "onewalk" } }
 
 -- { unit name, x, y, hp, max hp, alive, modifier }. The bot stands at 0, 0; both teams' other heroes are far away.
 -- botAttack = { damage, attacks a second } gives the bot an attack (the stub's is 0, and the rule for a dominated
@@ -101,7 +99,7 @@ local SCENES = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
-	-- A rule that picks its unit by a modifier, not by its name: the first onewalk arm dropped these units.
+	-- A rule that picks its unit by a modifier, not by its name: the first short list dropped these units.
 	{
 		name = "a dominated creep in attack range",
 		botAttack = { 60, 1 },
@@ -153,9 +151,10 @@ local function tag(unit)
 	return rawget(unit, "_tag") or tostring(unit)
 end
 
--- One call of SpecialUnits.GetDesire in a fresh game, with one arm's switch on ("off": none). Returns what the call
--- decided, the target field as the call left it, and the desire (nil after an error).
-local function play(scene, order, arm)
+-- One call of SpecialUnits.GetDesire in a fresh game. walk: "short" (the code as it is), "every" (the short list
+-- replaced by the engine's whole list) or "none" (by an empty one). Returns what the call decided and the desire (nil
+-- after an error).
+local function play(scene, order, walk)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900 })
 	bot._loc = Vector(0, 0, 0)
 	if scene.botAttack ~= nil then
@@ -200,9 +199,14 @@ local function play(scene, order, arm)
 		return units
 	end
 	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
-	for _, switch in ipairs(SWITCHES[arm] or {}) do
-		T.eq(SpecialUnits.scan[switch], false, "the harness knows the switch " .. switch)
-		SpecialUnits.scan[switch] = true
+	if walk == "every" then
+		SpecialUnits.SpecialCandidates = function()
+			return GetUnitList(UNIT_LIST_ENEMIES)
+		end
+	elseif walk == "none" then
+		SpecialUnits.SpecialCandidates = function()
+			return {}
+		end
 	end
 	local ok, desire = pcall(SpecialUnits.GetDesire, bot)
 	local judged = bot._dewardJudged
@@ -219,30 +223,28 @@ local function play(scene, order, arm)
 		"snakeExit=" .. tag(bot._snakeExitWard),
 		"printed=" .. table.concat(T.stub.printed, " | "),
 	}
-	return table.concat(parts, "\n"), tag(bot.special_unit_target), ok and desire or nil
+	return table.concat(parts, "\n"), ok and desire or nil
 end
 
-T.test("special units scan: both arms decide what the old walks decide, in every scene and order (#543)", function()
+T.test("special units scan: the short list decides what a walk over every enemy unit decides (#543)", function()
 	local picked, summary = 0, {}
 	for _, scene in ipairs(SCENES) do
 		for _, order in ipairs({ "as listed", "reversed", "rotated" }) do
 			local where = scene.name .. ", " .. order
-			local old, oldLeft, oldDesire = play(scene, order, "off")
-			T.ok(oldDesire ~= nil, where .. ": the old code runs on the stub: " .. old)
-			if scene.picks then
-				T.ok(oldDesire ~= nil and oldDesire > 0, where .. ": the old code picks the unit: " .. old)
-			end
-			if oldDesire ~= nil and oldDesire > 0 then
+			local every, everyDesire = play(scene, order, "every")
+			T.ok(everyDesire ~= nil, where .. ": the call runs on the stub: " .. every)
+			if everyDesire ~= nil and everyDesire > 0 then
 				picked = picked + 1
 			end
-			summary[#summary + 1] = where .. "=" .. tostring(oldDesire)
-			for _, arm in ipairs(ARMS) do
-				local new, newLeft = play(scene, order, arm)
-				T.eq(new, old, where .. ": " .. arm)
-				if arm == "cheapfirst" then
-					-- The same tests in another order: even the field a desire of 0 leaves behind is the same.
-					T.eq(newLeft, oldLeft, where .. ": cheapfirst leaves the same target field")
-				end
+			summary[#summary + 1] = where .. "=" .. tostring(everyDesire)
+			local short = play(scene, order, "short")
+			T.eq(short, every, where)
+			if scene.picks then
+				T.ok(everyDesire ~= nil and everyDesire > 0, where .. ": the unit is picked: " .. every)
+				-- The call takes its units from X.SpecialCandidates: with an empty list nothing is picked, so the
+				-- comparison above is one of two different lists.
+				local _, noneDesire = play(scene, order, "none")
+				T.eq(noneDesire, 0, where .. ": nothing is picked from an empty list")
 			end
 		end
 	end
@@ -278,11 +280,16 @@ T.test("special units scan: the name list holds every text the walks look for (#
 	local rules, pending = 0, nil
 	local function rule(condition)
 		rules = rules + 1
-		T.ok(
-			string.find(condition, "string.find(unitName,", 1, true) ~= nil
-				or string.find(condition, "X.HasSpecialModifier(unit)", 1, true) ~= nil,
-			"a rule picks its unit by a listed name or a listed modifier: " .. condition
-		)
+		-- Every "or" alternative of the condition: one that names no listed text and no listed modifier (say
+		-- unit:IsDominated()) would pick units the short list does not hold.
+		local body = string.gsub(string.gsub(condition, "^%a+ ", ""), " then$", "")
+		for alternative in string.gmatch(body .. " or ", "(.-) or ") do
+			T.ok(
+				string.find(alternative, "string.find(unitName,", 1, true) ~= nil
+					or string.find(alternative, "X.HasSpecialModifier(unit)", 1, true) ~= nil,
+				"a rule picks its unit by a listed name or a listed modifier: " .. alternative .. " in: " .. condition
+			)
+		end
 	end
 	for line in string.gmatch(string.sub(loop, teamTest or 1), "[^\r\n]+") do
 		if pending ~= nil then
