@@ -443,3 +443,40 @@ T.test("glyph walk-out smoke: past the tower the walk-out goes forward along the
 	T.eq(countPrinted("glyph-leave-end"), 1, "the end line")
 	T.eq(countPrinted("stayIn=0 switches=3 escMissed=0 escOut=no"), 1, "no hold inside, three switches, never out")
 end)
+
+-- #297 item 30 (game 369 t=1920: Kunkka about 440 off the lane past the Dire bot T2 took the 200 step from his spot on
+-- the lane, 49 nearer the tower than he stood, and fell 133 toward it). The Dire bot stands 500 off the stub's top
+-- lane, past the Glyphed tower (583 from it). Every escape goal, the short steps too, ends no nearer the tower than
+-- he stands (goalGain= 0 or more), and each switch line names the walks it read (walks=).
+T.test("glyph walk-out smoke: off the lane, a short step never ends nearer the tower (#297 item 30)", function()
+	local bot, Usage, tower = walkSetup(-2300, 3500)
+	function tower:HasModifier(name)
+		return name == "modifier_fountain_glyph"
+	end
+	function bot:GetNearbyTowers(_, enemy)
+		return enemy and { tower } or {}
+	end
+	local t0 = T.stub.time
+	Usage.LeaveGlyphedTower()
+	T.ok(bot._glyphLeaveHold ~= nil, "a walk-out holds")
+	-- Standing still: each second with no gain is a stall, and the next lane point is picked.
+	for i = 1, 6 do
+		T.stub.time = t0 + 0.5 + (i - 1) * 1.1
+		Usage.LeaveGlyphedTower()
+	end
+	T.eq(countPrinted("pick=esc-forward-step200"), 1, "the short step is reached")
+	local switches, worst = 0, nil
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "glyph-leave-switch", 1, true) then
+			switches = switches + 1
+			local gain = tonumber(string.match(line, "goalGain=(%-?%d+)"))
+			T.ok(gain ~= nil, "goalGain= printed")
+			T.ok(string.find(line, "walks=forward-", 1, true) ~= nil, "walks= names the walks read")
+			if gain ~= nil and (worst == nil or gain < worst) then
+				worst = gain
+			end
+		end
+	end
+	T.ok(switches >= 4, "out, far, step300, step200")
+	T.ok(worst ~= nil and worst >= 0, "no goal nearer the tower than the bot: " .. tostring(worst))
+end)

@@ -1236,6 +1236,42 @@ function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floo
 	end
 	return out
 end
+-- A short step of the escape pick ("<way>-step300" / "-step200", GlyphLeave.LaneWalk) is a lane point at least `step`
+-- along the lane from the bot's spot on it (along) and never nearer the tower than the bot (fromTower against botDist;
+-- #297 item 30, game 369 t=1920: Kunkka stood about 440 off the lane, 591 from the Dire bot T2, and the 200 step from
+-- his spot on the lane was 542 from the tower; he walked there and fell 133 toward it, refallWhy=walk). botDist nil:
+-- only the step length counts.
+function LaneTowerRules.GlyphStepOk(along, step, fromTower, botDist)
+	if type(along) ~= "number" or type(step) ~= "number" or along < step then
+		return false
+	end
+	return type(botDist) ~= "number" or (type(fromTower) == "number" and fromTower >= botDist)
+end
+-- escOut= on glyph-leave-end (#297 item 33): yes when the bot got past the reach after its first escape pick
+-- (farthest: the farthest dist from that pick on, or the dist at it); else dead (the hold ended in a death: the
+-- hero's [SHy-DEATH] line names the enemies), short (the hold ended, the Glyph over or the push gone, before a walk at
+-- the bot's move speed from the first pick's dist could reach the edge: secs < (reach - fromDist) / speed), or no.
+-- Games 369-395: 44 escOut=no lines, 31 of them deaths (all to 2 or more heroes but two tower dives that started the
+-- walk-out below 20% HP) and 7 holds that ended within 0.5 s.
+function LaneTowerRules.GlyphEscOut(why, farthest, reach, secs, fromDist, speed)
+	if type(farthest) == "number" and type(reach) == "number" and farthest > reach then
+		return "yes"
+	end
+	if why == "death" then
+		return "dead"
+	end
+	if
+		type(secs) == "number"
+		and type(fromDist) == "number"
+		and type(reach) == "number"
+		and type(speed) == "number"
+		and speed > 0
+		and secs < (reach - fromDist) / speed
+	then
+		return "short"
+	end
+	return "no"
+end
 -- A tree on the straight walk from (x1, y1) to (x2, y2) (#297 Q52: "stuck to lane side or trees"; the passable check
 -- samples every 50 and a comment on it says it can miss a tree line). A tree counts when it is ahead of the start and
 -- within GLYPH_TREE_CLEAR of the line, except in the first GLYPH_TREE_CLEAR of the walk, where only a tree within

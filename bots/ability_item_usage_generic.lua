@@ -14740,7 +14740,8 @@ function GlyphLeave.LaneWay(tower)
 end
 -- The lane points of the escape pick (#297 Q52), as offsets from the tower, best first: on the way out
 -- (GlyphLeave.LaneWay) the first point at least `radius` from the tower ("<way>-out"), one 300 farther ("<way>-far"),
--- and the steps 300 and 200 along the lane from the bot's spot on it ("<way>-step300", "<way>-step200"); then the same on
+-- and the steps 300 and 200 along the lane from the bot's spot on it ("<way>-step300", "<way>-step200"; never nearer
+-- the tower than the bot, LaneTowerRules.GlyphStepOk, item 30); then the same on
 -- the other way. A forward walk from past the tower inside the reach carries forward = true (allowed toward the enemy
 -- fountain). Steps
 -- of 0.005 along the lane (about 80 on the map), at most 0.2 each way: up to 80 GetLocationAlongLane calls per pick.
@@ -14755,6 +14756,7 @@ function GlyphLeave.LaneWalk(tower, radius, inside)
 	local function Dist(a, b)
 		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 	end
+	local botDist = Dist(bot:GetLocation(), towerLoc)
 	local points = {}
 	local function Add(point, kind, forward)
 		if point ~= nil then
@@ -14770,8 +14772,8 @@ function GlyphLeave.LaneWalk(tower, radius, inside)
 			end
 			local point = GetLocationAlongLane(lane, at)
 			local along, fromTower = Dist(point, base), Dist(point, towerLoc)
-			step200 = step200 or (along >= 200 and point or nil)
-			step300 = step300 or (along >= 300 and point or nil)
+			step200 = step200 or (LaneTowerRules.GlyphStepOk(along, 200, fromTower, botDist) and point or nil)
+			step300 = step300 or (LaneTowerRules.GlyphStepOk(along, 300, fromTower, botDist) and point or nil)
 			out = out or (fromTower >= radius and point or nil)
 			if out ~= nil and fromTower >= radius + 300 then
 				far = point
@@ -14824,7 +14826,8 @@ end
 -- rules would hold the spot) | stalled | dip | path-fell | arrived | fell-in (a stay outside the reach and the bot is
 -- back inside) | forward (the bot is past the tower: the forward walk first). Line: [SHy-AGGRO] glyph-leave-switch why=
 -- pick= walk=clear|trees|level|blocked way=back|forward|none from= n= tried= cands= same=0|1
--- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= (one per pick; picks run at the start, on a repath, at
+-- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= goalGain= (the goal's tower distance minus the bot's)
+-- walks=<kind>:<walk>,... (each candidate the pick read, in order) (one per pick; picks run at the start, on a repath, at
 -- most once per second, and on an arrival).
 function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	local esc = GlyphLeave.EscapeState(hold)
@@ -14853,7 +14856,10 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	treeRadius = treeRadius + LaneTowerRules.GLYPH_TREE_CLEAR
 	local treeCount = -1
 	local okLevel, botLevel = pcall(GetHeightLevel, botLoc)
-	local function WalkOf(candidate)
+	-- Each candidate's walk as the pick read it (walks= on the switch line, item 30: game 369 did not show why
+	-- Kunkka's forward-far and forward-step300 lost to a tree-lined step200).
+	local walks = {}
+	local function ReadWalk(candidate)
 		local goal = Vector(towerLoc.x + candidate.x, towerLoc.y + candidate.y, botLoc.z)
 		if not GlyphLeave.ClearWalk(botLoc, goal, nil, GlyphLeave.LANE_SAMPLE) then
 			return "blocked"
@@ -14869,6 +14875,11 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			return "trees"
 		end
 		return "clear"
+	end
+	local function WalkOf(candidate)
+		local walk = ReadWalk(candidate)
+		walks[#walks + 1] = tostring(candidate.kind) .. ":" .. walk
+		return walk
 	end
 	local pick, walk = LaneTowerRules.GlyphEscapePick(candidates, esc.tried, ax, ay, WalkOf)
 	local cycle = false
@@ -14896,7 +14907,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d goalGain=%d walks=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why or "-",
@@ -14918,7 +14929,10 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			math.floor(towerLoc.y),
 			math.floor(goal.x),
 			math.floor(goal.y),
-			treeCount
+			treeCount,
+			-- goalGain=: the goal's distance from the tower minus the bot's (item 30: under 0 is a walk toward it).
+			math.floor(math.sqrt(pick.x * pick.x + pick.y * pick.y) - math.sqrt(ax * ax + ay * ay) + 0.5),
+			#walks > 0 and table.concat(walks, ",") or "-"
 		)
 	)
 	return goal
@@ -15128,6 +15142,11 @@ function GlyphLeave.NoteGoal(hold, goal)
 		hold.progress = nil
 		hold.stalls = math.max(hold.stalls or 0, 2)
 		hold.escSwitches = (hold.escSwitches or 0) + 1
+		-- The first pick's time and dist (escOut=short on glyph-leave-end, item 33).
+		if hold.escAt == nil then
+			hold.escAt = DotaTime()
+			hold.escFrom = GlyphLeave.goalMinDist
+		end
 	end
 	if escape or pick == "lane-fallback" or pick == "lane-path" or pick == "stay" or pick == "fountain-away" then
 		hold.fallback = escape and "escape" or pick
@@ -15935,8 +15954,9 @@ function GlyphLeave.EndHold(why, dist)
 		latchTail = latchTail .. " pathFell=" .. tostring(hold.pathFell)
 	end
 	-- #297 Q52: stayIn= (thinks a stay held the bot inside the reach: 0 when the rule works), switches= (escape
-	-- picks), escMissed= (re-picks inside the reach with no escape candidate), escOut=yes|no (after the first escape
-	-- pick the bot got past the reach) and the spots (bx= by=: the last live spot; tx= ty=).
+	-- picks), escMissed= (re-picks inside the reach with no escape candidate), escOut=yes|dead|short|no (after the
+	-- first escape pick the bot got past the reach, else why not: LaneTowerRules.GlyphEscOut, item 33) and the spots
+	-- (bx= by=: the last live spot; tx= ty=).
 	latchTail = latchTail
 		.. string.format(
 			" stayIn=%d switches=%d escMissed=%d",
@@ -15945,7 +15965,15 @@ function GlyphLeave.EndHold(why, dist)
 			hold.escMissed or 0
 		)
 	if (hold.escSwitches or 0) > 0 then
-		latchTail = latchTail .. " escOut=" .. ((hold.escMax or 0) > (hold.reach or 0) and "yes" or "no")
+		local escOut = LaneTowerRules.GlyphEscOut(
+			why,
+			math.max(hold.escMax or 0, hold.escFrom or 0),
+			hold.reach,
+			hold.escAt ~= nil and endAt - hold.escAt or nil,
+			hold.escFrom,
+			why ~= "death" and bot:GetCurrentMovementSpeed() or nil
+		)
+		latchTail = latchTail .. " escOut=" .. escOut
 	end
 	local endX, endY = hold.lastX, hold.lastY
 	if why ~= "death" or endX == nil then
