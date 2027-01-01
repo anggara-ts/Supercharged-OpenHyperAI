@@ -13,6 +13,7 @@
 local Stack = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- Above the support's laning (0.30) and roam desires, below the ward trips (0.6), retreat and fights.
 local STACK_DESIRE = 0.55
@@ -254,12 +255,15 @@ local function TryStart(bot, wardWanted)
 		return 0
 	end
 	bot._stackTryAt = now + 1
+	-- The bot's own laning phase (#352: until a T1 of its lane falls, at most 15:00; was 10:00).
+	local lanePhase = LanePhaseRules.Or(bot.isInLanePhase, now < Rules.LANE_PHASE_END)
 	local ok, why = Rules.CanStart({
 		pos = pos,
 		time = now,
+		lanePhase = lanePhase,
 		lastStackAt = bot._stackLastAt,
 		hp = Fu.GetHP(bot),
-		partnerThreat = now < Rules.LANE_PHASE_END and PartnerThreat(pos),
+		partnerThreat = lanePhase and PartnerThreat(pos),
 		laneBehind = LaneBehind(pos),
 		groupUp = GroupUp(bot),
 		enemyNear = EnemyHeroNear(bot:GetLocation(), Rules.ENEMY_RADIUS),
@@ -287,6 +291,7 @@ local function TryStart(bot, wardWanted)
 			ourSide = side == ourSide and by == "position",
 			type = spawner.type,
 			time = now,
+			lanePhase = lanePhase,
 			dist = GetUnitToLocationDistance(bot, spawner.location),
 			speed = speed,
 			claimed = claim ~= nil and claim.minute == minute and claim.bot ~= bot,
@@ -393,10 +398,12 @@ local function ActiveDesire(bot)
 	if now >= (s.partnerCheckAt or -1) then
 		s.partnerCheckAt = now + 0.5
 		local abort, partner, partnerHp, partnerEnemies, partnerHit = false, nil, 0, 0, false
-		if now < Rules.LANE_PHASE_END then
+		local lanePhase = LanePhaseRules.Or(bot.isInLanePhase, now < Rules.LANE_PHASE_END)
+		if lanePhase then
 			local _
 			_, partner, partnerHp, partnerEnemies, partnerHit = PartnerThreat(Fu.GetPosition(bot))
-			abort = Rules.AbortForPartner(now, partner ~= nil and partner:IsAlive(), partnerHp, partnerEnemies)
+			abort =
+				Rules.AbortForPartner(now, partner ~= nil and partner:IsAlive(), partnerHp, partnerEnemies, lanePhase)
 		end
 		if abort then
 			bot._stackAbortAt = now

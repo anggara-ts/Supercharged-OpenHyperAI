@@ -16,27 +16,14 @@ else is tooling, tests and docs. The one exception is `bots/dev/`: a test game g
 | `bots/heroes/hero_<name>.lua` | One file per hero: skill build, item build, ability use (`X.SkillsComplement`, `X.Consider*`). |
 | `bots/lib/func_utils.lua` (`Fu`) | Shared helpers, assembled from `bots/lib/general_utils/*.lua`. |
 | `bots/lib/systems/` | Shared systems: push, defend, wards, items, roles, logging, version. |
-| `bots/lib/hero/` | Shared hero code: minions/illusions, Rubick's stolen spells (`rubick_hero/`), sub-units. |
 | `bots/lib/data/` | Static tables (hero names, matchups, position weights, spell lists; `game_values.lua` is generated from the game files by `tools/game-values.js`). |
-| `bots/lib/dota/` | Dota API names and constants (`index`, `enums`, `interfaces`, `heroes`). |
-| `bots/lib/vendor/` | Generic libraries: `json` (dkjson), `native_operators`. |
-| `bots/mode_*_generic.lua` | Bot modes (laning, farm, retreat, push, defend, roshan, rune, ward, ...). |
-| `bots/ability_item_usage_generic.lua`, `bots/item_purchase_generic.lua`, `bots/hero_selection.lua`, `bots/bot_generic.lua` | Item/ability use, buying, drafting, per-bot think. |
 | `bots/customize/general.lua` | User settings and **local test lineups**. |
-| `bots/customize/version.lua` | Build number shown in game. |
 | `bots/dev/` | Development-only bot scripts (the A/B measurement harness `perf_ab.lua`, #268). `tools/export-bots.js` copies them for a test game and leaves them out of a Workshop copy; nothing on `main` may require them. |
-| `tests/` | LuaJIT tests against a stub bot API (`tests/run.lua`, `tests/stub_api.lua`). |
-| `tools/` | Node.js developer tools (log splitter, build checks); see `tools/README.md`. |
-| `docs/` | Notes such as `BOT_API_RUNTIME.md` (what the bot API really exposes). |
-| `install/` | Link helpers for players who install from the Workshop folder. |
-| `workshop/` | Workshop page assets: the cover images (`cover.png`, `cover-512.png`). |
 | `local/` | Git-ignored local data: match logs, the verify tracker, generated reports and caches. |
 
 Folder names are lowercase (`bots/heroes`, `bots/lib`, `tools`, `docs`; maintainer, 2026-11-23); files use snake_case.
-The layout came from one codemod, `tools/restructure.js` (#221): a branch from before it migrates with
-`node tools/restructure.js --migrate-branch` (a branch without the file runs main's copy:
-`git show origin/main:tools/restructure.js > ../restructure.js && node ../restructure.js --migrate-branch`), and
-`--check` lists old paths or log tags left in a branch.
+A branch from before the layout change (#221, no `bots/` folder) migrates with `node tools/restructure.js
+--migrate-branch`, never a plain merge (steps: `tools/README.md`).
 The optional Fretbots / Buff plugin lives on the orphan branch `plugin-fretbots`, not here.
 
 ### Files the engine loads from the root
@@ -61,10 +48,10 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
-- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A script
-  finds `ability_lamp_use` only during Valve's own visit, close to the watcher (game 118: `lamp=nil` on
-  `native-enter` 600-900 away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200), so a
-  replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
+- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A bot has
+  no `ability_lamp_use` until Valve's mode has lit a watcher once (game 118: `lamp=nil` on `native-enter` 600-900
+  away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200; games 306-314: nil on each
+  bot's first `native-enter`, ok on every later one), so a replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
@@ -85,9 +72,6 @@ Prefix a file with `--` only for a short local test, never as a long-term "disab
   **squash-merged**, so a stacked branch conflicts with `main` afterwards. If `main` moved under your branch,
   merge `origin/main` into it (merge commits are allowed on feature branches) or replay your commits onto
   `origin/main` in a new branch. Do not force-push.
-  A branch from before the layout change (#221: it has no `bots/` folder yet) migrates
-  with `node tools/restructure.js --migrate-branch` instead (main's copy: see Repo map): a plain merge conflicts on
-  every line it changed next to a rewritten path or log tag.
 - Branch names: `fix/<topic>`, `feat/<topic>`, `chore/<topic>`, `docs/<topic>`, releases `release-vX.Y`.
 - Every commit must be **signed** (the branch rules reject unverified commits).
 - PR title: a conventional-commit style summary, e.g. `fix: bugs found in game 037`.
@@ -140,15 +124,8 @@ Prefix a file with `--` only for a short local test, never as a long-term "disab
 tools to reproduce it. The commit hook still formats the staged Lua. Push, wait for the GitHub Actions run, and
 read the result. Fix a red check with a new commit. Look at that result before merging.
 
-**pre-commit hooks.** Once per clone: `pip install pre-commit` then `pre-commit install --install-hooks`
-(`.pre-commit-config.yaml`; installs the commit hooks and the post-checkout/commit/merge/rewrite hooks that
-write `bots/customize/build_info.lua`). Keep `.pre-commit-config.yaml` staged when you edit it (an unstaged config
-makes the post-* hooks fail). On every commit:
-- `no-commit-to-branch`: commits directly on `main` are refused. Work on a branch and open a PR.
-- `check-added-large-files`: a new file over 500 KB is refused (match logs, dumps, binaries).
-- `stylua-github`: StyLua 2.6.0 formats the staged `.lua` files. If it changed anything the commit stops:
-  check the changes, `git add` them and commit again. `pre-commit run --all-files`
-formats the whole repo. A branch without `.pre-commit-config.yaml` (older branches cut before it was added)
+**pre-commit hooks** (setup and what they do: `CONTRIBUTING.md`, step 2). Keep `.pre-commit-config.yaml` staged when
+you edit it (an unstaged config makes the post-* hooks fail). A branch without that file (cut before it was added)
 needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
 
 ## Code conventions
@@ -171,7 +148,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   changes is seen once `Stub.time` moves too (a frame is `1 / 30`).
 - **A performance change is measured in a game** (maintainer, 2026-11-25: "the lua may call fewer API but overall
   CPU usage (API engine vs Lua) should be measured"). Fewer engine calls are not proof. Neither is a timing with the
-  tests' stub (for #251 its interpreted and its compiled run gave opposite answers), and neither are two games, one
+  tests' stub (for #251 its interpreted and its compiled run gave opposite answers; the game runs the interpreter,
+  `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"), and neither are two games, one
   before and one after: two games of one build differ by 7% to 12% in script time (#153). Put the change behind a
   switch of the A/B harness (`PerfAb.Define` in `bots/dev/perf_ab.lua`; the steps are in
   `docs/MEASURING_PERFORMANCE.md`): it runs the change against the old code on neighbouring frames of one game, and
@@ -179,12 +157,13 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   that difference. Check first with `luajit tests/decision_trace.lua` that no variant changes a decision.
   - **The harness is a development tool, off by default** (maintainer, 2026-11-26: "make the harness part of
     development tools but should not published into the workshop"; "we should disable the harness by default"). It
-    is in `bots/dev/`, which a Workshop copy never holds, and nothing on `main` requires it, so an ordinary test game
-    does not load it either. There is no flag to set: a measurement PR's `PerfAb.Define` turns it on, in the games
-    whose test build holds that PR, and only there.
+    is in `bots/dev/`, and nothing on `main` may require it (`docs/MEASURING_PERFORMANCE.md`, "When it runs").
   - **An experiment does not stay.** Its `PerfAb.Define`, its switch tests and the code path that lost come out
     before the PR merges; a build that still has them is not merged, and `tools/export-bots.js` refuses to make a
     Workshop copy of it.
+- **The order of a tick and where its time goes** are in `docs/TICK_AND_PERFORMANCE.md`: the order the engine calls our
+  functions in (`ItemUsageThink` before the active mode's `Think`), what each gives back, and the performance
+  findings of #543. Read it before moving a rule between a think function and a `GetDesire`.
 - Bot chat stays short (maintainer, 2026-11-23): a line that narrates a decision ("Going for X", "Pushing top",
   "Defend mid", lotus / shrine) goes through `ChatRules.SayDecision` (`bots/lib/systems/chat_rules.lua`), which says
   it only while the team's `!chatty` chat mode is on. There is no `!debug` command (maintainer, 2026-11-24: "we
@@ -216,6 +195,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   a Workshop player's console shows only `[SHy-BUILD]`, `[SHy-MATCH]` and `[SHy-ERROR]`
   (`DEBUG_LOG_KEEP` in `bots/lib/systems/global_overrides.lua`). The local test lineup sets it to `true`; unset
   (the line removed) means on in a build with `bots/customize/build_info.lua` (a git clone or a test-game export).
+  The same applies when the settings fail to load (the bundled `bots/customize/general.lua` errors, say on a syntax
+  error): such a build prints the debug lines, and a Workshop copy stays quiet.
   A line a player's bug report needs goes into `DEBUG_LOG_KEEP`; the tests force the switch on (`OHA_DEBUG_LOG`).
 - Throttle: at most once per few seconds per bot, or only when the decision changes. A line printed every think
   is a bug (it floods the console and costs FPS).
@@ -298,7 +279,7 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    `node tools/issue-prs.js <N>` creates the branch without switching the checkout. Then
    `git worktree add .worktree/oha-issue-<N> <branch>` and do the edits there. One issue card, one worktree.
    Before the first real commit, merge `origin/main` into it if `main` moved (a branch
-   from before #221: `--migrate-branch`, see Branches and pull requests). Commit
+   from before #221: `--migrate-branch`, see Repo map). Commit
    (signed, pre-commit hooks), push, keep CI green, and fill the PR description in the change-log format
    (see Branches and pull requests). Mark the PR ready for review when the code is done.
 4. **Track what is not tested in a game yet.** `node tools/verify.js add <pr>` imports the PR's
@@ -314,14 +295,11 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    (set `LUAPARSE` to a luaparse install to parse-check the written file). It never replaces a slot still
    testing another PR: if nothing is free, the hero **waits for the next game**. Check
    `Customize.Weak_Hero_Cap` when stacking test heroes. Set a PR's slots back to `"Random"` when it merges.
-6. **Build and play.** `node tools/test-build.js [--with <branch>]` makes the local branch `test/next` =
-   `origin/main` + every tracked PR (+ any `--with` branch, e.g. a tooling PR whose scripts you need), skips and
-   lists PRs that conflict (fix the conflict in that PR, not in test/next), writes `local/verify/test-build.json`
-   and switches the working tree to it, carrying `bots/customize/general.lua` (other modified files make it refuse;
-   `--dry-run` only reports, `--no-switch` builds without switching). Never push `test/next`. Then run
-   `node tools/build-info.js` (a reset fires no hook) and, once the lineup is final,
-   `node tools/export-bots.js --test-game`, which copies the build into `vscripts/bots` with a `build_info.lua`
-   so `[SHy-BUILD]` names it, and play. PRs no longer
+6. **Build and play.** `node tools/test-build.js [--with <branch>]` builds the local branch `test/next` from
+   `origin/main` + every tracked PR and switches the working tree to it (it refuses when a file
+   other than the lineup is modified). Fix a conflict in that PR, not in test/next.
+   Never push `test/next`. Then run `node tools/build-info.js` (a reset fires no hook) and, once the lineup is final,
+   `node tools/export-bots.js --test-game`, and play (steps: `/prepare-game`; options: `tools/README.md`). PRs don't
    need to be stacked to be tested together: branch each one from `main`.
 7. **During the game** the maintainer may post observations with game times ("2:50 kez and tusk won't hit
    dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`), grepping
@@ -399,11 +377,8 @@ The maintainer is open to being wrong (2026-11-28): argue when a request does no
 
 ## Reviewing a game (regular task)
 
-- `node tools/after-game.js` splits the console, picks the newest game, maps its build (`[SHy-BUILD]`, or an old
-  `version` to its commit range) and the PRs in it (`test-build.json`), runs `verify.js check`, groups script
-  errors, ranks log spam by peak lines per second, lists deaths and the scoreboard, collects the maintainer's PR
-  comments since the last review, and writes `local/match-logs/game-NNN_review.md`. Fill in its Findings and
-  Issues to file sections.
+- `node tools/after-game.js` writes the review skeleton `local/match-logs/game-NNN_review.md`. Fill in its Findings
+  and Issues to file sections.
 - Then go deeper where the skeleton points: every tracked `[SHy-*]` item and every line added since the last
   game (did the feature fire, with sane values?), death patterns, objectives (towers, barracks, Roshan,
   Tormentor, buybacks), mode flip-flops (`[SHy-FLIP]`, `[SHy-STUCK]`). Map log line numbers to the build's
@@ -416,18 +391,7 @@ The maintainer is open to being wrong (2026-11-28): argue when a request does no
 
 `.claude/skills/` holds step-by-step playbooks for the steps above; `AGENTS.md` stays the source of the rules.
 
-| Skill | When |
-|---|---|
-| `/start-issue` | file findings or requests as grouped issue cards with task items and a priority |
-| `/create-pr` | code done: checks, signed commit, CI, change-log description, tracker entry |
-| `/prepare-game` | before playing: tracker status, `test-build.js`, lineup, copy into `vscripts/bots`, what the game tests |
-| `/prepare-workshop` | a Workshop upload: clean copy of `origin/main` or a release tag (no lineup, git, env, tests, logs) in `vscripts/bots` |
-| `/check-live-event` | the maintainer reports an event during a live game |
-| `/review-game` | the game ended: `after-game.js`, tracker, PR comments, findings, issues, next lineup |
-| `/merge-pr` | a PR is READY TO MERGE: mute proven logs, tick checks, squash-merge, tick issue items |
-| `/goodnight` | the maintainer is away: fix every open, unresolved issue in priority order, one ready PR each, build the next game |
-| `/patch-update` | Valve shipped a Dota patch: triage the notes, refresh game data, items, abilities, builds, map, API dump, test game, release |
-| `/release` | a release: next version, release notes from the PRs merged since the last tag (dry run by default), then version files, tag and GitHub release on "publish" |
+One folder per playbook; each `SKILL.md` starts with a description of when to use it.
 
 ## Working notes for AI agents
 

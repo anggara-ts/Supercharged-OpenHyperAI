@@ -52,25 +52,27 @@ function X.GetDesire()
 	if GetGameMode() == 23 then
 		time = time * 1.65
 	end
+	-- The laning-phase flag is not set here: mode_laning_generic.lua's GetDesireRaw sets it for every hero before it
+	-- calls this (#352: until a T1 of the bot's lane falls, at most 15:00, no level rule; lane_phase.lua).
 	if time <= 10 then
-		bot.isInLanePhase = true
 		return 0.268
 	end
 	if time <= 9 * 60 and level <= 7 then
-		bot.isInLanePhase = true
 		return 0.446
 	end
 	if time <= 12 * 60 and level <= 11 then
-		bot.isInLanePhase = true
 		return 0.369
 	end
 	-- Not after 15:00 (game 032, 22:00: Muerta, level 15 or lower with the cores' average net worth
 	-- under 12000, was still laning and followed her wave deep toward the enemy towers alone).
 	if time <= 15 * 60 and level <= 15 and Fu.GetCoresAverageNetworth() < 12000 then
-		bot.isInLanePhase = true
 		return 0.228
 	end
-	bot.isInLanePhase = false
+	-- While the bot's laning phase lasts the flag keeps the farm mode off, so the laning desire keeps the 12:00-15:00
+	-- value instead of dropping out (#352: before, the level rules above ended the flag too).
+	if bot.isInLanePhase then
+		return 0.228
+	end
 	return BOT_MODE_DESIRE_VERYLOW
 end
 function GetBotTargetLane()
@@ -305,6 +307,9 @@ function X.Think()
 			enemyTower = enemyTowers[1],
 			enemies = nearbyEnemies,
 			onBot = onBot,
+			-- The lane this mode lanes in: front= (and lane_wait_still.lua's) read the engine's lane without it, and Io's
+			-- is not hers (lane_burst.lua laneOf, games 306-318).
+			lane = lane,
 		})
 		if not okPrep and not bot._lhPrepErr then
 			bot._lhPrepErr = true

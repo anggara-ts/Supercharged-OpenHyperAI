@@ -59,6 +59,7 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   - `GetIncomingTrackingProjectiles()` on an enemy hero lists the projectiles our team has flying at it (caster on our team; `[SHy-ALCHEMIST] no-brew why=finish-hit ... proj=245`, game 065 t=3155: Alchemist's allies' shots at Clinkz, #122).
   - **An enemy hero's cooldowns do not read.** `GetCooldownTimeRemaining()` on an enemy hero's ability returned 0 for a whole 68-minute game (game 067, Nyx Assassin, Clinkz, Dark Willow, Death Prophet and Undying on the other team): no `[SHy-ALCHEMIST] enemy-spell-cd` line, which prints any listed spell read above 0, and Nyx's Vendetta read ready 4s and 6s after it was cast (cooldown 80/70/60, datafeed hero 88). Enemy items read nothing either (game 068: no `enemy-spell-cd ... item=true` line in 60 minutes; Dark Willow's slots read 3s after her Eul's showed nothing), and `GetCooldown()` on an enemy ability or item handle gives no value (0 `cdSrc=api` in 235 `[SHy-ENEMYCD] seen` lines; the engine refuses the call, see "Calls the engine refuses"). Not settled: whether `GetItemInSlot` on an enemy returns nothing or the item's cooldown reads 0. `GetLevel()` and `GetMana()` on the same handles do read (learned levels, and Dark Willow at 3% mana was let through), except that the ability handle passed to the cast callback often reads level -1. Workaround: `bots/lib/systems/enemy_spell_tracker.lua` notes when the team sees a spell used (the cast callback, or its modifier on a visible hero) and applies the game-data cooldown from then (#122).
   - **`InstallCastCallback(-1, fn)` reports enemy casts** (game 068, `[SHy-ENEMYCD] cast-callback ... team=enemy`): spells and items (t=5 Nyx Assassin `item_ward_sentry`, t=28 `wisp_spirits`, t=32 `dark_willow_bramble_maze`), allied casts too, and casts out of our vision (Clinkz's Skeleton Walk at the Dire fountain). `fn` gets one table with the keys `ability` (handle), `channel_start`, `location`, `player_id`, `unit`. It misses some casts: no call for Dark Willow's Shadow Realm at 918 and 1743, Nyx's Vendetta at 1749, and several Skeleton Walks (918, 1544, 1827, 2006, 2136, 2183, 2476) (#122).
+  - **`GetIncomingTrackingProjectiles()` leaks Lua memory** ([ValveSoftware/Dota2-Gameplay#38539](https://github.com/ValveSoftware/Dota2-Gameplay/issues/38539), another user's report of 2026-12-22; **reproduced by us on version 7052**, four headless games of 2026-12-31, #543): each projectile entry the call returns stays in the team's Lua memory, about 320 bytes, and no collection frees it; a call that returns no projectile does not leak (94% of our calls). Test: a test-only override answered one team with an empty list and counted the other team's calls, then the teams were swapped (`[SHy-LEAKTEST]`, test only). The counting team got about 27,000 projectiles returned in a 50-minute game, two thirds for creeps (the last-hit and deny rules) and about half in the first ten minutes; its highest heap reading rose from 43 to 60 MB and the collector's long step from 5.5 to 11 ms. The stubbed team stayed at 38 MB and about 4 ms. So ask for the projectiles of the one unit a rule is about, as rarely as the rule allows, and never for every unit in a list. The scripts ask the engine once per unit per frame (`bots/lib/systems/projectile_reads.lua` wraps the method; `[SHy-PROJ] counts` and `sites` say what is still returned and from which lines): do not change the list or its entries, every reader of the frame gets the same table. What it costs in a game: `docs/TICK_AND_PERFORMANCE.md`, "The Lua collector".
   - **A passive item's proc is listed in `GetIncomingTrackingProjectiles()` with the item's own `ability` handle** (headless game 294, #621): Invoker's Rattlecage (`item_rattlecage`, `DOTA_ABILITY_BEHAVIOR_PASSIVE` in items.txt) showed as `spell=item_rattlecage ... why=projectile kind=tracking`, `is_attack=false`, and `GetBehavior()` on that enemy item handle answered without an error (the unit-target finder calls it unprotected, and its Linken's lines printed). Whether the value carries the PASSIVE bit (2) and whether `IsPassive()` answers on an enemy item are not known yet: `[SHy-DODGE] dodge-skip why=passive-proc ... by=list|passive|behavior` shows which read caught it.
   - **Spirit Breaker's Charge of Darkness is listed in the charged hero's `GetIncomingTrackingProjectiles()`** (one sample, game 104 t=1295): Death Prophet's Eul's read it as a tracking projectile, `[SHy-DODGE] ... spell=spirit_breaker_charge_of_darkness dist=407 why=projectile kind=tracking tti=0.38 src=default`, with `is_attack=false` and the charge's `ability` handle (no speed field, so the time to impact was the default). Whether it is listed for the whole charge or only near its end is not known yet. In that sample the self-Eul's ended the charge: his `charge-land ... targetState=invulnerable`, `charge-end-read took=0.7 targetDist=192`, and no bash (`[SHy-DODGE] result ... hit=false`). The earlier read of a charge comes from Spirit Breaker's own `modifier_spirit_breaker_charge_of_darkness`, his velocity and the closing distance (`Fu.IncomingCharge`); the dodge items answer the projectile first, and one item per charge (#343).
   - `WasRecentlyDamagedByHero(ally, 1.0)` on an enemy hero handle never read true: 33 of 33 reads in game 069, 9 of them with 1-3 allied heroes attacking that hero (`[SHy-ALCHEMIST] concoction start ... byHit=0`, no `ally-hit-read error=`). Not usable to tell whether our heroes are damaging an enemy. The tracker samples the enemy's HP instead (`EnemySpells.HealthLossRate`); `InstallDamageCallback` is untested (#122).
@@ -80,6 +81,10 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   - 7.42 `item_aegis`: `AllowedInBackpack 0`, so it needs a free main slot; with six full main slots the pick-up fails with the server line `Can't pick up item, no room in inventory` (order 68).
   - **`GetDroppedItemList()` holds only items the bot's team can see now** (maintainer question, 2026-12-26; #15): of 98 Aegis drops in games 190-253, 42 had a bot of the other team within 6000 of the pit whose list never held the Aegis. So an Aegis left in an empty pit is unknown to the bots until one of them, a creep or a ward sees the pit again. It never happened in these games: all 103 drops were picked up, the longest after 20s. It did in a live game of 2026-12-27 (b1e1ed2, t=2068-2078): every bot stepped out of the pit while the human held the claim, the Aegis left the list, and the claim code read it as lost. Since then (#119) the claim is kept while the Aegis is out of sight (up to 60 s), `IsLocationVisible` on its spot tells "out of sight" from "gone", and the bots that wait for a human's go stay inside the pit.
   - Unconfirmed: `IsAlive()` on an enemy hero handle may read false after it TPs out, turns invisible or leaves vision (seen 5 times in game 064's hunt trace).
+  - **No swap order worked in any condition the probe tried; drop and pick up instead** (#218, #219). The pre-game probe (game 236, Io at the fountain, all six main slots full) gave 12 swap orders: a main item with a backpack item in both argument orders, and a main item into an empty backpack slot, each while the bot stood idle with no orders, while it got a move order every think, and in its normal modes. 11 printed `result=noop` and 1 `result=other` (a different item slid into the empty backpack slot), so nothing moved (`[SHy-SWAP] probe-summary cond=idle|busy|modes moved=0`, `probe-done moved=0 tries=12`). A backpack item into an empty main slot was not tried (no main slot was free), and the sell cases were skipped (the bot had left the shop). The maintainer's decision (2026-12-23): no swap orders, drop and pick up instead; open PR #119 removes the swap orders that `main` still gives.
+    - **Drop and pick up moves an item** (games 306-318, builds with #119): the drop + pick-up rule in the swap bullet above holds both ways.
+      - Backpack -> main: 14 `[SHy-ITEM] backpack-move` drops with a main slot free. 10 ended `backpack-move-result result=main` (slot 0-5), within 2 s of the drop. 3 ended `result=backpack`, each in the same second another item arrived in a main slot (`[SHy-COURIER] arrived smoke_of_deceit slot=1`, `claymore slot=5`, `ring_of_health slot=3`; the Claymore was a courier delivery, bought 11 s earlier). In two of them the mushroom had reached a main slot first (`[SHy-FORAGE] eat ... slot1` / `slot5`, `inMain=0.7` / `1.2`). Whether the arriving item pushed it back into the backpack is unverified. #119 waits while the courier carries items for the bot (`backpack-move-skip why=courier`). 1 ended `result=lost`: the mushroom was eaten from the main slot as it arrived (`eat-result ok=yes ... inMain=0.0`), so it was used, not lost. That this picked-up item could be used at once, against the 6s lock above, is one observation (unverified).
+      - Main -> backpack: 31 of 32 items put down at the Roshan pit for the Aegis and picked back up came back into the backpack (`[SHy-ROSH] aegis-room ... pickedBack=yes slot=6|7|8`), since the main slots were full again by then. The other one (`slot=5`) found a main slot free.
   - **A move order turns a hero while it charges Hoodwink's Sharpshooter** (rooted and disarmed by `modifier_hoodwink_sharpshooter_windup`), so the bolt can be aimed during the charge without a vector order: games 064-065, `[SHy-HOODWINK] sharpshooter-release ... reaims=62 turned=124` (4.3s of charge) and `reaims=39 turned=80`, about 2 degrees per frame with a move order, which is the ability's `turn_rate` of 60 degrees a second (datafeed hero_id=123). 30 of the 31 releases that had a target were on the bolt line (#7, #125).
   - **`GetNearbyTrees` does not list a tree planted by Hoodwink's Acorn Shot**: 22 of 22 `[SHy-HOODWINK] planted-tree listed=false` in games 064-065, read one second after the acorn left, the nearest listed tree 276-1284 from the spot. A script that needs such a tree remembers it from the cast (`bots/lib/systems/planted_trees.lua`, #7). Not settled yet: whether Sprout's trees are listed (`[SHy-HOODWINK] sprout-trees listed=`); `ability_item_usage_generic.lua` assumes they are (8 trees around a sprouted bot).
   - The cast callback's `location` key holds the cast spot of Nature's Prophet's Sprout: game 082, a human Furion's casts read `location=` 400-760 from the caster (cast range 775 at level 3). Whether it is the target's spot for a unit-targeted bot cast is not confirmed yet (`[SHy-TREES] sprout kept= fromCaster=`, #7).
@@ -94,6 +99,15 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
     - An invisible enemy is listed with `CanBeSeen()` true and its HP read while its age keeps growing: game 276, Invoker at 38 s inside his Ghost Walk (his own log shows the walk), and 22 of 49 lines on a human Weaver within 2 s of a bot's sentry or dust line on him (Shukuchi). Whether a reveal was on him at those moments is not known.
     - So `fog_fight.lua` samples a lone unit up to 0.5 s of age only when its invisible read is false and it stands near the last-seen spot. Whether `IsInvisible()` answers on an enemy handle is not confirmed yet (`invis=` on the track-pick lines).
   - **An enemy Bramble Maze is visible to the bot API** (#310, `[SHy-BRAMBLE] probe` lines, two games with an enemy Dark Willow): about a second after the cast, `GetUnitList(UNIT_LIST_THINKERS)` holds 6-9 units named `thinker` within 700 of the cast spot (the datafeed says 8 brambles, `placement_count`), and `GetAvoidanceZones()` lists 5-7 zones near it. The enemy lists (`UNIT_LIST_ENEMIES`, `UNIT_LIST_ENEMY_OTHER`) show no bramble unit, and no listed unit near the spot carries `modifier_dark_willow_bramble_maze`. Not checked: that each zone or thinker is one bramble, and whether a zone goes away when its bramble roots someone. Bots still walked onto grown brambles 3-10s after the cast, so whatever moved them did not keep out of these zones (which mode it was is not logged yet; unverified for Valve's retreat). The bots use the cast spot from the cast callback instead (`bots/lib/systems/maze_avoid.lua`).
+- **`GetAssignedLane()` can name a lane the bot does not lane in** (#448). Io as position 5 lanes in the safelane (our
+  laning mode sends positions 1 and 5 there), but `[SHy-TP] ... posLane=bot engineLane=mid` (`GetAssignedLane()` read at a
+  TP) shows mid in most games from 195 to 318. It read bot in some games (255, 256, 260, 262-265 and others), and as Dire
+  she read mid in games 266, 268 and 269. Elder Titan showed the same in games 191, 192 and 199; every other hero's
+  engine lane matched its position lane. In games 306-318 every `[SHy-LANE] burst-back` of hers aimed `line` with
+  `laneDist=5800-7150`, and her `lh-prep ... front=` read 7600 at the median against 400-700 for every other laner.
+  Whether our `UpdateLaneAssignments()` table or the engine gives her mid is unverified: `[SHy-ROLE] lanes` (hero_selection.lua)
+  prints the table handed to the engine so the next game can tell. Lane code reads the laning mode's own lane (`botLane`,
+  `bot._coverLane`) and falls back to `GetAssignedLane()` only without one.
 - **No respawn time for a dead enemy hero.** `GetRespawnTime()` is a unit method, and asking it on the enemy handle found in `GetUnitList(UNIT_LIST_ENEMY_HEROES)` (or finding no handle) never gave a value: in games 066 and 067 every enemy death (77 of 77) logged `[SHy-FIGHT] ... death <hero> respawn=30s known=false` (the 30s fallback). `IsHeroAlive(pid)` does flip back at the respawn. Own heroes' respawns ran 12-30s early and 70-125s late (`[SHy-DEATH] ... respawned=`). `bots/lib/systems/kill_window.lua` (#12) now learns the respawn time per level from our own deaths (`GetRespawnTime()` on our dead hero, else the observed time) and uses it for an enemy of that level (`GetHeroLevel(pid)`, which does answer for an enemy player ID: in a sparring game every `[SHy-CS] enemy-levels` value matched the level read on the visible hero, 14 lines, no miss). A game shows it: `[SHy-FIGHT] ... own-respawn <hero> lvl= api= observed=` (is the API value the full timer?) and `death ... src=learned(...)`.
 
 ## 7.42 check (2026-11-19)
@@ -125,9 +139,18 @@ since #110. Issue #109.
   light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability.
   **Watchers work through Valve's own watcher mode (#370, game 118).** With no `mode_watcher_generic.lua`, Valve's
   mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
-  watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
-  castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
-  replacement mode never sees it. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
+  watcher's vision. **The lamp comes with the first use and stays (#111).** `GetAbilityByName("ability_lamp_use")`
+  reads nil on every bot at the horn (`[SHy-WATCHER] state lamp=nil`) and at a bot's first visit (game 118: nil on
+  `native-enter` 600-900 away, a castable handle during the channel ~200 away). After that the bot keeps it: in
+  games 306-314 all 68 bots read `lamp=nil` on their first `native-enter` and `lamp=ok/castable=true` on every
+  later one, including 99 visits after a death of that bot and 4 that started in the fountain, 11000+ away. 34 of 37
+  `native-cast` / `native-channel` lines near a watcher outside mode 28 read ok. The exceptions are Meepo's
+  clones: each clone is its own unit and reads nil until it has lit a watcher itself. A human hero is the same: `[SHy-HUMAN] objective ... lamp=nil` until the first
+  lamp cast and `lamp=hidden` after it (game 215: nil up to t=4013, cast at t=4154, hidden from t=4179; game 314:
+  first cast at t=305, hidden on every later read, at outposts too), and its `ability_capture` reads nil before its
+  first capture and hidden after it (games 215 and 314). So the engine adds the ability at the first use (an
+  interaction order, which only Valve's mode gives for a bot) and keeps it; a replacement mode never sees it before
+  that. `[SHy-WATCHER] state lamp= was=` logs every change (read every 10s per bot), so a lost lamp would show. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
   `Customize.Outpost_Native_Trial = true`).** It walked bots to the outposts (game 130: 163 visits, closest ~120),
   but `GetAbilityByName("ability_capture")` was nil on every visit (`[SHy-OUTPOST] native-exit ... capture=nil
   captureMax=nil`), the only `native-channel` lines were TP scrolls, and the end-of-match count was 0 outposts. So,
@@ -177,11 +200,22 @@ since #110. Issue #109.
 - **`normal_ping` cannot tell an X-ping (danger ping) from a ping clicked on a unit (game 075, #225, #222).** A ping
   clicked on a building or a hero arrives with `normal_ping = false`, the same as the X-ping: `[SHy-PING] 6279 -2150 0
   normal=false` on the Dire bottom T1 (at ~6269,-2240), `6283 -4364 normal=false` on Winter Wyvern, and pings on our
-  fountain building. So a script can only treat a non-normal ping on empty ground, fog or next to an enemy wave as "danger, back off" (a
-  ping clicked on a creep reads as danger too since #549);
-  an X-ping on a building or hero reads like a ping on it (push, defend, focus, gank; `human_order_rules.lua`
-  `Rules.Classify`). The scripts read `location`, `time` and `normal_ping` from `GetMostRecentPing`; whether the table
-  has any field naming the pinged unit is not checked.
+  fountain building. Only the distance to the target tells them apart, so a script has to pick a radius. In our match
+  logs up to game 251, 180 of the 250 non-normal pings within 1000 of a building landed within 250 of it, then only 4-9
+  per 50 more up to 550. So `human_order_rules.lua` `Rules.Classify` reads a non-normal ping within
+  `DIRECT_CLICK_RADIUS` (250) of a building, or of Roshan or the Tormentor while visible, as a click on it (push,
+  defend, rosh, "go" for the Tormentor; `ANCIENT_CLICK_RADIUS`, 350, for an Ancient: clicks on it landed up to 272
+  from its centre), one within 500 of an enemy hero as an order on him (focus, gank), and any other one as "danger, back
+  off": beside the Roshan pit, the Tormentor, a building, a camp or an enemy wave too (a ping clicked on a creep reads as
+  danger as well). For Roshan and the Tormentor the 250 is not measured yet; the `[SHy-PING] ... x-ping` line logs the
+  distances. The scripts read `location`,
+  `time` and `normal_ping` from `GetMostRecentPing`; whether the table has any field naming the pinged unit is not
+  checked.
+- **An alt-click on a unit the team cannot see is a plain ping (games 255-256).** Roshan in the pit, a neutral or the
+  Tormentor with no vision of it: the client sends the alt-click as a normal ground ping (`normal_ping = true`), not as
+  a ping on the unit, and our scripts read it as a normal one. The maintainer, game 256: "i alt ping directly at roshan
+  just now and it become normal ping". With vision the same click arrives as `normal = false`. So a human who wants
+  Roshan without vision of the pit X-pings (danger ping) beside it, or types `!rosh`.
 
 ## Names that come from our own scripts
 
@@ -189,7 +223,7 @@ The dump reads the live tables, so it also lists what OpenHyperAI defines or rep
 
 - Global functions defined by our scripts: `AttackUnits`, `ConsiderMove`, `GetAdjustedDesireValue`, `HandleIdleBotState`, `_HandleIdleBotStateInner`, `IsLanMode`, `LoadCustomize`, `OhaCastGuard`, `SafeAbility`, `SafeCall`, `ShouldSkipBotThink`, `UseAstralPull`, `UseCyclone`, `UseDispelMagic`, `UseHurlBoulder`, `UseWindWalk`, `VerifyLastSwap`.
 - Engine globals that our scripts wrap (the engine has them; ours adds checks or logging): `GetScriptDirectory`, `GetTeamPlayers`, `GetUnitToLocationDistance`, `GetUnitToUnitDistance`, `RandomFloat`, `next`, `print`.
-- Methods added to `CDOTA_Bot_Script` by `bots/lib/systems/global_overrides.lua`: `OriginalGetHealth`, `OriginalGetMaxHealth`, and `GetUnitToLocationDistance` as a method (the engine only has the global). It also wraps these engine methods: `ActionImmediate_SwapItems`, `ActionPush_UseAbility`, `Action_AttackUnit`, `Action_UseAbility`, `GetAbilityByName`, `GetAssignedLane`, `GetAttackRange`, `GetAttackTarget`, `GetCastRange`, `GetHealth`, `GetLocation`, `GetMagicResist`, `GetMana`, `GetMaxHealth`, `GetMaxMana`, `GetNearbyCreeps`, `GetNearbyHeroes`, `GetNearbyLaneCreeps`, `GetNearbyNeutralCreeps`, `GetNearbyTowers`, `GetTarget`, `GetUnitName`, `HasModifier`, `IsAttackImmune`, `IsChanneling`, `IsIllusion`, `IsInvulnerable`, `IsMagicImmune`, `IsUsingAbility`, `NumModifiers`, `WasRecentlyDamagedByAnyHero`. `bots/lib/systems/order_restrict.lua` (installed last by
+- Methods added to `CDOTA_Bot_Script` by `bots/lib/systems/global_overrides.lua`: `OriginalGetHealth`, `OriginalGetMaxHealth`, and `GetUnitToLocationDistance` as a method (the engine only has the global). It also wraps these engine methods: `ActionImmediate_SwapItems`, `ActionPush_UseAbility`, `Action_AttackUnit`, `Action_UseAbility`, `GetAbilityByName`, `GetAssignedLane`, `GetAttackRange`, `GetAttackTarget`, `GetCastRange`, `GetHealth`, `GetLocation`, `GetMagicResist`, `GetMana`, `GetMaxHealth`, `GetMaxMana`, `GetNearbyCreeps`, `GetNearbyHeroes`, `GetNearbyLaneCreeps`, `GetNearbyNeutralCreeps`, `GetNearbyTowers`, `GetTarget`, `GetUnitName`, `HasModifier`, `IsAttackImmune`, `IsChanneling`, `IsIllusion`, `IsInvulnerable`, `IsMagicImmune`, `IsUsingAbility`, `NumModifiers`, and `WasRecentlyDamagedByAnyHero` (through `bots/lib/systems/unit_read_guard.lua`, #627). `bots/lib/systems/order_restrict.lua` (installed last by
   `global_overrides.lua`) wraps every unit order, `Action_*`, `ActionPush_*` and `ActionQueue_*` except `*_Delay` and
   `Action_ClearActions`, to drop the orders of a unit Bex has swallowed (see "Calls the engine refuses").
 - Three of those wrappers answer `nil` for any unit that is not a hero: `GetNearbyTowers`, `IsIllusion` and `WasRecentlyDamagedByAnyHero`. A summon, brewling or ward gets `nil`, not an empty table, so `pairs(unit:GetNearbyTowers(...))` stops the think with "bad argument #1 to 'pairs' (table expected, got nil)" (game 085: `primal_split.lua:357`, #13). Minion code guards the result (`or {}`) or scans `GetUnitList(UNIT_LIST_*_BUILDINGS)` by distance, as `minion_lib/utils.lua` `GetWeakestTower` does.
@@ -360,10 +394,26 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
 
 - **Calls the engine refuses** (game 106, #348). Each refused call prints a `[Developer]` warning in the in-game
   console (developer output on) and returns a placeholder instead of the value. These warnings are **not** written to
-  the `-condebug` log file, so a log never shows them: watch the console in game.
+  the `-condebug` log file of a lobby game, so its log never shows them: watch the console in game. A dedicated server
+  (`tools/headless-game.js`) does write them to its console log, without the `[VScript]` prefix.
+  - `WasRecentlyDamagedByAnyHero(t)` on a hero that is not our teammate (#627): "'CDOTA_Bot_Script::WasRecentlyDamagedByAnyHero'
+    called on an entity (npc_dota_hero_sniper ...) that is not a teammate!". Headless game 313 printed it 139 times (Sniper
+    69, Magnus 51, Invoker 11, Io 8) in bursts of about 50 a minute, and 19 headless consoles since game 258 had it, up
+    to 259 a game, on heroes of either team (Io, Magnus, Techies, Bloodseeker, Undying, Primal Beast, ...). What the engine
+    answers then is unverified: `bots/lib/systems/unit_read_guard.lua` answers `false` without asking it (callers read it
+    as a boolean) and asks it once at each of the first 10 call sites to print the answer:
+    `[SHy-APIGUARD] t= <hero> WasRecentlyDamagedByAnyHero refused-read unit= at=<file:line> engine=`. A unit that is not
+    a hero still gets `nil`. In the same consoles `WasRecentlyDamagedByHero`, `ByCreep`, `ByTower` and `ByPlayer` printed
+    no warning, but none of their enemy-handle callers (Zeus, Clinkz and Spirit Breaker's hunt trace) played in those
+    games, so whether they are refused on an enemy hero is unverified.
+  - A call site from the bot VM: it has no `debug` library, so `debug.getinfo` gives nothing (every `unseen-read ...
+    from=?` line). `pcall(error, "", level)` should give the `file:line: ` of that stack level instead: the VM keeps line
+    positions (`[SHy-ERROR]` lines carry them, e.g. `...a\scripts\vscripts\bots\lib\systems\global_overrides.lua:790:`,
+    the path cut to about 60 characters). `unit_read_guard.lua` reads its call sites that way (#627); its first
+    `refused-read ... at=` line in a game shows whether it works there (`at=?` if not).
   - `WasRecentlyDamagedByCreep(t)` on a unit that is not a bot: "called on an entity (npc_dota_badguys_tower1_top ...)
     that isn't a bot!" for all six tier-1 towers. Read a building's hits from its HP drop instead. The
-    `WasRecentlyDamagedByAnyHero` wrapper in `bots/lib/systems/global_overrides.lua` already returns nil for a non-hero;
+    `WasRecentlyDamagedByAnyHero` wrapper (`bots/lib/systems/unit_read_guard.lua`) returns nil for a non-hero;
     whether `WasRecentlyDamagedByTower` / `ByCreep` work on our own summons (Visage's familiars) is unverified.
   - `GetNetWorth()` on an enemy hero: "called on an entity (npc_dota_hero_earth_spirit ...) that is not a teammate!";
     it returns -1 (game 105 `[SHy-PUSH] strength-nw-probe ... nw=-1` for all ten heroes). Only our own heroes' net worth
@@ -384,6 +434,15 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     (game 067). `bots/lib/systems/ability_guard.lua` (#545) answers both cooldown reads with 0 for a handle whose caster
     is not on our team, without asking the engine, and prints `[SHy-APIGUARD] ... refused-read at=<file:line>` once
     per calling line. Read an enemy's cooldowns from `EnemySpells.State` (the casts the team saw) instead.
+  - Any order to Beastmaster's Summon Raptor hawks (`npc_dota_beastmaster_hawk`, headless games of 2026-12-29, #348):
+    "'CDOTA_Bot_Script::Action_MoveToLocation' called on an entity (npc_dota_beastmaster_hawk ...) that isn't the
+    currently running bot, its minions, or the courier!", 4 to 195 a game, from Beastmaster's own `MinionThink`. This
+    is the reworked ability, not a bot-API limit (maintainer, 2026-12-29): the hawks cannot be controlled by anyone,
+    a player included. They circle Beastmaster by themselves and attack enemies in range (game data 2026-12-11,
+    `beastmaster_summon_raptor`: `roaming_radius` 280, `roaming_seconds_per_rotation` 4, `attack_radius` 500,
+    `hawk_base_attack_interval` 4; the unit is WARD-class). The engine still hands the hawk to its owner's minion
+    think, so the warning is the expected answer to an order nobody may give. `bots/lib/hero/minion.lua` gives a hawk
+    no order (`[SHy-BEASTMASTER] hawk-free`). His Razorback (boar) and the Scepter Thunderhide stay controllable.
   - Any order (move, attack, cast) on a unit whose commands are restricted (game 138, #348): the **server** console,
     which the `-condebug` log does hold, prints "tried to execute invalid order (74). Unit can't perform command, unit
     has commands restricted." for each one, without the unit or the order. Game 138 had 342: 210 from 1 s before to
@@ -394,6 +453,15 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     ally) showed no such burst: 3 refusals in all in the three windows where Bex saw a hero Mad with no Engorge near,
     so its orders go through and are only counted (`[SHy-THINK] watch why=mad`, `watch-end ... sent=`). The other 129
     have no Engorge or Madness line near them; their cause is not known.
+  - `GetCurrentActiveAbility()` on a unit that is not a hero and not on our team: "'CDOTA_Bot_Script::GetCurrentActiveAbility'
+    called on an entity (npc_dota_roshan ...) that isn't a bot!". Headless server consoles of 2026-12-28/29 (30 games):
+    708 warnings, 4 to 65 a game, all on neutral-team units that cast spells (Roshan 541, mud golem 89, ogre seal 19,
+    ogre mauler 18, black dragon 18, ancient frog mage 16, radigull 4, ice shaman 3). Heroes read fine on either team,
+    a human's hero too (`[SHy-HUMAN] objective ... active=sniper_shrapnel`). What the refused read returns is unverified
+    (no caller errored, so most likely nil). `bots/lib/systems/active_ability_guard.lua` answers nil without asking
+    the engine, asks it once at each of the first 10 call sites to print its answer, and names the line:
+    `[SHy-APIGUARD] t= <hero> GetCurrentActiveAbility refused-read unit= at=<file:line> engine=`. Our own non-heroes
+    (summons, dominated creeps) still ask the engine; whether it refuses them is unverified (no warning seen).
 
 The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`.
 

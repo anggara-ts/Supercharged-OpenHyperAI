@@ -249,6 +249,7 @@ function X.Task(bot, now)
 	end
 	return Rules.Schedule({
 		time = now,
+		lanePhase = bot.isInLanePhase,
 		lotusInterval = interval,
 		toLotusMark = toMark,
 		lotusInReach = inReach,
@@ -265,7 +266,9 @@ local function TryStart(bot, lane)
 	end
 	bot._pullTryAt = now + 1
 	local pos = Fu.GetPosition(bot)
-	if pos ~= 4 and pos ~= 5 or now >= Rules.END_TIME then
+	-- The bot's own laning phase (#352: until a T1 of its lane falls, at most 15:00; was END_TIME, 10:00).
+	local lanePhase = bot.isInLanePhase
+	if pos ~= 4 and pos ~= 5 or lanePhase == false or lanePhase == nil and now >= Rules.END_TIME then
 		return false
 	end
 	-- The candidate camps are logged on a support's first laning think, so a game without a pull still shows them.
@@ -282,6 +285,7 @@ local function TryStart(bot, lane)
 	local ok, why = Rules.CanStart({
 		pos = pos,
 		time = now,
+		lanePhase = bot.isInLanePhase,
 		lastPullAt = bot._pullLastAt,
 		hp = Fu.GetHP(bot),
 		frontToEnemyT1 = frontToEnemyT1,

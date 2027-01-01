@@ -669,8 +669,13 @@ end
 -- The camp gate (FarmRules.CampAllowed, #140): the camp type's level, ancient armor, HP to start, and in the laning
 -- phase small / medium camps near the bot between waves only. laneCreeps: lane creeps of either team near the bot
 -- (nil: counted here). gateDist: the distance the laning-phase limit reads (nil: the bot's own); laneDist: that limit
--- (nil: FarmRules.LANE_CAMP_DIST). Returns ok and why.
+-- (nil: FarmRules.LANE_CAMP_DIST). The laning phase is the bot's own flag (#352: until a T1 of its lane falls, at most
+-- 15:00); before the horn, or with no flag yet, FarmRules' clock as before. Returns ok and why.
 Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
+	local lanePhase = bot.isInLanePhase
+	if DotaTime() < 0 then
+		lanePhase = nil
+	end
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
 			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
@@ -685,6 +690,7 @@ Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
 		dist = gateDist or GetUnitToLocationDistance(bot, camp.cattr.location),
 		laneDist = laneDist,
 		laneCreeps = laneCreeps,
+		lanePhase = lanePhase,
 	})
 end
 -- The camp worth the most gold per second (FarmRules.CampScore / PickBest, #140; maintainer, live game 180: "can we
@@ -1079,9 +1085,6 @@ Site.GetAroundAllyCount = function(bot, radius)
 		end
 	end
 	return allyCount
-end
-Site.IsInLaningPhase = function()
-	return IsModeTurbo() and DotaTime() < 8 * 60 or DotaTime() < 12 * 60
 end
 -- Farm rules wait for the hero's must-have items (#38, maintainer 2026-11-20). The items come from match data
 -- (bots/lib/data/must_have_items.lua, written by tools/item-builds/generate.js): per core position, the items of the
