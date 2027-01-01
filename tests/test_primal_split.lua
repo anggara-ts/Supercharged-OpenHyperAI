@@ -72,7 +72,8 @@ for _, kind in ipairs({ "earth", "storm", "fire", "void" }) do
 	end
 end
 
--- Positive control: the ally-tower branch (the line that errored) is reached and casts on the tower's target.
+-- Positive control: the ally-tower branch (the line that errored) is reached and casts on the tower's target. The
+-- brewling's own GetNearbyTowers stays nil, as in the game: the tower is read by id (TowerThreat.Near, #285).
 T.test("primal split: earth brewling hurls the boulder at the hero our tower attacks", function()
 	local owner = Stub.reset({ hero = "npc_dota_hero_brewmaster", time = 700 })
 	local PrimalSplit = require(GetScriptDirectory() .. "/lib/hero/minion_lib/primal_split")
@@ -90,12 +91,7 @@ T.test("primal split: earth brewling hurls the boulder at the hero our tower att
 	tower.GetAttackTarget = function()
 		return enemy
 	end
-	minion.GetNearbyTowers = function(_, _, enemyTowers)
-		if enemyTowers then
-			return nil
-		end
-		return { tower }
-	end
+	Stub.towers[owner:GetTeam()][TOWER_MID_1] = tower
 	PrimalSplit.MinionThink(owner, minion)
 	T.eq(#minion.orders, 1, "one order")
 	T.eq(minion.orders[1][1], "cast", "a cast")

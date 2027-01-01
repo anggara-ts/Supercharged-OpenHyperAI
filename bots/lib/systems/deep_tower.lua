@@ -5,6 +5,8 @@
 -- last-hit overlay (last_hit_overlay.lua) and the early-game anti-dive (mode_retreat_generic.lua).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local TempoRules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
+-- "A tower that exists or can hit me" (#285): standing (seen or not, invulnerable or not) and its reach.
+local TowerThreat = require(GetScriptDirectory() .. "/lib/systems/tower_threat")
 
 local DeepTower = {}
 
@@ -36,10 +38,13 @@ function DeepTower.InReach(...)
 	local ids = deepIds()
 	for k = 1, #ids do
 		local tower = GetTower(enemyTeam, ids[k])
-		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+		if TowerThreat.Stands(tower) then
 			-- The ids are tier 2+: a name the pattern does not read still counts as tier 2.
 			local tier = TempoRules.TowerTier(tower:GetUnitName()) or 2
-			local range = tower:GetAttackRange()
+			-- A seen tower: the engine's range, as before. A tower in the fog: the tier's range from the game files
+			-- (TowerThreat.RangeRule), not the 200 the GetAttackRange wrapper answers for an unseen unit (#285).
+			local seen = tower:CanBeSeen()
+			local range = TowerThreat.RangeRule(seen, seen and tower:GetAttackRange() or nil, tier)
 			for i = 1, count do
 				local location = select(i, ...)
 				if location ~= nil then
@@ -54,8 +59,9 @@ function DeepTower.InReach(...)
 	return nil
 end
 
--- [SHy-HARASS] t= <hero> skip why=deep-tower tower= invuln= dist= src=harass|reset|lasthit|overlay target=, at most
--- every 5s per bot (invuln=: whether the tower is invulnerable, which a T2 should be while its T1 stands).
+-- [SHy-HARASS] t= <hero> skip why=deep-tower tower= invuln= dist= src=harass|reset|lasthit|overlay target= seen=
+-- range=, at most every 5s per bot (invuln=: whether the tower is invulnerable, which a T2 should be while its T1
+-- stands; it reads false for a tower we cannot see. seen=false: a tower in the fog, its range= the game files' (#285)).
 function DeepTower.LogSkip(bot, src, tower, dist, target)
 	if DotaTime() < (bot._deepTowerLogAt or -999) then
 		return
@@ -64,14 +70,16 @@ function DeepTower.LogSkip(bot, src, tower, dist, target)
 	pcall(
 		print,
 		string.format(
-			"[SHy-HARASS] t=%.0f %s skip why=deep-tower tower=%s invuln=%s dist=%d src=%s target=%s",
+			"[SHy-HARASS] t=%.0f %s skip why=deep-tower tower=%s invuln=%s dist=%d src=%s target=%s seen=%s range=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
 			tostring(tower:IsInvulnerable()),
 			math.floor(dist or -1),
 			src,
-			target ~= nil and not target:IsNull() and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-"
+			target ~= nil and not target:IsNull() and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-",
+			tostring(tower:CanBeSeen()),
+			math.floor(TowerThreat.Range(tower))
 		)
 	)
 end

@@ -5,6 +5,9 @@ local AstralPullDesire, AttackUnits, UseDispelMagic, UseCyclone, UseWindWalk, Us
 local Cyclone, ConsiderMove
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local MinionUtils = require(GetScriptDirectory() .. "/lib/hero/minion_lib/utils")
+-- Towers by id (#285): GetNearbyTowers answers nil for every non-hero (global_overrides.lua), so a brewling's tower
+-- rules never saw a tower (game 085). TowerThreat.Near reads the team's towers, seen or not, invulnerable or not.
+local TowerThreat = require(GetScriptDirectory() .. "/lib/systems/tower_threat")
 local X = {}
 local bot = nil
 local dispelMagicDesire, cycloneDesire, windWalkDesire, hurlBoulderDesire = 0, 0, 0, 0
@@ -31,6 +34,37 @@ local function LogBrewlingCast(minion, spell, why, target)
 			spell,
 			tostring(why),
 			targetName
+		)
+	)
+end
+-- The towers of the brewling's enemy (enemy = true) or of its own team within radius, nearest first.
+local function NearTowers(minion, enemy, radius)
+	local team = minion:GetTeam()
+	if enemy then
+		team = team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT
+	end
+	return TowerThreat.Near(team, minion:GetLocation(), radius)
+end
+-- [SHy-BREWLING] t= <owner> <brewling> tower-rule why=lane-hold|lane-flee|push-target|attack-tower tower= dist=
+-- seen= invuln= (at most once per 5s per brewling and why; #285): a tower rule the nil GetNearbyTowers kept off.
+local function LogBrewlingTower(minion, why, tower, dist)
+	local key = "_brewlingTowerLogAt_" .. why
+	if DotaTime() < (minion[key] or -999) then
+		return
+	end
+	minion[key] = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-BREWLING] t=%.0f %s %s tower-rule why=%s tower=%s dist=%d seen=%s invuln=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(minion:GetUnitName(), "npc_dota_brewmaster_", "")),
+			why,
+			(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+			math.floor(dist or -1),
+			tostring(tower:CanBeSeen()),
+			tostring(tower:IsInvulnerable())
 		)
 	)
 end
@@ -152,13 +186,11 @@ function AttackUnits(minion)
 		return nil
 	end
 	if botMode == BOT_MODE_LANING then
-		local enemyTowers = minion:GetNearbyTowers(800, true) or {}
-		for _, tower in pairs(enemyTowers) do
-			if Fu.IsValidBuilding(tower) then
-				local towerTarget = tower:GetAttackTarget()
-				if towerTarget == minion or GetUnitToUnitDistance(minion, tower) <= 700 then
-					return nil
-				end
+		-- Any enemy tower that can shoot: protected, Glyphed or in the fog too (TowerThreat, #285).
+		for _, near in ipairs(NearTowers(minion, true, 800)) do
+			if near.tower:GetAttackTarget() == minion or near.dist <= 700 then
+				LogBrewlingTower(minion, "lane-hold", near.tower, near.dist)
+				return nil
 			end
 		end
 		local botAttackTarget = bot:GetAttackTarget()
@@ -209,14 +241,12 @@ function AttackUnits(minion)
 				end
 			end
 		end
-		local enemyTowers = minion:GetNearbyTowers(1600, true)
-		if
-			enemyTowers
-			and #enemyTowers >= 1
-			and Fu.IsValidBuilding(enemyTowers[1])
-			and not enemyTowers[1]:IsInvulnerable()
-		then
-			return enemyTowers[1]
+		-- The nearest tower it can attack (Fu.IsValidBuilding: seen and not invulnerable).
+		for _, near in ipairs(NearTowers(minion, true, 1600)) do
+			if Fu.IsValidBuilding(near.tower) and not near.tower:IsInvulnerable() then
+				LogBrewlingTower(minion, "push-target", near.tower, near.dist)
+				return near.tower
+			end
 		end
 		local enemyAncient = GetAncient(GetOpposingTeam())
 		if
@@ -255,9 +285,11 @@ function AttackUnits(minion)
 	if nearbyCreeps and #nearbyCreeps >= 1 then
 		return nearbyCreeps[1]
 	end
-	local enemyTowers = minion:GetNearbyTowers(1600, true)
-	if enemyTowers and #enemyTowers >= 1 and Fu.IsValidBuilding(enemyTowers[1]) then
-		return enemyTowers[1]
+	for _, near in ipairs(NearTowers(minion, true, 1600)) do
+		if Fu.IsValidBuilding(near.tower) then
+			LogBrewlingTower(minion, "attack-tower", near.tower, near.dist)
+			return near.tower
+		end
 	end
 	return nil
 end
@@ -382,11 +414,10 @@ function UseHurlBoulder(minion)
 			return BOT_ACTION_DESIRE_HIGH, strongestEnemy, "retreat"
 		end
 	end
-	-- GetNearbyTowers is nil for every non-hero (global_overrides.lua), so a brewling never sees a tower here; game
-	-- 085, 12:16: this loop stopped MinionThink with a script error (x3).
-	local allyTowers = minion:GetNearbyTowers(1600, false) or {}
-	for _, tower in pairs(allyTowers) do
-		local towerTarget = Fu.IsValidBuilding(tower) and tower:GetAttackTarget() or nil
+	-- GetNearbyTowers is nil for every non-hero (global_overrides.lua): game 085, 12:16, this loop stopped MinionThink
+	-- with a script error (x3), and the guard left it seeing no tower. Our towers by id (#285): a protected one shoots.
+	for _, near in ipairs(NearTowers(minion, false, 1600)) do
+		local towerTarget = near.tower:GetAttackTarget()
 		if
 			Fu.IsValidHero(towerTarget)
 			and not towerTarget:IsMagicImmune()
@@ -428,13 +459,10 @@ function ConsiderMove(minion)
 	end
 	local botMode = bot:GetActiveMode()
 	if botMode == BOT_MODE_LANING then
-		local enemyTowers = minion:GetNearbyTowers(800, true) or {}
-		for _, tower in pairs(enemyTowers) do
-			if Fu.IsValidBuilding(tower) then
-				local towerTarget = tower:GetAttackTarget()
-				if towerTarget == minion or GetUnitToUnitDistance(minion, tower) <= 700 then
-					return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain()
-				end
+		for _, near in ipairs(NearTowers(minion, true, 800)) do
+			if near.tower:GetAttackTarget() == minion or near.dist <= 700 then
+				LogBrewlingTower(minion, "lane-flee", near.tower, near.dist)
+				return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain()
 			end
 		end
 		local nearbyEnemies = minion:GetNearbyHeroes(800, true, BOT_MODE_NONE)
