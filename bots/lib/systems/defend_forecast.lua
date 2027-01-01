@@ -116,7 +116,7 @@ local FINISH_DIST = 1200
 local ENEMY_REACH = 700
 local OUR_REACH = 600
 -- No bot is pulled out of its lane before 10:00. Not the bots' own laning flag (bot.isInLanePhase, the laning mode): it
--- stays on until 15:00 for a bot under level 16 with low net worth, and game 122's forecast case was at 14:15.
+-- stays on until a T1 of the bot's lane falls, up to 15:00 (#352), and game 122's forecast case was at 14:15.
 local LANING_END = 600
 -- A sent bot whose defend reason the forecast may not lift (forecast-skip) is not free for this long, so its slot
 -- goes to another bot and its push is not capped.
@@ -1541,6 +1541,20 @@ function DefendForecast.TowerLow(tower)
 	end
 	local _, heroAge = CountNear(EnemySightings(GetOpposingTeam()), tower:GetLocation(), Rules.GIVE_UP_RADIUS)
 	return Rules.GivenUp(hp, heroAge, GlyphReady()) or DefendForecast.GivenUpTower(tower)
+end
+
+-- The team's forecast of a hero group on one of our outer towers (Rules.LaneWhy with Rules.MIN_GROUP heroes:
+-- tower-fell / group-near, not a "wave"), read within 2 s: { lane = "top" / "mid" / "bot", tier =, enemies = }, else
+-- nil. A read of the team's last forecast, no tick (every bot's defend desire ticks it). human_orders.lua reads it: a
+-- Roshan or Tormentor order is refused while it holds ("Defend mid first", #222; maintainer, 2026-12-30: "yes bot may
+-- refuse to prioritize defending lane over roshan/tormentor").
+function DefendForecast.HeroPush()
+	local st = teams[GetTeam()]
+	local forecast = st ~= nil and st.forecast or nil
+	if forecast == nil or DotaTime() - (st.at or -999) > 2 or (forecast.enemies or 0) < Rules.MIN_GROUP then
+		return nil
+	end
+	return { lane = LANE_NAMES[forecast.lane], tier = forecast.tier, enemies = forecast.enemies }
 end
 
 -- The team is pre-defending (Rules.TeamPreDefend, live game 131): a pre-defend trade and a sent bot whose defend lift

@@ -28,6 +28,8 @@ local function arraySome(self, callback, thisArg)
 	return false
 end
 local Push = {}
+-- Perf.Step (#543): names the steps of the push desire in [SHy-PERFALL] kind=detail.
+Push.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local refreshThreatState, getGameState, getLocationState, getUnitState, discountLaneCost, getLaneTargetBuilding, enemyAncient, lastThreatTick, teamPushLane, enemyHeroesAtAncient, enemyHeroesOnHighGround, laneFrontHasEnemies, wasDefendPinged, recentDefendTime, maxPushDesire, lockedPushLane, lockedPushLaneUntil, cohesionBoosts, pushAfterDefendUntil, lastDefendDesire, pushAfterDefendSeconds, stateCacheSeconds, gameStateCache, locationStateCache, unitStateCache, ancientThreatRadius, laneTargetCache
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -2078,6 +2080,7 @@ local function LaneGroup(bot, lane, laneFrontLocation)
 	return group, atFront, Vector(sumX / group, sumY / group, laneFrontLocation.z or 0)
 end
 function Push.GetPushDesireHelper(bot, lane)
+	Push.Step("push.start")
 	if bot.laneToPush == nil then
 		bot.laneToPush = lane
 	end
@@ -2149,6 +2152,7 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 	end
 	local nearbyAllies = Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)
+	Push.Step("push.nearby")
 	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600)
 	local allyCoreCount = 0
 	local enemyCoreCount = 0
@@ -2184,6 +2188,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- join a group push that is already on this lane (PushRules.FiveAliveCap); the rest keep the 0.41 cap.
 	-- Worked out only with every enemy alive and a group already on this lane (per think, per lane: keep it cheap).
 	local fiveCap, fiveJoiners, fiveWhy = nil, 5, "off"
+	Push.Step("push.five")
 	local fiveInputs = { nwLead = 0, levelLead = 0, tier = 0 }
 	local laneRank = -1
 	if gameState.aliveEnemyCount >= 5 and gameState.aliveAllyCount <= gameState.aliveEnemyCount then
@@ -2322,6 +2327,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	end
 	local isNearEnemyFountain = getLocationToLocationDistance(laneFrontLocation, enemyFountainTpPoint) < 5000
 	-- Their Ancient open and us ahead (#12, game 068 50:33): the fewer-than-alive caps count the enemies seen near.
+	Push.Step("push.highGround")
 	local ancientOpen, ahead = AncientOpenAndAhead(gameState)
 	-- Not when every enemy hero is dead (game 045, 28:18: 3 alive vs 0, push capped at 0.15, Dire left for Roshan).
 	-- In a window from enemy deaths, 2 allies at the high ground are enough (an Aegis window still needs 3).
@@ -2393,6 +2399,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	if ownHpCapped then
 		CapPush(0.25, "own-hp")
 	end
+	Push.Step("push.gates")
 	if Fu.IsDoingRoshan(bot) and #Fu.GetAlliesNearLoc(locationState.roshanLocation, 2800) >= 3 then
 		return NoPush(bot, "roshan")
 	end
@@ -2480,6 +2487,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			isSiegingAncient = true
 		end
 	end
+	Push.Step("push.team")
 	local aliveAllyCount = gameState.aliveAllyCount
 	local aliveEnemyCount = gameState.aliveEnemyCount
 	if teamPushLane == nil then
@@ -2865,6 +2873,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			lockedPushLane = nil
 		end
 	end
+	Push.Step("push.lane")
 	local laneDesire = RemapValClamped(GetPushLaneDesire(lane), 0, 1, 0, maxPushDesire)
 	local botLevel = bot:GetLevel()
 	local hpRatio = Fu.GetHP(bot)
@@ -2908,6 +2917,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			laneDesire = laneDesire + RemapValClamped(networthLead, 5000, 10000, 0, 0.5)
 		end
 	end
+	Push.Step("push.ready")
 	local isReadyToPush = botLevel >= 6
 		and (
 			not gameState.isLaningPhase
@@ -2992,6 +3002,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	if FinishTower() then
 		pushDesire = math.max(pushDesire, 0.9)
 	end
+	Push.Step("push.group")
 	local groupHurt = false
 	if isNearEnemyFountain and #alliesNearBot >= 2 then
 		local hurtCount = 0
@@ -5140,6 +5151,7 @@ local function LaneDoneTick(bot)
 	episode.lastAttackAt = lastAttackAt
 end
 function Push.GetPushDesire(bot, lane)
+	Push.Step("push.entry")
 	LaneDoneTick(bot)
 	if
 		bot:IsInvulnerable()
@@ -5152,11 +5164,25 @@ function Push.GetPushDesire(bot, lane)
 	end
 	-- A human's push order (#222, bots/lib/systems/human_orders.lua: `!push <lane>`, a ping on an enemy building or
 	-- its wave, of any ping type): before the level and lane checks below, which would refuse it.
-	local orderDesire = HumanOrders.PushDesire(bot, lane)
+	-- A request for the lane this bot pushes already is a floor: its own push desire stays when higher (game 276, t=2799:
+	-- an advantage push at 0.90 would drop to the request's 0.75; HumanOrders.PushDesire keepOwn, logged push-own).
+	local orderDesire, keepOwn = HumanOrders.PushDesire(bot, lane)
+	local orderFloor = nil
 	if orderDesire ~= nil then
 		NoteOrderLane(lane)
-		bot.pushDesire = orderDesire
-		return orderDesire
+		if not keepOwn or bot:GetLevel() < 6 then
+			bot.pushDesire = orderDesire
+			return orderDesire
+		end
+		orderFloor = orderDesire
+	end
+	-- A human's danger ping in the enemy base called its siege off, or a human called this bot to the Tormentor (#222,
+	-- game 253). The mark keeps the strength push (strength_push.lua Joins) from raising the lane again.
+	if orderFloor == nil and (HumanOrders.BaseHeld(bot, lane) or HumanOrders.TormentorCalled(bot)) then
+		bot._pushHeldAt = bot._pushHeldAt or {}
+		bot._pushHeldAt[lane] = DotaTime()
+		bot.pushDesire = 0
+		return BotModeDesire.None
 	end
 	if bot:GetLevel() < 6 then
 		return BotModeDesire.None
@@ -5165,6 +5191,7 @@ function Push.GetPushDesire(bot, lane)
 	bot._pushRaisedAt = nil
 	bot._pushGate = nil
 	local desire = math.min(Push.GetPushDesireHelper(bot, lane), 1)
+	Push.Step("push.after")
 	-- A low tower in reach, or a held finish's tower after its Glyph, past this lane's gates (game 106 fix A.1 / A.2).
 	Push.FinishExemptArm(bot, lane)
 	desire = FinishHoldDesire(bot, lane, desire)
@@ -5197,6 +5224,10 @@ function Push.GetPushDesire(bot, lane)
 				tostring(lane)
 			)
 		)
+	end
+	if orderFloor ~= nil then
+		HumanOrders.NoteOwnPush(bot, lane, desire, orderFloor)
+		desire = math.max(desire, orderFloor)
 	end
 	-- Farm stays under a group push this bot was asked into (mode_farm_generic.lua reads it).
 	if bot._pushRaisedAt == now and desire >= 0.5 and not yielded then

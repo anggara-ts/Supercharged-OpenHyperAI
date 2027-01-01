@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -473,6 +474,13 @@ function X.ConsiderSkewer()
 	if not skewerAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
+	-- #348: Skewer is ROOT_DISABLES (npc_dota_hero_magnataur.txt), and a leash blocks it too (Dream Coil: the engine
+	-- refused casts "while rooted" in the seconds after Magnus's Blink + RP + Skewer, live game 3f2b3ab, t=2154-2160).
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil then
+		Fu.LogLeashSkip(bot, "magnataur_skewer", blockedWhy)
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
 	local skewerRange = skewerAbility:GetSpecialValueInt("range")
 	local castPoint = skewerAbility:GetCastPoint()
 	local speed = skewerAbility:GetSpecialValueInt("skewer_speed")
@@ -650,7 +658,19 @@ function X.ConsiderBlinkRP()
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
+		else
+			return X.AreaOpenBlink(castPoint)
 		end
+	end
+	return BOT_ACTION_DESIRE_NONE
+end
+-- (#228) No team fight yet: Blink + Reverse Polarity (+ Skewer) into 3+ packed enemy heroes when 2+ allies can follow
+-- within 3.5s, the time of a path that lands by Blink ([SHy-AREAOPEN] open via=blink-rp).
+function X.AreaOpenBlink(castPoint)
+	local open, spot = AreaOpen.Try(bot, "blink-rp", 1199, { needsBlink = true, blinkReady = true, delay = castPoint })
+	if open then
+		blinkLocation = spot
+		return BOT_ACTION_DESIRE_HIGH
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
@@ -747,6 +767,8 @@ function X.ConsiderBlinkRPSkewer()
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
+		else
+			return X.AreaOpenBlink(castPoint)
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
@@ -824,6 +846,12 @@ function HasBlink()
 		end
 	end
 	if foundBlink ~= nil and foundBlink:IsFullyCastable() then
+		-- #348: no Blink combo while rooted or leashed (Blink is ROOT_DISABLES, items.txt).
+		local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+		if blockedWhy ~= nil then
+			Fu.LogLeashSkip(bot, foundBlink:GetName(), blockedWhy)
+			return false
+		end
 		blinkItem = foundBlink
 		return true
 	end
