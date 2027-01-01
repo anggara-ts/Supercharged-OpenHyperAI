@@ -301,7 +301,8 @@ end
 --   kept       the claimer so far can take it and the nearest is not more than CONTEST_STEP nearer.
 -- "The nearest" in a contest: the nearest taker, or a taker with a free main slot at most CONTEST_STEP further when the
 -- nearest has to put an item aside (FreeSlotFirst). Against such a taker, neither the pick's own walk nor `kept` holds
--- the claim for a pick or claimer that has to put an item aside.
+-- the claim for a pick or claimer that has to put an item aside, unless the pick's nine slots are full (it keeps the
+-- claim while no ally is nearer).
 function RoshanDropRules.AegisClaimer(cands, o)
 	o = o or {}
 	local pick, why, leaving, passed = ClaimByRule(cands, o)
@@ -339,12 +340,14 @@ function RoshanDropRules.AegisClaimer(cands, o)
 		return pick, why, leaving, passed
 	end
 	-- The pick goes for it itself (it is only left out of the takers for a full bag, or it ties with the nearest):
-	-- the claim does not move away from the Aegis.
+	-- the claim does not move away from the Aegis. Unless a taker with a free main slot goes first (FreeSlotFirst) and
+	-- the pick has room for what it puts aside; a pick whose nine slots are full keeps the claim until an ally is
+	-- nearer (the 2026-12-25 default, above).
 	if
 		held == nil
 		and not pick.retreating
 		and nearest.dist >= (pick.dist or math.huge)
-		and not RoshanDropRules.FreeSlotFirst(nearest, pick)
+		and not (pick.bagFull ~= true and RoshanDropRules.FreeSlotFirst(nearest, pick))
 	then
 		return pick, why, leaving, passed
 	end
