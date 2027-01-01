@@ -464,7 +464,7 @@ T.test("glyph walk-out smoke: off the lane, a short step never ends nearer the t
 		T.stub.time = t0 + 0.5 + (i - 1) * 1.1
 		Usage.LeaveGlyphedTower()
 	end
-	T.eq(countPrinted("pick=esc-forward-step200"), 1, "the short step is reached")
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step200"), 1, "the short step is reached")
 	local switches, worst = 0, nil
 	for _, line in ipairs(T.stub.printed) do
 		if string.find(line, "glyph-leave-switch", 1, true) then
