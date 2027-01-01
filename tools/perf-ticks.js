@@ -17,9 +17,13 @@
 //             the same share of the desire work, 60% of the tick-to-tick variance would be gone. The rest is inside
 //             the groups (what the calls of one tick cost, and collections).
 //   rounds    ticks by the number of bots whose modes were asked for a desire in them: share, mean ms, and the
-//             share a team whose bots' rounds fell on ticks independently of each other would show (a binomial with
-//             the same mean). More ticks with 0 and with many rounds than that: the rounds come in clumps.
-//   heavy     the same for the item think's heavy part.
+//             share a team whose bots' rounds fell on ticks independently of each other would show (a binomial of
+//             five bots, worked out per window line with that window's rate and added up: the rate changes over a
+//             game). More ticks with 0 and with many rounds than that: the rounds come in clumps.
+//   heavy     ticks by the number of bots whose item think ran its heavy part. No "if independent" column: a bot in
+//             danger runs it on every tick and a calm one on every third, so no single rate describes them.
+//   phase     from the sampled seconds: of the ticks with a heavy think, how many were followed by two ticks without
+//             one (the N,0,0 pattern of calm bots that run the heavy part on the same tick).
 //   dear      the ticks of 4 / 8 ms and more: mean ms, mean rounds, mean heavy thinks, share with a collection,
 //             next to the same means over all ticks.
 // And from the sampled seconds, where both teams printed the same ticks:
@@ -80,7 +84,7 @@ function choose(n, k) {
 
 // The window lines of one team added up.
 function addWindows(lines) {
-	const sum = { frames: 0, ms: 0, sq: 0, desire: 0, gcN: 0, gcMs: 0, over: {}, cells: {} };
+	const sum = { frames: 0, ms: 0, sq: 0, desire: 0, gcN: 0, gcMs: 0, over: {}, cells: {}, expected: {} };
 	for (const kv of lines) {
 		const frames = Number(kv.frames);
 		const mean = Number(kv.ms);
@@ -104,11 +108,18 @@ function addWindows(lines) {
 			o.gc += withGc;
 		}
 		if (kv.cells && kv.cells !== "-") {
+			let rounds = 0;
 			for (const cell of kv.cells.split(",")) {
 				const [pair, n, ms] = cell.split(":");
 				const c = (sum.cells[pair] = sum.cells[pair] || { n: 0, ms: 0 });
 				c.n += Number(n);
 				c.ms += Number(n) * Number(ms);
+				rounds += Number(pair.split(".")[0]) * Number(n);
+			}
+			// What five bots would show in this window if each one's round fell on a tick independently of the others.
+			const p = Math.min(1, rounds / frames / 5);
+			for (let k = 0; k <= 5; k++) {
+				sum.expected[k] = (sum.expected[k] || 0) + frames * choose(5, k) * p ** k * (1 - p) ** (5 - k);
 			}
 		}
 	}
@@ -131,20 +142,19 @@ function grouped(sum, keyOf) {
 	return { rows: Object.values(groups).sort((a, b) => a.key - b.key), between: between / sum.frames };
 }
 
-function countTable(title, sum, rows) {
+// expected: ticks per count that independent bots would show (desire rounds only), or null for no such column.
+function countTable(title, rows, expected) {
 	const total = rows.reduce((a, g) => a + g.n, 0);
 	const perTick = rows.reduce((a, g) => a + g.key * g.n, 0) / total;
-	const p = Math.min(1, perTick / 5);
 	console.log(`  ${title}: ${fixed(perTick, 2)} a tick (${fixed(perTick * 30, 1)} a second)`);
-	console.log("    count   ticks    share   if independent   mean ms");
+	console.log("    count   ticks    share" + (expected ? "   if independent" : "") + "   mean ms");
 	for (const g of rows) {
-		const expected = g.key <= 5 ? choose(5, g.key) * p ** g.key * (1 - p) ** (5 - g.key) : 0;
 		console.log(
 			"    " +
 				String(g.key).padStart(5) +
 				String(g.n).padStart(8) +
 				pct(g.n, total).padStart(9) +
-				((100 * expected).toFixed(1) + "%").padStart(17) +
+				(expected ? pct(expected[g.key] || 0, total).padStart(17) : "") +
 				fixed(g.ms / g.n, 2).padStart(10),
 		);
 	}
@@ -170,8 +180,8 @@ function report(team, lines) {
 			`both ${pct(byPair.between, variance)} of the variance (${fixed(variance, 2)} ms2); ` +
 			`sd left inside the groups ${fixed(Math.sqrt(Math.max(0, variance - byPair.between)), 2)} ms`,
 	);
-	countTable("desire rounds", sum, byRounds.rows);
-	countTable("heavy item thinks", sum, byHeavy.rows);
+	countTable("desire rounds", byRounds.rows, sum.expected);
+	countTable("heavy item thinks", byHeavy.rows, null);
 	const allRounds = byRounds.rows.reduce((a, g) => a + g.key * g.n, 0) / sum.frames;
 	const allHeavy = byHeavy.rows.reduce((a, g) => a + g.key * g.n, 0) / sum.frames;
 	console.log("  dear ticks      ticks   mean ms   rounds   heavy   with a collection");
@@ -200,6 +210,33 @@ function report(team, lines) {
 function sd(values) {
 	const mean = values.reduce((a, b) => a + b, 0) / values.length;
 	return Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
+}
+
+// Calm bots run the heavy part on every third tick. If they do it on the same tick, a sampled second reads N,0,0.
+function heavyPhase(samples) {
+	for (const team of [...new Set(samples.map((kv) => kv.team))].sort()) {
+		let withHeavy = 0;
+		let thenTwoEmpty = 0;
+		let ticks = 0;
+		let seconds = 0;
+		for (const kv of samples) {
+			if (kv.team !== team) continue;
+			const heavy = list(kv.heavy);
+			seconds += 1;
+			ticks += heavy.length;
+			for (let i = 0; i + 2 < heavy.length; i++) {
+				if (heavy[i] > 0) {
+					withHeavy += 1;
+					if (heavy[i + 1] === 0 && heavy[i + 2] === 0) thenTwoEmpty += 1;
+				}
+			}
+		}
+		if (seconds === 0) continue;
+		console.log(
+			`  phase, team ${team}: ${seconds} sampled seconds, ${ticks} ticks; of ${withHeavy} ticks with a heavy item think, ` +
+				`${pct(thenTwoEmpty, withHeavy)} were followed by two ticks without one`,
+		);
+	}
 }
 
 // Both teams' sampled ticks joined by game second and the tick's place in it.
@@ -262,4 +299,6 @@ console.log(`${file}: game ${gameIndex || games.length} of ${games.length}, ${wi
 for (const team of [...new Set(windows.map((kv) => kv.team))].sort()) {
 	report(team, windows.filter((kv) => kv.team === team));
 }
+console.log("");
+heavyPhase(samples);
 bothTeams(samples);
