@@ -629,6 +629,65 @@ T.test("hold still: the cast guard lets a cheap Blink out of a no-escape stand a
 	T.eq(HoldStill.CastBlocked(bot, ability("item_tpscroll", 0), nil, "none"), false)
 end)
 
+-- Headless game 347 t=2681: Puck's Jaunt went out in the move window as cast-free why=no-distance (jump-probe dist=529
+-- lost=754 died=1). The hero file registers the distance to her Orb (bot._castJumpDist), and the guard prices it.
+T.test("hold still: a Jaunt is priced by the distance its hero registers", function()
+	local bot, HoldStill = standingWarlock()
+	local hold = bot._holdStill
+	hold.untilAt, hold.act, hold.reason, hold.walkCost = nil, "move", "zone", 100
+	local orbDist = nil
+	bot._castJumpDist = {
+		puck_ethereal_jaunt = function()
+			return orbDist
+		end,
+	}
+	local jaunt = ability("puck_ethereal_jaunt", 0)
+	-- No Orb in flight: nothing registered answers, the distance is not known and it goes as before.
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+	T.ok(printedLine("cast%-free why=no%-distance spell=puck_ethereal_jaunt") ~= nil, "the free line")
+	-- The Orb 1000 away: 1000 x Rupture's share against a 100 walk: held, with the distance in the line.
+	orbDist = 1000
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), true)
+	local line = printedLine("cast%-skip why=jump%-cost spell=puck_ethereal_jaunt")
+	T.ok(line ~= nil and string.find(line, "dist=1000", 1, true) ~= nil, tostring(line))
+	-- A dearer walk (and HP to spare): the Jaunt goes.
+	hold.walkCost = 5000
+	bot.GetHealth = function()
+		return 20000
+	end
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+	T.ok(printedLine("cast%-go why=jump%-cheap spell=puck_ethereal_jaunt") ~= nil, "the go line")
+	-- A registry entry that errors is ignored, not raised.
+	bot._castJumpDist.puck_ethereal_jaunt = function()
+		error("boom")
+	end
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+end)
+
+T.test("puck: the Jaunt's distance is her own Orb's, nil without one", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_puck", slot = 2 })
+	local ok, err = T.stub.load("bots/heroes/hero_puck")
+	T.ok(ok, "hero_puck loads: " .. tostring(err))
+	local distFn = bot._castJumpDist ~= nil and bot._castJumpDist.puck_ethereal_jaunt or nil
+	T.ok(type(distFn) == "function", "registered")
+	T.eq(distFn(bot), nil, "no Orb in flight")
+	local here = bot:GetLocation()
+	local orbAbility = {
+		GetName = function()
+			return "puck_illusory_orb"
+		end,
+	}
+	local enemy = T.stub.teams[TEAM_DIRE][1]
+	local list = {
+		{ ability = orbAbility, location = Vector(here.x + 300, here.y, 0), caster = enemy },
+		{ ability = orbAbility, location = Vector(here.x + 800, here.y, 0), caster = bot },
+	}
+	_G.GetLinearProjectiles = function()
+		return list
+	end
+	T.near(distFn(bot), 800, 0.5, "her Orb, not an enemy Puck's")
+end)
+
 T.test("hold still: a Blink reads castable in a no-escape stand only", function()
 	local bot = standingWarlock(function()
 		CDOTABaseAbility_BotScript.IsFullyCastable = function()

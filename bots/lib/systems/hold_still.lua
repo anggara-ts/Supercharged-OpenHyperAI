@@ -26,7 +26,8 @@
 -- (jump-probe act=move; most likely the walk out of a Blood Rite 388 away, reason not logged), the retreat Blink jumped
 -- 1199 instead of that short walk and Rupture took 661 HP. In the hold's move window the cast guard prices every other
 -- caster-moving cast the same way (X.CastBlocked: Force Staff / Pike pushes, leaps by their game-value distance or their
--- target's), held when dearer than the walk; one whose distance is not known goes.
+-- target's, Puck's Ethereal Jaunt by the distance to her flying Orb, which hero_puck.lua registers on her as
+-- bot._castJumpDist), held when dearer than the walk; one whose distance is not known goes.
 --
 -- Cost: without an enemy Bloodseeker / Rubick / Techies, a field read per think. With one, one HasModifier per debuff
 -- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check). While
@@ -46,8 +47,9 @@
 --   out (one per target per HIT_COUNT_GAP); skips: casts and attacks held back. died=1: the bot died standing. No think
 --   runs while a bot is dead, so that line prints at the respawn (respawned=) and carries t= of its last think alive.
 -- [SHy-HOLDSTILL] t= <hero> cast-skip why=moves|range spell=<name> (on a change of why or spell)
--- [SHy-HOLDSTILL] t= <hero> cast-skip why=jump-cost | cast-go why=rupture-escape spell= cost= threat= hp= dist= rule= alt=
---   share= act= reason= (a priced jump held, or a Blink let out of a no-escape stand), cast-free why=no-distance spell=
+-- [SHy-HOLDSTILL] t= <hero> cast-skip why=jump-cost | cast-go why=rupture-escape|jump-cheap spell= cost= threat= hp= dist=
+--   rule= alt= share= act= reason= (a priced jump held, a Blink let out of a no-escape stand, or a move-window jump that
+--   costs less than the walk and goes), cast-free why=no-distance spell=
 --   act= reason= (a move-window jump whose distance is not known); each on a change of what, spell or rule
 -- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100,
 --   or sign=-1 signMods=unseen: a "minefield" modifier on the hero and no sign found; at most PROBE_MAX lines per bot
@@ -753,7 +755,8 @@ local function logSkip(unit, hold, why, name)
 end
 
 -- A jump's line, on a change of what, spell or rule: cast-skip why=jump-cost (priced and held), cast-go why=rupture-escape
--- (a Blink let out of a no-escape stand), cast-free why=no-distance (a move-window cast whose distance is not known).
+-- (a Blink let out of a no-escape stand), cast-go why=jump-cheap (a priced move-window cast that goes), cast-free
+-- why=no-distance (a move-window cast whose distance is not known).
 local function logJump(unit, hold, what, name, price)
 	local key = what .. "|" .. name .. "|" .. tostring(price ~= nil and price.rule or "-")
 	if key == hold.lastJumpLog then
@@ -785,6 +788,19 @@ end
 -- How far a caster-moving cast takes the caster (Rules.CastJumpDist): the target's distance (to the cast range for a
 -- point), else a game value: an item's push (items.txt push_length on self, Hurricane Pike's enemy_length on an
 -- enemy), or a no-target leap's distance (Rules.JUMP_KEYS at the ability's level). nil: not known.
+-- A jump whose length only the hero file knows is read from the unit's own registry, unit._castJumpDist[name] =
+-- function(unit) -> distance or nil (headless game 347, t=2681: Puck's Ethereal Jaunt goes to her flying Illusory Orb,
+-- and it went out unpriced, cast-free why=no-distance, then jump-probe dist=529 lost=754 died=1). hero_puck.lua
+-- registers it; this file requires no hero file. nil (no Orb in flight) falls back to the game values.
+local function registeredDist(unit, name)
+	local registry = unit._castJumpDist
+	local distFn = type(registry) == "table" and registry[name] or nil
+	if type(distFn) ~= "function" then
+		return nil
+	end
+	local okD, dist = pcall(distFn, unit)
+	return okD and type(dist) == "number" and dist or nil
+end
 local function jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
 	local targetDist = nil
 	if kind == "entity" and not onSelf and target ~= nil then
@@ -797,11 +813,11 @@ local function jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
 			targetDist = GetUnitToLocationDistance(unit, treeLoc)
 		end
 	end
-	local fixed = nil
+	local fixed = registeredDist(unit, name)
 	local item = GameValues.Item[name]
-	if item ~= nil then
+	if fixed == nil and item ~= nil then
 		fixed = (onEnemy and item.enemy_length) or (onSelf and item.push_length) or nil
-	elseif kind == "none" then
+	elseif fixed == nil and kind == "none" then
 		local okL, level = pcall(ability.GetLevel, ability)
 		level = okL and type(level) == "number" and level > 0 and level or nil
 		for _, key in ipairs(Rules.JUMP_KEYS) do
@@ -856,6 +872,7 @@ function X.CastBlocked(unit, ability, target, kind)
 			logJump(unit, hold, "cast-skip why=jump-cost", name, price)
 			return true
 		end
+		logJump(unit, hold, "cast-go why=jump-cheap", name, price)
 		return false
 	end
 	if moves then
