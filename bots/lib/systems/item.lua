@@ -2206,8 +2206,9 @@ local function ConsumableRoomByAegis(bot, itemName)
 		return false
 	end
 	local state = aegisClaims[GetTeam()]
+	-- Only while another ally holds the claim (the rule names an Aegis another ally claims).
 	local claimer = state ~= nil and not state.reported and state.unit or nil
-	if claimer == bot then
+	if claimer == nil or claimer == bot then
 		return false
 	end
 	for _, drop in pairs(GetDroppedItemList() or {}) do
@@ -2225,7 +2226,7 @@ local function ConsumableRoomByAegis(bot, itemName)
 							HeroShort(bot),
 							(string.gsub(itemName, "^item_", "")),
 							aegisDist,
-							claimer ~= nil and HeroShort(claimer) or "-"
+							HeroShort(claimer)
 						)
 					)
 				end
