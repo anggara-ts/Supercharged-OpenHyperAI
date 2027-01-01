@@ -805,6 +805,40 @@ local function LevelUpAbilities()
 				LogTalent(fallback)
 			end
 		else
+			-- (#47, sweep game 380) The entry waits for a hero level: spend the point on the next entry that can be
+			-- learned now, and keep the waiting one first. Winter Wyvern's Eldwurm's Edda raised Splinter Blast from
+			-- 3/4 to 4/5 at hero level 5 (t=583 edda-result), so the list's 4th Splinter Blast point asked for rank 5
+			-- at level 7; the engine wants level 9 for it (`[SHy-SKILL] waiting ... rank=4 required=9`), and two points
+			-- sat unspent until then. Talents keep their own path above.
+			if
+				not ability:IsHidden()
+				and not ability:IsTalent()
+				and level < ability:GetHeroLevelRequiredToUpgrade()
+			then
+				for index = 2, #abilityLevelUpList do
+					local laterName = abilityLevelUpList[index]
+					local later = laterName ~= nil and laterName ~= abilityName and bot:GetAbilityByName(laterName)
+						or nil
+					if later ~= nil and not later:IsTalent() and CanLearn(later) then
+						table.remove(abilityLevelUpList, index)
+						bot:ActionImmediate_LevelAbility(laterName)
+						print(
+							string.format(
+								"[SHy-SKILL] t=%.0f %s level-wait-skip wait=%s required=%d took=%s from=%d level=%d points=%d",
+								DotaTime(),
+								(string.gsub(botName, "npc_dota_hero_", "")),
+								abilityName,
+								ability:GetHeroLevelRequiredToUpgrade(),
+								laterName,
+								index,
+								level,
+								bot:GetAbilityPoints()
+							)
+						)
+						return
+					end
+				end
+			end
 			log("[WARN] Skipped to level up ability %s for %s for this time because it may fail.", abilityName, botName)
 			if level > 25 then
 				log("[WARN] Ignore ability %s for %s because it may always fail.", abilityName, botName)
