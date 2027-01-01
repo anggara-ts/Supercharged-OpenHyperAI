@@ -32,6 +32,9 @@
 --     returned again (the leak avoided); creep...: the part of each for a creep.
 --   [SHy-PROJ] t= <hero> sites window= sampled= list=<file:line>=<entries>,...
 --     where the returned entries were asked from: every SITE_EVERY-th engine answer with a projectile is looked up.
+--   [SHy-PROJ] t= <hero> chain-frost-check=on|off team= players= hero=<lich|rubick|morphling|->
+--     once per team, when the hero names of both teams are known: whether the outpost mode's Chain Frost check (the
+--     second largest source of returned entries in game 343) runs in this game. See ChainFrostPossible below.
 -- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
 -- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
 local ProjectileReads = {}
@@ -286,6 +289,82 @@ function ProjectileReads.Install(class, opts)
 		class[ProjectileReads.METHOD] = ProjectileReads.Read
 	end
 	return why == nil or why == "already"
+end
+
+-- Can a Chain Frost fly at one of our heroes in this game? (#543; maintainer, 2027-01-01: the outpost mode's check
+-- "only against Lich, Rubick or Morphling".) The outpost mode asks for the projectiles of every allied hero within
+-- 700 on each desire call to find one, and every projectile the engine returns leaks (above): 31% of the entries
+-- still returned in game 343, 45% after minute 25, in a game without a Lich.
+-- Only Lich has the spell (game files: lich_chain_frost). Rubick casts it after stealing it and Morphling after
+-- morphing into a Lich, and a reflected cast of our own Lich flies at our heroes too, so the check stays on when any
+-- hero of either team is one of the three. That is wider than "the enemy has one of them", on purpose.
+ProjectileReads.CHAIN_FROST_HEROES = {
+	npc_dota_hero_lich = true,
+	npc_dota_hero_rubick = true,
+	npc_dota_hero_morphling = true,
+}
+
+local chainFrostPossible = nil -- nil until every hero name of both teams is known
+
+-- Pure: tests read it. names[1..players] are the selected hero names of both teams' players. Returns true or false
+-- and the hero that keeps the check on; nil while a name is missing (not picked yet) or nobody is listed.
+function ProjectileReads.ChainFrostFromNames(names, players)
+	if players < 1 then
+		return nil
+	end
+	local found = nil
+	for index = 1, players do
+		local name = names[index]
+		if type(name) ~= "string" or name == "" then
+			return nil
+		end
+		if found == nil and ProjectileReads.CHAIN_FROST_HEROES[name] then
+			found = name
+		end
+	end
+	return found ~= nil, found
+end
+
+-- The line printed when the answer is known. Pure: tests read it.
+function ProjectileReads.FormatChainFrost(now, heroName, team, players, possible, found)
+	return string.format(
+		"[SHy-PROJ] t=%.0f %s chain-frost-check=%s team=%d players=%d hero=%s",
+		now,
+		heroName,
+		possible and "on" or "off",
+		team,
+		players,
+		found ~= nil and (string.gsub(found, "npc_dota_hero_", "")) or "-"
+	)
+end
+
+-- True while the answer is not known (a name is missing, or the engine refused a read): the check then runs as before.
+-- Heroes do not change during a game, so the answer is kept for the team once it is known.
+function ProjectileReads.ChainFrostPossible()
+	if chainFrostPossible ~= nil then
+		return chainFrostPossible
+	end
+	local names, players = {}, 0
+	local ok = pcall(function()
+		for _, team in ipairs({ GetTeam(), GetOpposingTeam() }) do
+			for _, playerId in ipairs(GetTeamPlayers(team) or {}) do
+				players = players + 1
+				names[players] = GetSelectedHeroName(playerId)
+			end
+		end
+	end)
+	if not ok then
+		return true
+	end
+	local possible, found = ProjectileReads.ChainFrostFromNames(names, players)
+	if possible == nil then
+		return true
+	end
+	chainFrostPossible = possible
+	if logOn then
+		print(ProjectileReads.FormatChainFrost(DotaTime(), HeroName(), OurTeam(), players, possible, found))
+	end
+	return possible
 end
 
 return ProjectileReads

@@ -162,3 +162,118 @@ T.test("projectile reads: installed on the unit class by global_overrides (#543)
 	T.ok(Reads.Install(CDOTA_Bot_Script, { log = false }), "a second install is a no-op")
 	T.eq(CDOTA_Bot_Script.GetIncomingTrackingProjectiles, Reads.Read)
 end)
+
+T.test(
+	"chain frost check: on with a Lich, Rubick or Morphling on either team, off without, open while unknown (#543)",
+	function()
+		local _, Reads = load()
+		local function names(...)
+			return { ... }
+		end
+		local possible, found = Reads.ChainFrostFromNames(names("npc_dota_hero_lina", "npc_dota_hero_axe"), 2)
+		T.eq(possible, false, "no hero that can cast it")
+		T.eq(found, nil)
+		possible, found = Reads.ChainFrostFromNames(names("npc_dota_hero_lina", "npc_dota_hero_lich"), 2)
+		T.eq(possible, true)
+		T.eq(found, "npc_dota_hero_lich")
+		T.eq((Reads.ChainFrostFromNames(names("npc_dota_hero_rubick", "npc_dota_hero_axe"), 2)), true, "a stolen cast")
+		T.eq(
+			(Reads.ChainFrostFromNames(names("npc_dota_hero_axe", "npc_dota_hero_morphling"), 2)),
+			true,
+			"a morphed cast"
+		)
+		T.eq((Reads.ChainFrostFromNames(names("npc_dota_hero_lina", ""), 2)), nil, "a hero not picked yet")
+		T.eq((Reads.ChainFrostFromNames(names("npc_dota_hero_lina"), 2)), nil, "a name the engine did not give")
+		T.eq((Reads.ChainFrostFromNames(names(), 0)), nil, "nobody listed")
+		T.eq(
+			Reads.FormatChainFrost(12, "lina", 2, 10, true, "npc_dota_hero_lich"),
+			"[SHy-PROJ] t=12 lina chain-frost-check=on team=2 players=10 hero=lich"
+		)
+		T.eq(
+			Reads.FormatChainFrost(12, "lina", 3, 10, false, nil),
+			"[SHy-PROJ] t=12 lina chain-frost-check=off team=3 players=10 hero=-"
+		)
+	end
+)
+
+local PLAIN_ALLIES = {
+	"npc_dota_hero_lina",
+	"npc_dota_hero_axe",
+	"npc_dota_hero_sven",
+	"npc_dota_hero_lion",
+	"npc_dota_hero_viper",
+}
+local PLAIN_ENEMIES = {
+	"npc_dota_hero_luna",
+	"npc_dota_hero_pudge",
+	"npc_dota_hero_bane",
+	"npc_dota_hero_kunkka",
+	"npc_dota_hero_dazzle",
+}
+
+-- Loads the module for a game with these ten heroes, the [SHy-*] lines on.
+local function loadGame(allies, enemies)
+	T.stub.reset({ hero = allies[1], allies = allies, enemies = enemies, time = 600 })
+	CDOTA_Bot_Script.GetIncomingTrackingProjectiles = function()
+		return nil
+	end
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	return require(GetScriptDirectory() .. READS)
+end
+
+T.test("chain frost check: read from the ten picked heroes, once per team (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	T.eq(Reads.ChainFrostPossible(), false, "ten heroes, none of the three")
+	T.eq(Reads.ChainFrostPossible(), false)
+	T.eq(#lines("chain-frost-check=off"), 1, "one line per team")
+	T.ok(string.find(lines("chain-frost-check=off")[1], "players=10 hero=-", 1, true) ~= nil)
+
+	local withLich = {
+		"npc_dota_hero_luna",
+		"npc_dota_hero_lich",
+		"npc_dota_hero_bane",
+		"npc_dota_hero_kunkka",
+		"npc_dota_hero_dazzle",
+	}
+	Reads = loadGame(PLAIN_ALLIES, withLich)
+	T.eq(Reads.ChainFrostPossible(), true, "an enemy Lich")
+	T.eq(#lines("chain-frost-check=on"), 1)
+	T.ok(string.find(lines("chain-frost-check=on")[1], "hero=lich", 1, true) ~= nil)
+
+	local ownLich =
+		{ "npc_dota_hero_lina", "npc_dota_hero_axe", "npc_dota_hero_lich", "npc_dota_hero_lion", "npc_dota_hero_viper" }
+	Reads = loadGame(ownLich, PLAIN_ENEMIES)
+	T.eq(Reads.ChainFrostPossible(), true, "our own Lich: a reflected or stolen cast flies at our heroes")
+end)
+
+T.test("chain frost check: stays on while a hero name is missing, and asks again (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	local real = GetSelectedHeroName
+	local asked = 0
+	GetSelectedHeroName = function(playerId)
+		asked = asked + 1
+		return asked == 7 and "" or real(playerId)
+	end
+	T.eq(Reads.ChainFrostPossible(), true, "one hero not picked yet: the check runs as before")
+	T.eq(#lines("chain-frost-check="), 0, "no line before the answer is known")
+	GetSelectedHeroName = function()
+		error("refused")
+	end
+	T.eq(Reads.ChainFrostPossible(), true, "an engine error leaves the check on")
+	GetSelectedHeroName = real
+	T.eq(Reads.ChainFrostPossible(), false, "all ten known: off, and kept")
+	GetSelectedHeroName = function()
+		error("not asked again")
+	end
+	T.eq(Reads.ChainFrostPossible(), false)
+	GetSelectedHeroName = real
+end)
+
+T.test("chain frost check: the outpost mode asks it before it reads any projectile (#543)", function()
+	local src = T.read("bots/mode_outpost_generic.lua")
+	local gate = string.find(src, 'projectile_reads").ChainFrostPossible()', 1, true)
+	local read = string.find(src, "pcall(ChainFrostNear)", 1, true)
+	T.ok(gate ~= nil and read ~= nil and gate < read, "the gate comes before the projectile reads")
+	local _, count = string.gsub(src, "ChainFrostNear%(%)", "")
+	T.eq(count, 1, "one definition and no other caller of the projectile scan")
+end)

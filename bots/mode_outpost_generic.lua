@@ -127,6 +127,11 @@ local function ChainFrostNear()
 	return nil
 end
 local function ConsiderChainFrostSpread()
+	-- #543: the projectile reads below leak Lua memory in the engine, so they run only in a game where a Chain Frost
+	-- can exist (a Lich, Rubick or Morphling on either team; bots/lib/systems/projectile_reads.lua).
+	if not require(GetScriptDirectory() .. "/lib/systems/projectile_reads").ChainFrostPossible() then
+		return false
+	end
 	local ok, frostTarget = pcall(ChainFrostNear)
 	if not ok or frostTarget == nil then
 		return false
@@ -140,6 +145,22 @@ local function ConsiderChainFrostSpread()
 	end
 	if near == 0 then
 		return false
+	end
+	-- [SHy-OUTPOST] t= <hero> chain-frost-spread target=<the hero it flies at> allies=<other allied heroes within
+	-- 650>: the bot steps away from a Chain Frost in flight. At most once per 2 s per bot.
+	if DotaTime() - (bot._chainFrostSpreadLogAt or -100) >= 2 then
+		bot._chainFrostSpreadLogAt = DotaTime()
+		pcall(function()
+			print(
+				string.format(
+					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					(string.gsub(frostTarget:GetUnitName(), "npc_dota_hero_", "")),
+					near
+				)
+			)
+		end)
 	end
 	return true
 end
