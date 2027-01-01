@@ -9,7 +9,9 @@ local MODULE = "/lib/hero/special_units"
 local ARMS = { "cheapfirst", "onewalk", "both" }
 local SWITCHES = { cheapfirst = { "cheapfirst" }, onewalk = { "onewalk" }, both = { "cheapfirst", "onewalk" } }
 
--- { unit name, x, y, hp, max hp, alive }. The bot stands at 0, 0; both teams' other heroes are far away.
+-- { unit name, x, y, hp, max hp, alive, modifier }. The bot stands at 0, 0; both teams' other heroes are far away.
+-- botAttack = { damage, attacks a second } gives the bot an attack (the stub's is 0, and the rule for a dominated
+-- creep asks for damage); picks = true: the old code must return a desire above 0, so the scene reaches its rule.
 local SCENES = {
 	{
 		name = "lane creeps only",
@@ -99,6 +101,35 @@ local SCENES = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
+	-- A rule that picks its unit by a modifier, not by its name: the first onewalk arm dropped these units.
+	{
+		name = "a dominated creep in attack range",
+		botAttack = { 60, 1 },
+		picks = true,
+		units = {
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+			{ "npc_dota_neutral_alpha_wolf", 100, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_creep_badguys_ranged", 500, 100 },
+		},
+	},
+	{
+		name = "a persuaded creep in attack range",
+		botAttack = { 60, 1 },
+		picks = true,
+		units = {
+			{ "npc_dota_neutral_centaur_khan", 100, 50, 900, 1100, true, "modifier_chen_holy_persuasion" },
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+		},
+	},
+	{
+		name = "a dominated creep out of attack range and one out of reach",
+		botAttack = { 60, 1 },
+		units = {
+			{ "npc_dota_neutral_alpha_wolf", 900, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+			{ "npc_dota_neutral_alpha_wolf", 2500, 0, 400, 400, true, "modifier_dominated" },
+		},
+	},
 }
 
 local function ordered(units, order)
@@ -127,6 +158,14 @@ end
 local function play(scene, order, arm)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900 })
 	bot._loc = Vector(0, 0, 0)
+	if scene.botAttack ~= nil then
+		bot.GetAttackDamage = function()
+			return scene.botAttack[1]
+		end
+		bot.GetAttackSpeed = function()
+			return scene.botAttack[2]
+		end
+	end
 	if scene.ally ~= nil then
 		GetTeamMember(2)._loc = Vector(scene.ally[1], scene.ally[2], 0)
 	end
@@ -142,6 +181,11 @@ local function play(scene, order, arm)
 			hero = false,
 		})
 		unit._tag = index .. ":" .. spec[1]
+		if spec[7] ~= nil then
+			unit.HasModifier = function(_, name)
+				return name == spec[7]
+			end
+		end
 		extras[index] = unit
 	end
 	extras = ordered(extras, order)
@@ -185,6 +229,9 @@ T.test("special units scan: both arms decide what the old walks decide, in every
 			local where = scene.name .. ", " .. order
 			local old, oldLeft, oldDesire = play(scene, order, "off")
 			T.ok(oldDesire ~= nil, where .. ": the old code runs on the stub: " .. old)
+			if scene.picks then
+				T.ok(oldDesire ~= nil and oldDesire > 0, where .. ": the old code picks the unit: " .. old)
+			end
 			if oldDesire ~= nil and oldDesire > 0 then
 				picked = picked + 1
 			end
@@ -223,6 +270,43 @@ T.test("special units scan: the name list holds every text the walks look for (#
 		T.ok(string.find(src, '"' .. text .. '"', 1, true) ~= nil, text .. " is still what a helper looks for")
 		T.eq(SpecialUnits.IsSpecialName(text), true, text)
 	end
+	-- A rule picks its unit by a name of the list or by a listed modifier, nothing else: the short list keeps only
+	-- those units, so a rule keyed on anything else would never see its unit. The rules are the conditions one
+	-- level inside the team test of the main loop.
+	local teamTest = string.find(loop, "\n\t\t\tif bot:GetTeam() ~= unit:GetTeam() then\n", 1, true)
+	T.ok(teamTest ~= nil, "the team test of the main loop is found")
+	local rules, pending = 0, nil
+	local function rule(condition)
+		rules = rules + 1
+		T.ok(
+			string.find(condition, "string.find(unitName,", 1, true) ~= nil
+				or string.find(condition, "X.HasSpecialModifier(unit)", 1, true) ~= nil,
+			"a rule picks its unit by a listed name or a listed modifier: " .. condition
+		)
+	end
+	for line in string.gmatch(string.sub(loop, teamTest or 1), "[^\r\n]+") do
+		if pending ~= nil then
+			pending = pending .. " " .. string.gsub(line, "^\t+", "")
+			if line == "\t\t\t\tthen" then
+				rule(pending)
+				pending = nil
+			end
+		elseif line == "\t\t\t\tif" or line == "\t\t\t\telseif" then
+			pending = string.gsub(line, "^\t+", "")
+		elseif string.find(line, "^\t\t\t\tif ") or string.find(line, "^\t\t\t\telseif ") then
+			rule((string.gsub(line, "^\t+", "")))
+		end
+	end
+	T.eq(pending, nil, "every rule's condition ends")
+	T.ok(rules >= 17, "the rules of the main loop are read: " .. rules)
+	-- A modifier test in the loop goes through the list. (A test that only narrows a named rule would be fine, but
+	-- none exists: when one is added, allow it here by name.)
+	T.eq(
+		string.find(loop, "unit:HasModifier(", 1, true),
+		nil,
+		"the main loop asks X.HasSpecialModifier (X.SPECIAL_MODIFIERS), not unit:HasModifier"
+	)
+	T.ok(#SpecialUnits.SPECIAL_MODIFIERS >= 2, "the modifier list")
 	-- No text of the list is a Lua pattern: the list is matched plain, the old tests as patterns.
 	for _, part in ipairs(SpecialUnits.SPECIAL_NAME_PARTS) do
 		T.eq(string.find(part, "[%^%$%(%)%%%.%[%]%*%+%-%?]"), nil, part .. " has no pattern character")
@@ -252,11 +336,36 @@ T.test("special units scan: which names are kept, and the engine's order (#543)"
 		unit("npc_dota_creep_badguys_melee"),
 		unit("npc_dota_phoenix_sun", false),
 		unit("npc_dota_observer_wards")
-	GetUnitList = function()
-		return { ward, creep, dead, cog }
+	-- A unit a rule picks by a modifier keeps a plain creep name: kept within the main loop's 1600 of the bot only.
+	local function carrier(modifier, x)
+		local creepUnit = unit("npc_dota_neutral_alpha_wolf")
+		creepUnit._loc = Vector(x, 0, 0)
+		creepUnit.HasModifier = function(_, name)
+			return name == modifier
+		end
+		return creepUnit
 	end
-	local kept = SpecialUnits.SpecialCandidates()
-	T.eq(#kept, 2, "the creep and the dead unit are left out")
+	bot._loc = Vector(0, 0, 0)
+	for _, named in ipairs({ cog, creep, dead, ward }) do
+		named._loc = Vector(0, 0, 0)
+	end
+	local dominated, persuaded, far, other =
+		carrier("modifier_dominated", 1500),
+		carrier("modifier_chen_holy_persuasion", 200),
+		carrier("modifier_dominated", 1700),
+		carrier("modifier_kobold_taskmaster_speed_aura", 200)
+	GetUnitList = function()
+		return { ward, creep, dominated, dead, far, cog, other, persuaded }
+	end
+	local kept = SpecialUnits.SpecialCandidates(bot)
+	T.eq(#kept, 4, "the creep, the dead unit, the far dominated creep and the creep with another modifier are left out")
 	T.eq(kept[1], ward, "the engine's order")
-	T.eq(kept[2], cog)
+	T.eq(kept[2], dominated, "a dominated creep within 1600")
+	T.eq(kept[3], cog)
+	T.eq(kept[4], persuaded, "a persuaded creep")
+	for _, modifier in ipairs(SpecialUnits.SPECIAL_MODIFIERS) do
+		T.eq(SpecialUnits.HasSpecialModifier(carrier(modifier, 0)), true, modifier)
+	end
+	T.eq(SpecialUnits.HasSpecialModifier(other), false, "another modifier")
+	T.eq(SpecialUnits.HasSpecialModifier(creep), false, "no modifier")
 end)

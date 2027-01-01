@@ -11,8 +11,11 @@ local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_u
 -- before any cheaper test.
 --   cheapfirst  the same walks with the cheap test first: in the main loop the range test before Fu.CanBeAttacked, in
 --               the deward fallback the ward name before it. The same tests joined by "and", in another order.
---   onewalk     one walk per call keeps the valid units a rule of this file can name (X.SPECIAL_NAME_PARTS), in the
---               engine's order, and the walks above go over that short list.
+--   onewalk     one walk per call keeps the valid units a rule of this file can pick, in the engine's order, and the
+--               walks above go over that short list: the units a rule names (X.SPECIAL_NAME_PARTS) and, within the
+--               main loop's 1600, the units a rule picks by a modifier (X.SPECIAL_MODIFIERS: an enemy's dominated or
+--               persuaded creep has an ordinary creep name). The first build of this arm kept named units only, so
+--               the rule for those creeps never ran in it (found 2027-01-01, before anything was kept).
 -- Neither changes a decision (tests/test_special_units_scan.lua runs the old code against both). One field differs
 -- with onewalk: after a desire of 0, bot.special_unit_target is nil or a named unit, where the old loop leaves the
 -- last attackable unit in range. Nothing reads it then: mode_team_roam_generic.lua reads it behind
@@ -78,11 +81,31 @@ function X.IsSpecialName(name)
 	end
 	return known
 end
--- The valid enemy units a rule of this file can name, in the engine's order (the onewalk arm).
-function X.SpecialCandidates()
+-- Every modifier a rule of the main loop picks an enemy unit by, whatever the unit's name: a creep under Helm of the
+-- Dominator or Chen's Holy Persuasion keeps its creep name. A new such rule adds its modifier here and asks
+-- X.HasSpecialModifier: tests/test_special_units_scan.lua refuses a unit:HasModifier call in the loop.
+X.SPECIAL_MODIFIERS = { "modifier_dominated", "modifier_chen_holy_persuasion" }
+function X.HasSpecialModifier(unit)
+	for index = 1, #X.SPECIAL_MODIFIERS do
+		if unit:HasModifier(X.SPECIAL_MODIFIERS[index]) then
+			return true
+		end
+	end
+	return false
+end
+-- The valid enemy units a rule of this file can pick, in the engine's order (the onewalk arm): the named ones at any
+-- distance (the helpers have their own ranges), and the ones with a listed modifier within the main loop's 1600 of
+-- the thinking bot (no other walk uses them).
+function X.SpecialCandidates(thinker)
 	local list = {}
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
-		if Fu.IsValid(unit) and X.IsSpecialName(unit:GetUnitName()) then
+		if
+			Fu.IsValid(unit)
+			and (
+				X.IsSpecialName(unit:GetUnitName())
+				or Fu.IsInRange(thinker, unit, 1600) and X.HasSpecialModifier(unit)
+			)
+		then
 			list[#list + 1] = unit
 		end
 	end
@@ -267,7 +290,7 @@ function X.GetDesire(thinkingBot)
 	local botTarget = Fu.GetProperTarget(bot)
 	local botName = bot:GetUnitName()
 	-- #543 measurement: the short list of the onewalk arm (nil: every walk asks the engine, as before).
-	local candidates = X.scan.onewalk and X.SpecialCandidates() or nil
+	local candidates = X.scan.onewalk and X.SpecialCandidates(bot) or nil
 	local cheapFirst = X.scan.cheapfirst
 	-- Escape Shadow Shaman serpent ward traps (self or ally) before other specials.
 	-- Below teamfight priority; above creeps when no enemy hero is nearby.
@@ -554,11 +577,7 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if
-					unit:HasModifier("modifier_dominated")
-					or unit:HasModifier("modifier_chen_holy_persuasion")
-					or string.find(unitName, "visage_familiar")
-				then
+				if X.HasSpecialModifier(unit) or string.find(unitName, "visage_familiar") then
 					local unitDamage = X.GetUnitAttackDamageWithinTime(unit, 5.5)
 					botDamage = X.GetUnitAttackDamageWithinTime(bot, 5.0)
 					if
