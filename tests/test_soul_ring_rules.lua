@@ -25,8 +25,12 @@ T.test("soul ring rules: a fight or push spell the hero cannot afford", function
 	local fight = { mode = "fight", hp = 1000, maxHp = 1500, mana = 80, maxMana = 500, spellCost = 200 }
 	T.eq(R.Why(fight), "fight", "80 mana, a 200 spell, HP after 830/1500")
 	fight.mode = "push"
-	T.eq(R.Why(fight), "push", "the same in a push")
+	T.eq(R.Why(fight), nil, "a push with nothing near")
+	fight.foes = true
+	T.eq(R.Why(fight), "push", "a push with enemy creeps or heroes near")
 	fight.mode = "fight"
+	fight.foes = nil
+	T.eq(R.Why(fight), "fight", "a fight needs no foes flag")
 	fight.spellCost = 260
 	T.eq(R.Why(fight), nil, "80 + 170 is still short of 260")
 	fight.spellCost = 80

@@ -26,7 +26,7 @@ local ALLOWED = {
 	ability_capture = "npc_abilities.txt; the outpost mode probes for it, missing since 7.42 (#111)",
 	life_stealer_control = "defined in npc_dota_hero_life_stealer.txt but on no slot (an Infest sub-spell);"
 		.. " hero_life_stealer.lua looks for it on the host creep, then on himself, and checks for nil",
-	antimage_counterspell_ally = "defined in npc_dota_hero_antimage.txt (7052) but on no slot (the Shard adds it;"
+	antimage_counterspell_ally = "in npc_dota_hero_antimage.txt (7052), on no slot (a Shard upgrade is unverified;"
 		.. " sweep games: no slot 3 at load); hero_antimage.lua reads it each think and checks for nil (#47)",
 	chen_anoint = "npc_dota_hero_chen.txt (7052), granted to creeps Holy Persuasion takes; hero_chen.lua reads it on"
 		.. " the creep and checks for nil (#47)",

@@ -11007,11 +11007,13 @@ Usage.ConsiderItemDesire["item_soul_ring"] = function(item)
 		state.mode = "laning"
 	elseif Fu.IsGoingOnSomeone(bot) or Fu.IsInTeamFight(bot, 1200) then
 		state.mode = "fight"
-	elseif Fu.IsPushing(bot) or Fu.IsDefending(bot) then
+	elseif Fu.IsPushing(bot) then
 		state.mode = "push"
+		state.foes = #Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) > 0
+			or #(bot:GetNearbyLaneCreeps(800, true) or {}) > 0
 	end
 	local spellName = nil
-	if state.mode == "fight" or state.mode == "push" then
+	if state.mode == "fight" or (state.mode == "push" and state.foes) then
 		state.spellCost, spellName = Usage.SoulRingShortSpell()
 	end
 	local why = Usage.SoulRingRules.Why(state)

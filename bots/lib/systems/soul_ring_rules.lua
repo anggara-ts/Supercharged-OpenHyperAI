@@ -23,6 +23,8 @@ SoulRingRules.MIN_HP_AFTER = 0.4
 --   mode       "farm" | "laning" | "fight" | "push" | nil (the bot's situation)
 --   hp, maxHp, mana, maxMana
 --   spellCost  mana cost of the cheapest ready spell the hero cannot afford now (nil: none)
+--   foes       a push has something to cast at: enemy heroes or lane creeps near (a push with nothing near does not
+--              spend the ring on a spell it may not cast)
 -- }
 -- Returns the reason ("farm", "fight", "push") or nil.
 function SoulRingRules.Why(s)
@@ -37,7 +39,7 @@ function SoulRingRules.Why(s)
 	then
 		return "farm"
 	end
-	if s.mode == "fight" or s.mode == "push" then
+	if s.mode == "fight" or (s.mode == "push" and s.foes) then
 		local hpAfter = (s.hp - SoulRingRules.HP_COST) / s.maxHp
 		if
 			hpAfter >= SoulRingRules.MIN_HP_AFTER

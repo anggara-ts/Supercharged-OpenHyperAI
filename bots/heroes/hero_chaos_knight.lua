@@ -162,7 +162,8 @@ end
 -- charge over. Can only be activated once per cast of Phantasm"; stunned, hexed, feared, taunted or rooted during the
 -- windup cancels it. The files give no charge length, so CHARGE_REACH is a guess (unverified), and whether a bot's
 -- point order runs the windup and the release is unverified too: [SHy-CK] armageddon-result, ~2 s after the cast,
--- prints how far he moved (moved=) and, for a chase, the distance left to the target (gap=).
+-- prints the cooldown left (cd= above 0: the engine took the cast), how far he moved (moved=) and, for a chase, the
+-- distance left to the target (gap=).
 -- Used while a Phantasm illusion of his is alive within illusion_radius:
 --   chase   the target runs (Fu.IsChasingTarget), is out of reach of his attack and within CHARGE_REACH, and the
 --           fight there is not lost (as many of ours as theirs near the target);
@@ -171,6 +172,7 @@ end
 -- [SHy-CK] t= chaos_knight armageddon-cast why=chase|escape target= dist= illusions= (one per cast; the cooldown is
 -- 30 s).
 X.ARMAGEDDON_CHARGE_REACH = 1400
+X.ARMAGEDDON_LOCK = 5
 function X.PhantasmIllusionsNear()
 	local count = 0
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
@@ -189,6 +191,11 @@ function X.PhantasmIllusionsNear()
 end
 function X.ConsiderArmageddon()
 	if not Fu.CanCastAbility(armageddonAbility) or bot:IsRooted() then
+		return nil
+	end
+	-- One order per ARMAGEDDON_LOCK seconds: an order the engine does not take is not sent every think (the result
+	-- line's cd= tells whether it took it).
+	if DotaTime() < (bot._armageddonLockUntil or -99) then
 		return nil
 	end
 	if X.PhantasmIllusionsNear() == 0 then
@@ -225,6 +232,7 @@ function X.ConsiderArmageddon()
 	return nil
 end
 function X.NoteArmageddonCast(why, location, target)
+	bot._armageddonLockUntil = DotaTime() + X.ARMAGEDDON_LOCK
 	bot._armageddonCast = {
 		t = DotaTime(),
 		why = why,

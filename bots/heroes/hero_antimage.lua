@@ -143,8 +143,8 @@ local counterspellAbility =
 local manaVoidAbility = SafeAbility(bot:GetAbilityByName("antimage_mana_void"), "antimage_mana_void", "antimage")
 local blinkDesire, blinkLocation
 local counterspellDesire
--- Counterspell Ally (Shard, #47): not on the hero's slots at load (the [SHy-API] abilities line of the sweep games has
--- no slot 3), so the handle is read again each think and stays nil until the Shard is bought.
+-- Counterspell Ally (#47; a Shard upgrade is unverified, see X.ConsiderCounterspellAlly): not on the hero's slots at
+-- load (the [SHy-API] abilities line of the sweep games has no slot 3), so the handle is read again each think.
 local counterspellAllyAbility
 local counterspellAllyDesire, counterspellAllyTarget
 local manaVoidDesire, manaVoidTarget
@@ -379,9 +379,28 @@ end
 -- Fu.TrackingProjectileWindow's, from the projectile's closing speed).
 -- The Counterspell modifier is modifier_antimage_counterspell (abilities_english.txt); the ally spell's own modifier
 -- name is not in the game files (unverified), so only that one, Lotus Orb's and Linken's are checked.
--- [SHy-ANTIMAGE] t= antimage counterspell-ally ally= why=projectile|will-cast spell= from= tti= (at most every 3 s),
--- and counterspell-ally-ready once, when the Shard spell is first castable (the handle was found).
+-- UNVERIFIED that any item grants the spell in 7.42: both of its Shard markers are commented out in the 7052 file
+-- (antimage_counterspell's AbilityDraftExtraAbilities, the ally spell's IsGrantedByShard), and abilities_english.txt
+-- gives Counterspell's Shard another effect ("Creates a blinked fragment of Anti-Mage next to the enemy caster").
+-- In the sweep (games 379, 385: Shard bought at 19:50 and 27:33) no log named the spell. The once-per-game
+-- shard-check line settles it; with the Shard owned and no spell, the handle is no longer read.
+-- [SHy-ANTIMAGE] t= antimage shard-check ally-spell=found|none (once, with the Shard), ally-shield-cast ally=
+-- why=projectile|will-cast spell= from= tti= (at most every 3 s).
 X.COUNTERSPELL_ALLY_TTI = 1.0
+function X.LogCounterspellAllyShardCheck(found)
+	if bot._counterspellAllyChecked or not bot:HasModifier("modifier_item_aghanims_shard") then
+		return
+	end
+	bot._counterspellAllyChecked = true
+	bot._counterspellAllyMissing = not found
+	print(
+		string.format(
+			"[SHy-ANTIMAGE] t=%.0f antimage shard-check ally-spell=%s",
+			DotaTime(),
+			found and "found" or "none"
+		)
+	)
+end
 function X.CounterspellAllyThreat(ally)
 	local projectile = Fu.FindUnitTargetProjectileIncoming(ally, 2000, function(candidate)
 		local _, tti = Fu.TrackingProjectileWindow(ally, candidate, 0)
@@ -400,19 +419,17 @@ function X.CounterspellAllyThreat(ally)
 	return nil
 end
 function X.ConsiderCounterspellAlly()
+	if bot._counterspellAllyMissing then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
 	counterspellAllyAbility = bot:GetAbilityByName("antimage_counterspell_ally")
+	X.LogCounterspellAllyShardCheck(counterspellAllyAbility ~= nil)
 	if counterspellAllyAbility == nil or not Fu.CanCastAbility(counterspellAllyAbility) then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
-	if not bot._counterspellAllyReadyLogged then
-		bot._counterspellAllyReadyLogged = true
-		print(
-			string.format(
-				"[SHy-ANTIMAGE] t=%.0f antimage counterspell-ally-ready range=%.0f",
-				DotaTime(),
-				counterspellAllyAbility:GetCastRange()
-			)
-		)
+	-- Keep the mana for his own Blink (his escape): the ally shell has a 3 s cooldown and could drain him.
+	if bot:GetMana() - counterspellAllyAbility:GetManaCost() < blinkAbility:GetManaCost() then
+		return BOT_ACTION_DESIRE_NONE, nil
 	end
 	local castRange = counterspellAllyAbility:GetCastRange() + 100
 	for _, ally in pairs(Fu.GetNearbyHeroes(bot, math.min(castRange, 1600), false, BOT_MODE_NONE)) do
@@ -431,7 +448,7 @@ function X.ConsiderCounterspellAlly()
 					bot._counterspellAllyLogAt = DotaTime() + 3
 					print(
 						string.format(
-							"[SHy-ANTIMAGE] t=%.0f antimage counterspell-ally ally=%s why=%s spell=%s from=%s tti=%s",
+							"[SHy-ANTIMAGE] t=%.0f antimage ally-shield-cast ally=%s why=%s spell=%s from=%s tti=%s",
 							DotaTime(),
 							(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
 							why,

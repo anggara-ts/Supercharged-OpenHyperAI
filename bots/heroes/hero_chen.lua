@@ -107,12 +107,14 @@ end
 --                 "Activating this ability will respawn his current Anointed Zealot".
 -- Chen starts with a melee lane creep as his Anointed. Once he holds a stronger creep (by max health), that creep
 -- casts its own chen_anoint. The Anointed is told apart by its chen_martyrdom (unverified: the game text says the
--- Anointed gets it; whether a bot sees it on the creep is what [SHy-CHEN] anoint-scan shows). With no Anointed alive,
--- Chen casts chen_zealot to bring it back.
--- [SHy-CHEN] t= chen anoint unit= maxHp= prev= prevHp= (each order; a creep is ordered at most every 10 s),
--- anoint-scan creeps= withAnoint= castable= anointed= (at most every 60 s while he holds creeps) and
--- zealot-respawn creeps= (each cast).
+-- Anointed gets it; whether a bot sees it on the creep is what [SHy-CHEN] zealot-scan shows). Once an Anointed was seen
+-- and none is alive, Chen casts chen_zealot to bring it back.
+-- [SHy-CHEN] t= chen anoint-cast unit= maxHp= prev= prevHp= (each order, at most one per ANOINT_LOCK s),
+-- zealot-scan creeps= withAnoint= castable= anointed= (at most every 60 s while he holds creeps) and
+-- zealot-respawn creeps= (each cast, at most one per RESPAWN_EVERY s).
 X.ANOINT_BETTER = 1.2
+X.ANOINT_LOCK = 45
+X.RESPAWN_EVERY = 20
 function X.IsAnointed(unit)
 	local martyrdom = unit:GetAbilityByName("chen_martyrdom")
 	return martyrdom ~= nil and not martyrdom:IsHidden()
@@ -126,7 +128,16 @@ function X.AnointScan()
 	end
 	scan = { t = now, creeps = 0, withAnoint = 0, castable = 0 }
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
-		if Fu.IsValid(unit) and not unit:IsHero() and unit:HasModifier("modifier_chen_holy_persuasion") then
+		-- The starting Zealot (npc_dota_chen_zealot_*, abilities_english.txt) may not carry the Holy Persuasion
+		-- modifier: it counts by its name too.
+		if
+			Fu.IsValid(unit)
+			and not unit:IsHero()
+			and (
+				unit:HasModifier("modifier_chen_holy_persuasion")
+				or string.find(unit:GetUnitName(), "chen_zealot", 1, true) ~= nil
+			)
+		then
 			scan.creeps = scan.creeps + 1
 			local maxHp = unit:GetMaxHealth()
 			if X.IsAnointed(unit) then
@@ -151,7 +162,7 @@ function X.AnointScan()
 		bot._chenAnointScanLogAt = now + 60
 		print(
 			string.format(
-				"[SHy-CHEN] t=%.0f chen anoint-scan creeps=%d withAnoint=%d castable=%d anointed=%s",
+				"[SHy-CHEN] t=%.0f chen zealot-scan creeps=%d withAnoint=%d castable=%d anointed=%s",
 				now,
 				scan.creeps,
 				scan.withAnoint,
@@ -160,19 +171,28 @@ function X.AnointScan()
 			)
 		)
 	end
+	if scan.anointed ~= nil then
+		bot._chenAnointedSeen = true
+	end
 	bot._chenAnointScan = scan
 	return scan
+end
+-- The same unit: the handle, or (in case the engine hands out a fresh handle table) the same name on the same spot.
+function X.SameUnit(a, b)
+	return a == b or a ~= nil and b ~= nil and a:GetUnitName() == b:GetUnitName() and GetUnitToUnitDistance(a, b) < 5
 end
 function X.ConsiderAnoint(minionUnit)
 	if not Fu.IsValid(minionUnit) or minionUnit:IsHero() then
 		return false
 	end
 	local now = DotaTime()
-	if now < (minionUnit._chenAnointAt or -999) + 10 then
+	-- One anoint per ANOINT_LOCK seconds for Chen: if the Anointed is never recognised, two creeps do not keep taking
+	-- it from each other.
+	if now < (bot._chenAnointLockUntil or -999) then
 		return false
 	end
 	local scan = X.AnointScan()
-	if scan.best ~= minionUnit then
+	if scan.best == nil or not X.SameUnit(scan.best, minionUnit) then
 		return false
 	end
 	if scan.anointed ~= nil and scan.bestHp < scan.anointedHp * X.ANOINT_BETTER then
@@ -182,11 +202,11 @@ function X.ConsiderAnoint(minionUnit)
 	if anoint == nil or not Fu.CanCastAbility(anoint) then
 		return false
 	end
-	minionUnit._chenAnointAt = now
+	bot._chenAnointLockUntil = now + X.ANOINT_LOCK
 	bot._chenAnointScan = nil
 	print(
 		string.format(
-			"[SHy-CHEN] t=%.0f chen anoint unit=%s maxHp=%.0f prev=%s prevHp=%.0f",
+			"[SHy-CHEN] t=%.0f chen anoint-cast unit=%s maxHp=%.0f prev=%s prevHp=%.0f",
 			now,
 			minionUnit:GetUnitName(),
 			scan.bestHp,
@@ -197,12 +217,22 @@ function X.ConsiderAnoint(minionUnit)
 	minionUnit:Action_UseAbility(anoint)
 	return true
 end
+-- Only after an Anointed was seen and is gone (the chen_martyrdom read is unverified: a Chen that never sees one does
+-- not cast Zealot every cooldown), and one try per RESPAWN_EVERY seconds.
 function X.ConsiderZealotRespawn()
 	if not Fu.CanCastAbility(zealotAbility) or Fu.IsRetreating(bot) then
 		return false
 	end
+	local now = DotaTime()
+	if not bot._chenAnointedSeen or now < (bot._chenZealotTryAt or -999) then
+		return false
+	end
 	local scan = X.AnointScan()
-	return scan.anointed == nil, scan.creeps
+	if scan.anointed ~= nil then
+		return false
+	end
+	bot._chenZealotTryAt = now + X.RESPAWN_EVERY
+	return true, scan.creeps
 end
 local penitenceAbility = SafeAbility(bot:GetAbilityByName("chen_penitence"), "chen_penitence", "chen")
 local holyPersuasionAbility = SafeAbility(bot:GetAbilityByName("chen_holy_persuasion"), "chen_holy_persuasion", "chen")
