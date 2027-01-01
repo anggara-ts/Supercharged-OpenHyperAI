@@ -575,11 +575,14 @@ local function considerRelocateSave()
 			)
 		end
 	end
+	-- The enemy hero units within 1200 that SaveNeeded counted (the cast line's enemiesNear=, #658 D3).
+	local enemiesNear = allyEnemies
 	if not needed then
 		unit, who = bot, "self"
 		rate = RelocateRules.LossRate(selfSamples)
 		short = RelocateRules.ShortLoss(selfSamples)
-		needed, why, ttd, ramp = RelocateRules.SaveNeeded(Fu.GetHP(bot), rate, delay, enemyHeroCount(bot, 1200), short)
+		enemiesNear = enemyHeroCount(bot, 1200)
+		needed, why, ttd, ramp = RelocateRules.SaveNeeded(Fu.GetHP(bot), rate, delay, enemiesNear, short)
 	end
 	if not needed then
 		return nil
@@ -594,6 +597,7 @@ local function considerRelocateSave()
 		ramp = ramp and string.format("%.0f/%d", short.rate * unit:GetMaxHealth(), short.drops) or nil,
 		ttd = ttd,
 		delay = delay,
+		enemiesNear = enemiesNear,
 		target = GetTeamFountainTpPoint(),
 	}
 end
@@ -1377,7 +1381,7 @@ local function relocateTick()
 			end
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp relocate-cast why=%s ally=%s hp=%.2f dps=%.0f ttd=%s delay=%.2f ours=%s enemies=%s partner=%s to=%s sends=%d waited=%.1f free=%.1f held=%.1f blocked=%s acts=%s actsHeld=%s ramp=%s",
+					"[SHy-WISP] t=%.0f wisp relocate-cast why=%s ally=%s hp=%.2f dps=%.0f ttd=%s delay=%.2f ours=%s enemies=%s partner=%s to=%s sends=%d waited=%.1f free=%.1f held=%.1f blocked=%s acts=%s actsHeld=%s ramp=%s enemiesNear=%s",
 					now,
 					state.why,
 					state.allyName,
@@ -1396,7 +1400,8 @@ local function relocateTick()
 					countText(state.blocked),
 					countText(state.acts),
 					countText(state.actsHeld),
-					state.ramp or "-"
+					state.ramp or "-",
+					tostring(state.enemiesNear or "-")
 				)
 			)
 			if state.kind == "save" then
