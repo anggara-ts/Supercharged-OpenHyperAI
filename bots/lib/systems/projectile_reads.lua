@@ -295,9 +295,11 @@ end
 -- "only against Lich, Rubick or Morphling".) The outpost mode asks for the projectiles of every allied hero within
 -- 700 on each desire call to find one, and every projectile the engine returns leaks (above): 31% of the entries
 -- still returned in game 343, 45% after minute 25, in a game without a Lich.
--- Only Lich has the spell (game files: lich_chain_frost). Rubick casts it after stealing it and Morphling after
--- morphing into a Lich, and a reflected cast of our own Lich flies at our heroes too, so the check stays on when any
--- hero of either team is one of the three. That is wider than "the enemy has one of them", on purpose.
+-- Only Lich has the spell: in the game files (scripts/npc, extracted 2026-12-11) lich_chain_frost is defined in
+-- heroes/npc_dota_hero_lich.txt alone, a unit-targeted spell on an enemy. Rubick casts it after stealing it and
+-- Morphling after morphing into a Lich, and a reflected cast of our own Lich flies at our heroes too, so the check
+-- stays on when any hero of either team is one of the three. That is wider than "the enemy has one of them", on
+-- purpose. Ability Draft, where any hero can hold the spell, is not a mode these scripts play.
 ProjectileReads.CHAIN_FROST_HEROES = {
 	npc_dota_hero_lich = true,
 	npc_dota_hero_rubick = true,
