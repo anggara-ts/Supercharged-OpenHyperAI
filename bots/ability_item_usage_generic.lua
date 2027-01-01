@@ -2534,6 +2534,11 @@ local function ConsiderItems()
 		castRangeBonus = 0
 	end
 	pcall(Usage.BannerFromBackpack)
+	-- #696: the horn holder's cast (from the backpack too); no other item order on the tick it gives one.
+	local okHorn, hornOrder = pcall(Usage.HornOfBattle)
+	if okHorn and hornOrder then
+		return BOT_ACTION_DESIRE_NONE
+	end
 	-- Smoke of Deceit is castable from the backpack. Other items stay in the main slots.
 	-- Forage in the main inventory is eaten immediately. A backpack copy is swapped out and eaten.
 	-- The name is read first (#52): this loop asked "can it be cast" twice for each of the six main slots on every
@@ -11684,6 +11689,16 @@ DustDesire = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- The Tormentor's Horn of Battle (#696, bots/lib/systems/horn_of_battle.lua): the team's once-a-second horn check
+-- ([SHy-ITEM] horn-seen, the pickup claim team roam carries) before the gates, and the holder's cast after them
+-- ([SHy-ITEM] horn-cast). HornOfBattle is true when it gave an order.
+Usage.Horn = require(GetScriptDirectory() .. "/lib/systems/horn_of_battle")
+function Usage.HornTeamTick()
+	Usage.Horn.TeamTick()
+end
+function Usage.HornOfBattle()
+	return Usage.Horn.HolderThink(bot)
+end
 -- Roshan's Banner (datafeed: placed within 1200, 120s, buffs our lane creeps in a 600/900/1200
 -- radius by level; can be destroyed, melee heroes hit it twice as hard). Bots had no rule for it.
 -- Bots carry it in the backpack: a.BannerFromBackpack swaps it into a main slot first.
@@ -16035,6 +16050,8 @@ function ItemUsageThink()
 	pcall(ChargeTracker.Tick, bot)
 	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
 	pcall(AeonHold.Track, bot)
+	-- #696: the team's horn check, once a second for the team; before any gate below.
+	pcall(Usage.HornTeamTick)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
@@ -16843,6 +16860,8 @@ do
 		"LogStuck",
 		"LogModeFlip",
 		"BannerFromBackpack",
+		"HornTeamTick",
+		"HornOfBattle",
 	}) do
 		Perf.WrapDetailIn(Usage, gateName, gateName)
 	end
