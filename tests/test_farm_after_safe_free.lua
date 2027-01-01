@@ -117,10 +117,10 @@ T.test(
 		local R = rules()
 		T.ok(not arms(R, { active = true }), "the walk is on")
 		T.ok(not arms(R, { why = "allies" }), "another stay")
-		T.ok(not arms(R, { why = nil }), "no answer")
+		T.ok(not arms(R, { why = false }), "no answer")
 		T.ok(not arms(R, { safeEnd = 1500 }), "safe kept for an older window end")
-		T.ok(not arms(R, { safeEnd = nil }), "not kept (an edge drop)")
-		T.ok(not arms(R, { endAt = nil, safeEnd = nil }), "no window end")
+		T.ok(not arms(R, { safeEnd = false }), "not kept (an edge drop)")
+		T.ok(not arms(R, { endAt = false, safeEnd = false }), "no window end")
 		T.ok(not arms(R, { walking = true }), "a farm window-end walk runs")
 	end
 )
@@ -129,7 +129,7 @@ T.test("after-safe free arm: 3 or more of theirs at the edge holds it back; a la
 	local R = rules()
 	T.ok(not arms(R, { edge = 3 }), "edge 3")
 	T.ok(not arms(R, { edge = 5 }), "edge 5")
-	T.ok(not arms(R, { edge = nil }), "no edge read in this window end")
+	T.ok(not arms(R, { edge = false }), "no edge read in this window end")
 	T.ok(arms(R, { edge = 1 }), "the same window end a tick later, edge 1")
 end)
 

@@ -562,7 +562,7 @@ FarmRules.AFTER_SAFE_FREE_EDGE_MAX = 3
 -- s: active, why, endAt, safeEnd (the window-end tick's state), walking (a farm window-end walk runs), armedEnd, edge (nil:
 -- no read in this window end). Returns arm.
 function FarmRules.AfterSafeFreeArms(s)
-	if s.active or s.why ~= "safe" or s.endAt == nil or s.safeEnd ~= s.endAt or s.walking then
+	if s.active or s.why ~= "safe" or type(s.endAt) ~= "number" or s.safeEnd ~= s.endAt or s.walking then
 		return false
 	end
 	if s.armedEnd ~= nil and s.armedEnd == s.endAt then
