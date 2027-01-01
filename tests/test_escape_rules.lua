@@ -706,6 +706,7 @@ T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of t
 		land = 550 * 1.15,
 		ending = false,
 		hp = 0.98,
+		fight = "hp",
 		outnumbered = false,
 		tower = false,
 		rooted = false,
@@ -746,8 +747,64 @@ T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of t
 	-- The lure checks.
 	T.eq(select(2, R.FogChaseJaunt(with({ outnumbered = true }))), "outnumbered", "a group where she lands")
 	T.eq(select(2, R.FogChaseJaunt(with({ tower = true }))), "tower", "an enemy tower where she lands")
+	-- The fight must still be on (game 344 fix): no fight read gives fight-off, after the Orb's pass checks.
+	T.eq(select(2, R.FogChaseJaunt(with({ fight = nil }))), "fight-off", "nobody on the fight")
+	T.eq(select(2, R.FogChaseJaunt(with({ fight = nil, orbToSpot = 700, prevOrbToSpot = 750 }))), "far", "pass first")
+	T.eq(
+		select(2, R.FogChaseJaunt(with({ fight = nil, orbToSpot = 500, prevOrbToSpot = 600 }))),
+		"closing",
+		"closing first"
+	)
+	T.eq(R.FogChaseJaunt(with({ fight = "take" })), true, "her take on him holds")
 	-- Nothing read: no Jaunt.
 	T.eq(R.FogChaseJaunt({}), false, "empty")
+end)
+
+T.test("escape rules: the fog-chase Jaunt needs the fight to hold (game 344, t=573-577, Io)", function()
+	local R = load()
+	-- Game 344 t=576: Io at full HP (hpAtOrb=1.00), Puck had no take on him: the fight is off.
+	T.eq(R.FogChaseFight(false, 1.00), nil, "game 344: full-HP Io, no take")
+	T.eq(R.FogChaseFight(true, 1.00), "take", "her held take on him")
+	-- Game 236: Keeper of the Light at 11%.
+	T.eq(R.FogChaseFight(false, 0.11), "hp", "game 236: a kill chase")
+	T.eq(R.FogChaseFight(false, R.FOG_CHASE_LOW_HP), nil, "at the bound: not low")
+	T.eq(R.FogChaseFight(false, nil), nil, "no HP read")
+	-- Game 344 t=576: Primal Beast still held his take on Io (cleared at t=579) but was in the retreat mode since t=574.
+	T.eq(R.FogChaseAllyOn(false, true, true), false, "game 344: Primal Beast retreating with a held take")
+	T.eq(R.FogChaseAllyOn(false, true, false), true, "a held take on him, not retreating")
+	T.eq(R.FogChaseAllyOn(true, false, false), true, "attack mode")
+	T.eq(R.FogChaseAllyOn(false, false, false), false, "only standing near the Orb")
+	-- The game 344 t=576 read as a whole: the Orb's pass was a Jaunt before; now fight-off.
+	local ok, why = R.FogChaseJaunt({
+		sinceSeen = 0.57,
+		orbToSpot = 549,
+		herToSpot = 1088,
+		land = 550 * 1.15,
+		hp = 0.85,
+		fight = R.FogChaseFight(false, 1.00),
+		outnumbered = false,
+		tower = false,
+	})
+	T.eq(ok, false, "game 344 t=576: no Jaunt")
+	T.eq(why, "fight-off")
+	local src = T.read("bots/heroes/hero_puck.lua")
+	T.ok(string.find(src, "fight = fight,", 1, true) ~= nil, "Puck passes the fight read")
+	T.ok(string.find(src, "EscapeRules.FogChaseAllyOn(", 1, true) ~= nil, "allies counted by the rule")
+	T.ok(string.find(src, "DuelRules.HeldTake(held, now, Fu.GetHP(unit))", 1, true) ~= nil, "the duel hold is read")
+end)
+
+T.test("escape rules: the team Jaunt counts the enemies within 1200 of the Orb (game 344)", function()
+	local R = load()
+	T.eq(R.TEAM_JAUNT_ENEMY_RADIUS, 1200, "the retreat's radius")
+	-- Game 344 t=1051: allies=3 enemies=2 within 700 (a Jaunt), 4 within 1200 a second later: held.
+	T.eq(R.TeamJauntCountBlock(3, 4), "outnumbered", "t=1051: 3 against 4")
+	T.eq(R.TeamJauntCountBlock(2, 4), "outnumbered", "t=2090 / 2971 shape")
+	T.eq(R.TeamJauntCountBlock(3, 3), nil, "even: Jaunt")
+	T.eq(R.TeamJauntCountBlock(5, 1), nil, "game 344 t=963: 5 against 1")
+	T.eq(R.TeamJauntCountBlock(2, nil), nil, "no count")
+	local src = T.read("bots/heroes/hero_puck.lua")
+	T.ok(string.find(src, "EscapeRules.TeamJauntCountBlock(#alliesNearOrb, enemiesWide)", 1, true) ~= nil, "Puck asks")
+	T.ok(string.find(src, "enemies1200=%d margin=%d", 1, true) ~= nil, "logged")
 end)
 
 T.test("escape rules: dying fast, Phase Shift before the Orb (headless 288 t=1588, 289 t=2858)", function()
@@ -869,6 +926,25 @@ T.test("puck: the team Jaunt reads the tower under the Orb on the stub", functio
 	T.eq((X.TeamJauntTower(Vector(here.x - 500, here.y, 0))), nil, "an Orb away from the tower")
 	local okLog, errLog = pcall(X.LogTeamJaunt, "glyph", nil, orbAt, 3, 2, info)
 	T.ok(okLog, "LogTeamJaunt: " .. tostring(errLog))
+	local okWide, errWide = pcall(X.LogTeamJaunt, "outnumbered", nil, orbAt, 3, 2, nil, 4)
+	T.ok(okWide, "LogTeamJaunt outnumbered: " .. tostring(errWide))
+	-- The duel hold read (game 344 fix): a held take on the chased hero, by player ID.
+	local enemy = T.stub.newUnit({
+		name = "npc_dota_hero_wisp",
+		team = TEAM_DIRE,
+		pid = 7,
+		loc = Vector(here.x + 300, here.y, 0),
+	})
+	local pid = enemy:GetPlayerID()
+	local now = DotaTime()
+	bot._duelHeld = { verdict = "take", at = now, hp = 1, target = enemy }
+	T.eq(X.TakeHeldOn(bot, pid, now), true, "a fresh take on him")
+	T.eq(X.TakeHeldOn(bot, pid + 1, now), false, "a take on another hero")
+	T.eq(X.TakeHeldOn(bot, pid, now + 4), false, "run out")
+	bot._duelHeld = { verdict = "leave", at = now, hp = 1, target = enemy }
+	T.eq(X.TakeHeldOn(bot, pid, now), false, "a leave")
+	bot._duelHeld = nil
+	T.eq(X.TakeHeldOn(bot, pid, now), false, "nothing held")
 	local okCast, errCast = pcall(X.LogOrbCast, orbAt, "push-hero")
 	T.ok(okCast, "LogOrbCast: " .. tostring(errCast))
 end)

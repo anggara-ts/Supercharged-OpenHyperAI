@@ -4160,23 +4160,36 @@ function X.ConsiderEtherealJaunt()
 										return BOT_ACTION_DESIRE_HIGH
 									end
 									if #alliesNearOrb >= 2 then
-										-- Not into a Glyphed or untanked enemy tower (EscapeRules.TeamJauntTowerBlock,
-										-- headless 291 t=2317).
-										local okTower, towerBlock, towerInfo =
-											pcall(X.TeamJauntTower, projectile.location)
-										if not okTower then
-											X.LogStepError("TeamJauntTower", towerBlock)
-											towerBlock, towerInfo = nil, nil
+										-- Not outnumbered by the enemies within 1200 of the Orb, seen or last seen
+										-- (EscapeRules.TeamJauntCountBlock, game 344 fix); then not into a Glyphed or
+										-- untanked enemy tower (EscapeRules.TeamJauntTowerBlock, headless 291 t=2317).
+										local wideRadius = EscapeRules.TEAM_JAUNT_ENEMY_RADIUS
+										local enemiesWide = math.max(
+											#enemiesNearOrb,
+											#Fu.GetEnemiesNearLoc(projectile.location, wideRadius),
+											#(Fu.GetLastSeenEnemiesNearLoc(projectile.location, wideRadius) or {})
+										)
+										local block = EscapeRules.TeamJauntCountBlock(#alliesNearOrb, enemiesWide)
+										local towerInfo = nil
+										if block == nil then
+											local okTower, towerBlock, info =
+												pcall(X.TeamJauntTower, projectile.location)
+											if okTower then
+												block, towerInfo = towerBlock, info
+											else
+												X.LogStepError("TeamJauntTower", towerBlock)
+											end
 										end
 										X.LogTeamJaunt(
-											towerBlock,
+											block,
 											botTarget,
 											projectile.location,
 											#alliesNearOrb,
 											#enemiesNearOrb,
-											towerInfo
+											towerInfo,
+											enemiesWide
 										)
-										if towerBlock == nil then
+										if block == nil then
 											return BOT_ACTION_DESIRE_HIGH
 										end
 									end
@@ -4218,6 +4231,8 @@ end
 --   flies on past him, so the last read would always say far): EscapeRules.FogChaseJaunt's why, jaunt-down or
 --   no-seen. end= is how the Orb ended (gone | dead | timeout | recast | jaunt-other). An Orb never seen in flight (a
 --   re-order in the cast point, a cast that never went out) prints nothing.
+-- Both lines (game 344 fix): fight= take|hp|- (EscapeRules.FogChaseFight; - gives why=fight-off), targetHp= his HP
+--   when last in sight, allies= the allies on this fight (EscapeRules.FogChaseAllyOn), near= every ally near the Orb.
 function X.OrbChaseStage(hero)
 	return {
 		pid = hero:GetPlayerID(),
@@ -4245,7 +4260,7 @@ function X.FinishOrbChase(how)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f puck jaunt-chase-skip why=%s target=%s hpAtOrb=%.2f lastSeen=%s orbDist=%s herDist=%s enemies=%s allies=%s hp=%.2f end=%s",
+			"[SHy-PUCK] t=%.0f puck jaunt-chase-skip why=%s target=%s hpAtOrb=%.2f lastSeen=%s orbDist=%s herDist=%s enemies=%s allies=%s hp=%.2f end=%s fight=%s targetHp=%s near=%s",
 			DotaTime(),
 			tostring(read.why or chase.why),
 			chase.name or "?",
@@ -4256,9 +4271,28 @@ function X.FinishOrbChase(how)
 			read.enemies ~= nil and tostring(read.enemies) or "-",
 			read.allies ~= nil and tostring(read.allies) or "-",
 			Fu.GetHP(bot),
-			how
+			how,
+			tostring(read.fight or "-"),
+			read.targetHp ~= nil and string.format("%.2f", read.targetHp) or "-",
+			read.near ~= nil and tostring(read.near) or "-"
 		)
 	)
+end
+-- True when unit (Puck or an ally) holds a duel take on the hero with player ID pid that is still on
+-- (DuelRules.HeldTake, the duel read's own hold; the fog chase is a gap frame, where the read gives no verdict).
+function X.TakeHeldOn(unit, pid, now)
+	local held = unit._duelHeld
+	if held == nil or held.verdict ~= "take" or held.target == nil then
+		return false
+	end
+	local okPid, heldPid = pcall(function()
+		return held.target:GetPlayerID()
+	end)
+	if not okPid or heldPid ~= pid then
+		return false
+	end
+	local DuelRules = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	return DuelRules.HeldTake(held, now, Fu.GetHP(unit))
 end
 -- The chased hero when he is in our hero list (in sight), by player ID; nil otherwise.
 function X.ChasedInSight(pid)
@@ -4298,6 +4332,8 @@ function X.FogChaseJaunt(castable)
 		if velocity ~= nil then
 			chase.vx, chase.vy = velocity.x, velocity.y
 		end
+		-- His HP when last in sight (chase.hp stays the one at the cast, the lines' hpAtOrb=).
+		chase.seenHp = Fu.GetHP(inSight)
 	end
 	local info = GetHeroLastSeenInfo(chase.pid)
 	local seen = info ~= nil and info[1] or nil
@@ -4317,12 +4353,28 @@ function X.FogChaseJaunt(castable)
 		#Fu.GetEnemiesNearLoc(orbAt, groupRadius),
 		#(Fu.GetLastSeenEnemiesNearLoc(orbAt, groupRadius) or {})
 	)
-	local allies = 1
+	-- Allies count only while on this fight (EscapeRules.FogChaseAllyOn, game 344 fix); near= counts every ally there.
+	local allies, near = 1, 1
 	for _, ally in pairs(Fu.GetAlliesNearLoc(orbAt, KiteRules.CHASE_ALLY_RADIUS)) do
 		if ally ~= bot then
-			allies = allies + 1
+			near = near + 1
+			local okMode, mode = pcall(function()
+				return ally:GetActiveMode()
+			end)
+			mode = okMode and mode or nil
+			local allyOn = EscapeRules.FogChaseAllyOn(
+				mode == BOT_MODE_ATTACK,
+				X.TakeHeldOn(ally, chase.pid, now),
+				mode == BOT_MODE_RETREAT
+			)
+			if allyOn then
+				allies = allies + 1
+			end
 		end
 	end
+	-- The fight still on (EscapeRules.FogChaseFight): her held take on him, or him under half HP when last seen.
+	local targetHp = chase.seenHp or chase.hp
+	local fight = EscapeRules.FogChaseFight(X.TakeHeldOn(bot, chase.pid, now), targetHp)
 	local flight = X.OrbFlightTime()
 	local escapeShift = bot:HasModifier("modifier_puck_phase_shift") and bot._phaseCastEscape == true
 	local ok, why = EscapeRules.FogChaseJaunt({
@@ -4333,6 +4385,7 @@ function X.FogChaseJaunt(castable)
 		land = bot:GetAttackRange() * 1.15,
 		ending = flight ~= nil and now - chase.at >= flight - 0.25,
 		hp = Fu.GetHP(bot),
+		fight = fight,
 		outnumbered = KiteRules.ChaseOutnumbered(enemies, allies),
 		tower = Fu.IsLocHaveTower(700, true, orbAt),
 		rooted = bot:IsRooted(),
@@ -4350,6 +4403,9 @@ function X.FogChaseJaunt(castable)
 		herToSpot = herToSpot,
 		enemies = enemies,
 		allies = allies,
+		near = near,
+		fight = fight,
+		targetHp = targetHp,
 	}
 	chase.last = read
 	-- The skip line reports the closest pass, where the gate decided (a "closing" read only waited for it).
@@ -4363,7 +4419,7 @@ function X.FogChaseJaunt(castable)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f puck jaunt why=fog-chase target=%s hpAtOrb=%.2f lastSeen=%.2f orbDist=%d herDist=%d gain=%d enemies=%d allies=%d hp=%.2f",
+			"[SHy-PUCK] t=%.0f puck jaunt why=fog-chase target=%s hpAtOrb=%.2f lastSeen=%.2f orbDist=%d herDist=%d gain=%d enemies=%d allies=%d hp=%.2f fight=%s targetHp=%.2f near=%d",
 			now,
 			chase.name or "?",
 			chase.hp or -1,
@@ -4373,7 +4429,10 @@ function X.FogChaseJaunt(castable)
 			herToSpot - orbToSpot,
 			enemies,
 			allies,
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			tostring(fight),
+			targetHp or -1,
+			near
 		)
 	)
 	X.FinishOrbChase("jaunt")
@@ -4430,8 +4489,10 @@ function X.TeamJauntTower(point)
 end
 -- [SHy-PUCK] jaunt why=team target= allies= enemies= orbFromHer= tower= towerDist= reach= glyph= creeps= tank=: the
 -- team Jaunt (at most once per 2s); jaunt-team-skip why=glyph|untanked with the same fields when an enemy tower held
--- it (at most once per 3s). tower=- when no enemy tower covers the Orb.
-function X.LogTeamJaunt(block, target, orbAt, allies, enemies, info)
+-- it, why=outnumbered when the enemies within 1200 of the Orb outnumber her allies there (at most once per 3s).
+-- tower=- when no enemy tower covers the Orb (or the count held it first). enemies= the enemies within 700 of the
+-- Orb, enemies1200= within 1200, seen or last seen (game 344 fix), margin= allies minus enemies1200.
+function X.LogTeamJaunt(block, target, orbAt, allies, enemies, info, enemiesWide)
 	local key = block == nil and "_teamJauntLogAt" or "_teamJauntSkipLogAt"
 	if DotaTime() < (bot[key] or -999) then
 		return
@@ -4441,7 +4502,7 @@ function X.LogTeamJaunt(block, target, orbAt, allies, enemies, info)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f %s target=%s allies=%d enemies=%d orbFromHer=%.0f tower=%s towerDist=%.0f reach=%.0f glyph=%s creeps=%d tank=%s hp=%.2f",
+			"[SHy-PUCK] t=%.0f %s target=%s allies=%d enemies=%d orbFromHer=%.0f tower=%s towerDist=%.0f reach=%.0f glyph=%s creeps=%d tank=%s hp=%.2f enemies1200=%d margin=%d",
 			DotaTime(),
 			block == nil and "jaunt why=team" or "jaunt-team-skip why=" .. block,
 			Fu.IsValidHero(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
@@ -4454,7 +4515,9 @@ function X.LogTeamJaunt(block, target, orbAt, allies, enemies, info)
 			tostring(info.glyph == true),
 			info.creeps or 0,
 			tostring(info.tank or "-"),
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			enemiesWide or enemies,
+			allies - (enemiesWide or enemies)
 		)
 	)
 end

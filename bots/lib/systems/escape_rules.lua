@@ -576,6 +576,18 @@ function EscapeRules.TeamJauntTowerBlock(orbToTower, reach, glyphed, alliedCreep
 	end
 	return nil
 end
+-- The team Jaunt's enemy count (#36, game 344 fix; maintainer decision 2027-01-01: "the team Jaunt counts the enemies
+-- at the landing within 1200 (the retreat's count), last-seen heroes included, not 700"). 4 of 14 team Jaunts came 2-8 s
+-- before her death with enemies=1-2 inside 700 of the Orb and 4 inside 1200 of her a second later (t=1051, t=2090,
+-- t=2971). The allies are still counted within 700 of the Orb; the enemies within TEAM_JAUNT_ENEMY_RADIUS of it, seen
+-- or last seen (the larger count, not the sum). Returns "outnumbered" when her allies there are fewer, else nil.
+EscapeRules.TEAM_JAUNT_ENEMY_RADIUS = 1200
+function EscapeRules.TeamJauntCountBlock(allies, enemiesWide)
+	if (allies or 0) < (enemiesWide or 0) then
+		return "outnumbered"
+	end
+	return nil
+end
 
 -- What came of a low-HP Phase Shift decision (EscapeRules.IsLowHpWhy), for the [SHy-PUCK] phase low-hp-outcome line:
 -- "shift" once the shift started (EscapeRules.PhaseOrderStarted), "dead" when she died first, "no-shift" when
@@ -945,10 +957,40 @@ end
 -- `land`). The lure checks (the maintainer's "risk of team kiting luring puck") are the ones the chase rules already
 -- use: not outnumbered where she lands (KiteRules.ChaseOutnumbered, the chase step's gate, #72), no enemy tower
 -- there (the old chase Jaunt's 700), and the Orb kept for her own escape under ESCAPE_HP (KeepOrbForEscape).
+-- The fight must still be on (game 344 fix; maintainer decision 2027-01-01): c.fight is EscapeRules.FogChaseFight's
+-- answer, nil gives "fight-off". It is read after the Orb's pass checks, so a fight-off skip line names a Jaunt that
+-- would otherwise have gone.
 -- Returns ok, why: "visible" | "seen-long" | "rooted" | "escaping" | "save-escape" | "self-hp" | "far" | "no-gain" |
--- "closing" | "outnumbered" | "tower" | nil. FOG_CHASE_GAIN: she must land at least this much closer to him than she
--- stands (the exit Jaunt's EXIT_GAIN), and he must be out of her reach now (herToSpot > land).
+-- "closing" | "fight-off" | "outnumbered" | "tower" | nil. FOG_CHASE_GAIN: she must land at least this much closer to
+-- him than she stands (the exit Jaunt's EXIT_GAIN), and he must be out of her reach now (herToSpot > land).
 EscapeRules.FOG_CHASE_GAIN = EscapeRules.EXIT_GAIN
+-- Is the fight the chase Orb was cast for still on (#36, game 344 t=573-577)? Primal Beast read `duel-take
+-- why=team-wins target=wisp`, Io stepped back into the fog, Primal Beast left the fight (`duel-gap why=none-near`, then
+-- retreat and lane), and Puck still Jaunted to the Orb at Io (`jaunt why=fog-chase hpAtOrb=1.00 allies=2`), landed
+-- alone, lost the duel (`duel-lane-stay toKill=18.7 toDie=15.1`) and did not hit him. Maintainer decision 2027-01-01:
+-- the Jaunt needs her duel read on the chased hero to say take (takeHeld: her held take on that hero is still on,
+-- DuelRules.HeldTake), or that hero under FOG_CHASE_LOW_HP (targetHp: his HP when last in sight; game 236's Keeper of
+-- the Light was at 11%). Returns "take" | "hp" | nil (the fight is off).
+EscapeRules.FOG_CHASE_LOW_HP = 0.5
+function EscapeRules.FogChaseFight(takeHeld, targetHp)
+	if takeHeld then
+		return "take"
+	end
+	if targetHp ~= nil and targetHp < EscapeRules.FOG_CHASE_LOW_HP then
+		return "hp"
+	end
+	return nil
+end
+-- An ally counts toward the landing's numbers only while he is on that fight (same decision): in the attack mode, or
+-- with his own held take on the chased hero while not retreating. Game 344 t=576: Primal Beast's take on Io was still
+-- held (cleared at t=579) but he was in the retreat mode since t=574, so he was not on it. Standing near the Orb is not
+-- enough.
+function EscapeRules.FogChaseAllyOn(attackMode, takeHeld, retreating)
+	if attackMode then
+		return true
+	end
+	return takeHeld == true and not retreating
+end
 function EscapeRules.FogChaseJaunt(c)
 	local since = c.sinceSeen or 99
 	if since <= EscapeRules.FOG_CHASE_VISIBLE then
@@ -980,6 +1022,9 @@ function EscapeRules.FogChaseJaunt(c)
 	local closing = c.prevOrbToSpot ~= nil and orbToSpot < c.prevOrbToSpot
 	if closing and not c.ending and orbToSpot > land * 0.5 then
 		return false, "closing"
+	end
+	if c.fight == nil then
+		return false, "fight-off"
 	end
 	if c.outnumbered then
 		return false, "outnumbered"

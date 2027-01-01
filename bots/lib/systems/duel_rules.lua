@@ -776,6 +776,17 @@ function DuelRules.GapKeep(held, now, hp, enemyCount, heldNear)
 	return held.verdict, false, "kept"
 end
 
+-- A held take that is still on while its hero is out of the enemy list (Puck's fog-chase Jaunt, #36 game 344 fix): the
+-- gap read above returns no verdict for none-near, though the hold stays, so a fog chase reads the hold itself with
+-- GapKeep's own limits (VERDICT_HOLD_SECONDS since the last agreeing read, our HP not down REVISIT_DROP), the held hero
+-- taken as the one near. held: bot._duelHeld. The caller checks that held.target is the chased hero.
+function DuelRules.HeldTake(held, now, hp)
+	if held == nil or held.verdict ~= "take" then
+		return false
+	end
+	return DuelRules.GapKeep(held, now, hp, 1, true) == "take"
+end
+
 -- The retreat hold after a drop: held { d, at } is the last retreat desire of 0.5+ while retreat was active.
 -- A hold starts on a drop under 80% of it within HOLD_SECONDS of `at`, when a hero hit the bot in the last 1.5s
 -- (stillHit) or the duel read says leave (leave). Once started it lasts HOLD_SECONDS from its start, hit or not
