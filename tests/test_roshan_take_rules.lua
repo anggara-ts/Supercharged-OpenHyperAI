@@ -159,3 +159,44 @@ T.test("special-unit yield wiring: the hold stamps the bot and the special units
 	T.ok(string.find(units, "RoshanTakeRules.SpecialUnitYields(", 1, true) ~= nil, "the special units ask the rule")
 	T.ok(string.find(units, "commit-keep-unit why=clear-pit", 1, true) ~= nil, "its log line")
 end)
+
+-- Decision D3 (goodnight 2027-01-02, #658 items 2 and 7, #594 item 12): the commit timer of a take under 80%.
+T.test("commit extend: game 329's take renews its commit before it lapses", function()
+	local R = rules()
+	-- `commit` for all five at t=1984 (until 2009); t=2001 `commit-keep ... group=5 ... roshHp=0.62`, Roshan seen,
+	-- Magnus and Io stepped out and back, Invoker hitting: 8 s left at 2001.
+	local until1984 = 1984 + 25
+	T.eq((R.CommitExtendLow(true, true, until1984 - 2001.5, 0, 3)), true, "7.5 s left, seen, three hitting")
+	T.eq(R.EXTEND_FOR, 10)
+	-- The old timer lapsed at 2009 and four bots 189-283 from Roshan dropped `finish-unsafe(pit=1 foes=0)`; renewed at
+	-- 2001.5 it runs to 2011.5, and renews again while the take holds.
+	T.ok(2001.5 + R.EXTEND_FOR > 2009, "the renewed commit outlives the old lapse")
+	T.eq((R.CommitExtendLow(true, true, 7.9, 0, 1)), true, "one hitter is enough")
+	T.eq((R.CommitExtendLow(true, true, 2, 4.5, 1)), true, "Roshan seen by the team 4.5 s ago")
+end)
+
+T.test("commit extend: no renewal off a finish, without the hold, early, unseen or with nobody hitting", function()
+	local R = rules()
+	T.eq(select(2, R.CommitExtendLow(false, true, 5, 0, 3)), "not-finishing", "a fresh take above 90%")
+	T.eq(select(2, R.CommitExtendLow(nil, true, 5, 0, 3)), "not-finishing")
+	T.eq(select(2, R.CommitExtendLow(true, false, 5, 0, 3)), "no-hold", "2 in the ring, or an enemy hero at the pit")
+	T.eq(select(2, R.CommitExtendLow(true, true, 8, 0, 3)), "time-left", "8 s or more left: not yet")
+	T.eq(select(2, R.CommitExtendLow(true, true, nil, 0, 3)), "time-left", "no timer")
+	-- Game 321 t=1803: Roshan walked to the other lair (`seen ... place=walking`); a group left at the pit stops renewing.
+	T.eq(select(2, R.CommitExtendLow(true, true, 5, 5.5, 3)), "unseen", "not seen for 5.5 s")
+	T.eq(select(2, R.CommitExtendLow(true, true, 5, nil, 3)), "unseen", "no reading")
+	T.eq(select(2, R.CommitExtendLow(true, true, 5, 0, 0)), "no-hitter", "standing in the pit, nobody hitting")
+	T.eq(select(2, R.CommitExtendLow(true, true, 5, 0, nil)), "no-hitter")
+end)
+
+T.test("commit extend wiring: the safety check's commit hold renews the timer and logs it", function()
+	local mode = T.read("bots/mode_roshan_generic.lua")
+	local hold = string.find(mode, "if TakeRules.CommitGroupHolds(true, group, enemiesInPit) then", 1, true)
+	local ask = string.find(mode, "TakeRules.CommitExtendLow(", 1, true)
+	local okCommitted = string.find(mode, 'return true, "ok-committed"', 1, true)
+	T.ok(hold ~= nil and ask ~= nil and okCommitted ~= nil, "the hold, the rule and the hold's answer")
+	T.ok(hold < ask and ask < okCommitted, "inside the committed hold, before it answers")
+	T.ok(string.find(mode, "bot._roshCommitUntil = DotaTime() + TakeRules.EXTEND_FOR", 1, true) ~= nil, "the renewal")
+	T.ok(string.find(mode, "commit-extend src=low group=", 1, true) ~= nil, "its log line")
+	T.ok(string.find(mode, "foesWide=%d near=%d", 1, true) ~= nil, "the commit-hold line's new fields")
+end)

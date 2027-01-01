@@ -460,17 +460,67 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 			if GetUnitToLocationDistance(bot, roshanLocation) <= TakeRules.COMMIT_HOLD_RING then
 				bot._roshClearPitAt = DotaTime()
 			end
+			-- The commit timer of a take under way (RoshanTakeRules.CommitExtendLow, goodnight 2027-01-02 decision D3;
+			-- game 329 t=2009: the 25 s commit lapsed at Roshan 37% and the finish counts dropped four bots next to him).
+			-- GetDesire's renewal runs only above 80%. roshanLocation is RoshanWindow.TakeLocation: Roshan himself while
+			-- seen, else the take's pit, so the ring and the pit's enemies above are counted around him.
+			-- Log (10 s per bot): [SHy-ROSH] commit-extend src=low group= hitting= roshHp=.
+			local commitLeft = bot._roshCommitUntil - DotaTime()
+			if finishing and commitLeft < TakeRules.EXTEND_LEFT then
+				local roshSeen = Fu.Utils.IsValidUnit(roshan)
+				local seenAge = roshSeen and 0 or nil
+				if not roshSeen then
+					local seenLoc = (Fu.Utils.GameStates.roshSeenLoc or {})[GetTeam()]
+					seenAge = seenLoc ~= nil and DotaTime() - seenLoc.at or nil
+				end
+				local hitting = 0
+				local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+				for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+					-- Hitting only against a seen handle (a nil one matches every idle ally); stepped out either way.
+					if
+						allyHero ~= nil
+						and allyHero:IsAlive()
+						and (roshSeen and allyHero:GetAttackTarget() == roshan or RoshanRotate.RecentlyOut(allyHero))
+					then
+						hitting = hitting + 1
+					end
+				end
+				if TakeRules.CommitExtendLow(true, true, commitLeft, seenAge, hitting) then
+					bot._roshCommitUntil = DotaTime() + TakeRules.EXTEND_FOR
+					if DotaTime() >= (bot._roshExtendLowLogAt or -999) then
+						bot._roshExtendLowLogAt = DotaTime() + 10
+						RoshLog(
+							"commit-extend src=low group=%d hitting=%d left=%.1f seen=%.1f foes=%d roshHp=%.2f",
+							group,
+							hitting,
+							commitLeft,
+							seenAge or -1,
+							enemiesInPit,
+							roshRatioNow or -1
+						)
+					end
+				end
+			end
 			if DotaTime() >= (bot._roshCommitHoldLogAt or -999) then
 				bot._roshCommitHoldLogAt = DotaTime() + 5
+				-- For the Relocate question of decision D3: their heroes last seen within 3000 of the pit (5 s), and the
+				-- most enemy hero units within 1200 of one of ours in the ring (what Io's ally-focus save counts).
+				local foesWide = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 3000) or {})
+				local nearMost = 0
+				for _, member in pairs(Fu.GetAlliesNearLoc(roshanLocation, TakeRules.COMMIT_HOLD_RING) or {}) do
+					nearMost = math.max(nearMost, #(member:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}))
+				end
 				RoshLog(
-					"commit-hold group=%d inPit=%d foes=%d alive=%dv%d finishing=%s roshHp=%.2f",
+					"commit-hold group=%d inPit=%d foes=%d alive=%dv%d finishing=%s roshHp=%.2f foesWide=%d near=%d",
 					group,
 					alliesInPit,
 					enemiesInPit,
 					alliesAlive,
 					enemiesAlive,
 					tostring(finishing == true),
-					roshRatioNow or -1
+					roshRatioNow or -1,
+					foesWide,
+					nearMost
 				)
 			end
 			return true, "ok-committed"
