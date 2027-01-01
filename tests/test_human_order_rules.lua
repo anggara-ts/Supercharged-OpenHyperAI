@@ -284,9 +284,9 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(R.Classify({ normal = false, visible = true, roshan = true }), "danger", "the pit seen, he is not")
 	-- A building of either team.
 	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 200 }), "push", "a click on their tower")
-	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 321 }), "danger", "321 from their tower")
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 351 }), "danger", "351 from their tower")
 	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 200 }), "defend", "a click on our tower")
-	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 321 }), "danger", "321 from our tower")
+	T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = 351 }), "danger", "351 from our tower")
 	T.eq(R.Classify({ normal = false, enemyBuildingDist = 600, ourBuildingDist = 100 }), "defend", "the nearer one")
 	-- The Ancient is bigger: four clicks on the enemy's in game 096 (t=2156-2160), 222 to 272 from its centre.
 	for _, dist in ipairs({ 222, 262, 272, 350 }) do
@@ -298,8 +298,8 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	local beside = { normal = false, visible = true, enemyBuildingDist = 351, enemyIsAncient = true }
 	T.eq(R.Classify(beside), "danger", "351 from their Ancient: beside it")
 	-- The nearer building decides, and with its own radius.
-	local ourTower = { normal = false, ourBuildingDist = 330, enemyBuildingDist = 340, enemyIsAncient = true }
-	T.eq(R.Classify(ourTower), "danger", "330 from a tower of ours, their Ancient farther off")
+	local ourTower = { normal = false, ourBuildingDist = 360, enemyBuildingDist = 370, enemyIsAncient = true }
+	T.eq(R.Classify(ourTower), "danger", "360 from a tower of ours, their Ancient farther off")
 	-- A camp is no unit: always danger, unless a building beside it was clicked.
 	T.eq(R.Classify({ normal = false, visible = true, campDist = 20 }), "danger", "on a camp")
 	T.eq(R.Classify({ normal = false, campDist = 100, ourBuildingDist = 200 }), "defend", "our tower by a camp")
@@ -315,7 +315,7 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 	T.eq(near(462, { ourBuildingDist = 25 }), "defend", "on ours")
 	T.eq(near(300, { roshanDist = 80 }), "rosh", "on Roshan")
 	T.eq(near(90, { enemyBuildingDist = 200 }), "gank", "on him, beside the tower")
-	T.eq(near(462, { enemyBuildingDist = 330 }), "gank", "on neither: about him, as before")
+	T.eq(near(462, { enemyBuildingDist = 360 }), "gank", "on neither: about him, as before")
 	T.eq(near(462, { enemyBuildingDist = 25, normal = true }), "gank", "a normal ping: as before")
 	-- Normal pings at the same distances: as before.
 	T.eq(R.Classify({ normal = true, visible = true, roshan = true, roshanDist = 592 }), "rosh", "normal, at the pit")
@@ -324,16 +324,17 @@ T.test("human orders: a non-normal ping is about Roshan or a building only when 
 end)
 
 -- Live game 86ce16f (2026-12-30): five clicks on T2 towers 260-298 from the centre were read as X-pings ("Noted").
-T.test("human orders: a click on a tower or barracks counts up to 320, Roshan's stays 250 (game 86ce16f)", function()
+-- Game 343 (t=3458): a click on Dire's mid T3 at 320.x read as danger (radius 320), so the radius is 350 now.
+T.test("human orders: a tower or barracks click counts up to 350, Roshan's stays 250 (games 86ce16f, 343)", function()
 	local R = rules()
-	T.eq(R.BUILDING_CLICK_RADIUS, 320, "a tower's or a barracks' click radius")
-	T.eq(R.BuildingClickRadius(false), 320, "a tower")
+	T.eq(R.BUILDING_CLICK_RADIUS, 350, "a tower's or a barracks' click radius")
+	T.eq(R.BuildingClickRadius(false), 350, "a tower")
 	T.eq(R.BuildingClickRadius(true), 350, "the Ancient keeps its own")
-	for _, dist in ipairs({ 260, 279, 288, 296, 298, 320 }) do
+	for _, dist in ipairs({ 260, 279, 288, 296, 298, 320, 320.4, 350 }) do
 		T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = dist }), "push", dist .. " from theirs")
 		T.eq(R.Classify({ normal = false, visible = true, ourBuildingDist = dist }), "defend", dist .. " from ours")
 	end
-	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 321 }), "danger", "321: beside it")
+	T.eq(R.Classify({ normal = false, visible = true, enemyBuildingDist = 351 }), "danger", "351: beside it")
 	T.eq(R.DIRECT_CLICK_RADIUS, 250, "Roshan's radius does not move")
 	T.eq(R.Classify({ normal = false, visible = true, roshan = true, roshanDist = 290 }), "danger", "290 from Roshan")
 end)
@@ -3132,7 +3133,7 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 	world.neutrals = { roshan }
 	ping(-2950, 2300, false)
 	T.eq(Printed("x-ping kind=danger roshDist=- roshSeen=no "), 1, "an unseen Roshan")
-	-- Their tower: 350 from it is danger, 200 a click on it (its click radius: 320).
+	-- Their tower: 360 from it is danger, 200 a click on it (its click radius: 350).
 	world.enemyBuildings = {
 		T.stub.newUnit({
 			name = "npc_dota_badguys_tower1_top",
@@ -3142,10 +3143,10 @@ T.test("human orders: an X-ping reads the world: an unseen Roshan, a tower, an e
 		}),
 	}
 	T.stub.time = 810
-	ping(-4650, 6000, false)
-	T.eq(Printed("x-ping kind=danger "), 2, "350 from the tower")
+	ping(-4640, 6000, false)
+	T.eq(Printed("x-ping kind=danger "), 2, "360 from the tower")
 	T.eq(
-		Printed(" building=badguys_tower1_top buildingDist=350 clickR=320 campDist=- heroDist=-"),
+		Printed(" building=badguys_tower1_top buildingDist=360 clickR=350 campDist=- heroDist=-"),
 		1,
 		"its name, distance and click radius"
 	)

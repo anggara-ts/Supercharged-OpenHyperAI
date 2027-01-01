@@ -443,10 +443,12 @@ Rules.DIRECT_CLICK_RADIUS = 250
 Rules.ANCIENT_CLICK_RADIUS = 350
 -- A tower or a barracks: the model is tall, so a click on its upper part lands on the ground behind its base. Live game
 -- 86ce16f (2026-12-30) had five clicks on T2 towers 260-298 from the centre, all read as an X-ping ("Noted"), and every
--- click read as push / defend there was within 53-244. 320 takes the five with a margin and stays under the Ancient's
--- 350; Roshan and the Tormentor keep DIRECT_CLICK_RADIUS. A log estimate, not game data (the x-ping line's clickR= and
--- buildingDist= are there to tune it).
-Rules.BUILDING_CLICK_RADIUS = 320
+-- click read as push / defend there was within 53-244. It was 320 until game 343 (t=3458): a click on Dire's mid T3 at
+-- 320.x (`x-ping kind=danger buildingDist=320 clickR=320`) sent the team off their base for 60 s, and the re-clicks 5 s
+-- later at 270 and 177 read push. 350, the Ancient's ring, leaves a margin past the farthest click on a building seen so
+-- far (maintainer, 2027-01-01: "agree to all defaults"). Roshan and the Tormentor keep DIRECT_CLICK_RADIUS. A log
+-- estimate, not game data (the x-ping line's clickR= and buildingDist= are there to tune it).
+Rules.BUILDING_CLICK_RADIUS = 350
 -- The click radius of a lane building (Rules.ClickedOn): the Ancient's, else a tower's or a barracks'.
 function Rules.BuildingClickRadius(isAncient)
 	return isAncient and Rules.ANCIENT_CLICK_RADIUS or Rules.BUILDING_CLICK_RADIUS
