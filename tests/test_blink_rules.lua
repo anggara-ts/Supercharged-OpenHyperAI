@@ -285,3 +285,53 @@ T.test("blink: travel blink walking home inside the base", function()
 	end)
 	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "not going home")
 end)
+
+-- #510, live game a1bff8d at 45:13: the hold had turned to a short walk for a ruptured Puck (act=move) and the retreat
+-- Blink jumped 1199 instead; Rupture took 661 HP. The Blink now costs its distance and stays in the bag when that is
+-- more than the hold's choice.
+T.test("blink: under Rupture the escape Blink stays in the bag when the hold's walk costs less", function()
+	local bot, Usage, blink = usage()
+	bot._retreatFinalDesire = { d = 0.98, t = 1705 }
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(424, 424, 0)
+	bot._holdStill = { why = "rupture", act = "move", reason = "zone", walkCost = 143, standCost = 0 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "no Blink")
+	T.eq(printedWith("blink-escape cast=yes"), nil, "no cast line")
+	local line = printedWith("blink-escape-skip why=rupture for=retreat-desire")
+	T.ok(line ~= nil and string.find(line, "rule=walk", 1, true), tostring(line))
+	T.ok(line ~= nil and string.find(line, "alt=143 share=0.55 act=move", 1, true), tostring(line))
+end)
+
+T.test("blink: under Rupture the escape Blink still goes when the hold's walk costs more", function()
+	local bot, Usage, blink = usage()
+	bot._retreatFinalDesire = { d = 0.98, t = 1705 }
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(424, 424, 0)
+	bot._holdStill = { why = "rupture", act = "move", reason = "danger", walkCost = 900, standCost = 3000 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_HIGH, "Blink")
+	T.ok(printedWith("blink-escape cast=yes") ~= nil, "the cast line")
+end)
+
+-- Maintainer, 2026-12-31 ("agree to all defaults", #674): a survivable Blink may leave a no-escape stand.
+T.test("blink: a no-escape stand Blinks out when the jump costs less than standing", function()
+	local bot, Usage, blink = usage()
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(424, 424, 0)
+	bot._holdStill = { why = "rupture", act = "stand", reason = "no-escape", standCost = 3000, untilAt = 1705.5 }
+	local desire, location = Usage.ConsiderItemDesire["item_blink"](blink)
+	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "Blink")
+	T.ok(location ~= nil and location.x < 0 and location.y < 0, "toward our Ancient, away from the enemy")
+	local line = printedWith("blink-escape cast=yes why=rupture-escape")
+	T.ok(line ~= nil and string.find(line, "debuff=rupture", 1, true), tostring(line))
+	T.ok(line ~= nil and string.find(line, "threat=3000 hp=1000", 1, true), tostring(line))
+end)
+
+T.test("blink: a no-escape stand keeps the Blink when standing costs less, and a cheaper stand never asks", function()
+	local bot, Usage, blink = usage()
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(424, 424, 0)
+	bot._holdStill = { why = "rupture", act = "stand", reason = "no-escape", standCost = 100, untilAt = 1705.5 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "no Blink")
+	local line = printedWith("blink-escape-skip why=rupture for=no-escape")
+	T.ok(line ~= nil and string.find(line, "rule=stand", 1, true), tostring(line))
+	-- A stand that is cheaper (not no-escape): nothing, not even the other Blink uses.
+	bot._retreatFinalDesire = { d = 0.98, t = 1705 }
+	bot._holdStill = { why = "rupture", act = "stand", reason = "cheaper", standCost = 3000, untilAt = 1705.5 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "standing")
+end)

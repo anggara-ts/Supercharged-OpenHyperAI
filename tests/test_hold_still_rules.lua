@@ -532,6 +532,176 @@ T.test("hold still: Standing reads the unit's hold", function()
 	T.eq(R.Standing({ _holdStill = {} }, 10), false)
 end)
 
+-- #510, live game a1bff8d at 45:13: Puck's jump-probe dist=1199 hpBefore=766 lost=661 (Rupture level 3, 55%).
+T.test("hold still: Rupture's share by level from the game values, the highest when not seen", function()
+	local R = rules()
+	local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
+	T.near(R.RuptureShare(GameValues.Value("bloodseeker_rupture", "movement_damage_pct", 1)), 0.45, 0.0001)
+	T.near(R.RuptureShare(GameValues.Value("bloodseeker_rupture", "movement_damage_pct", 3)), 0.55, 0.0001)
+	T.near(R.RuptureShare(nil), 0.55, 0.0001, "not seen")
+	T.near(R.RuptureShare(0), 0.55, 0.0001, "level 0")
+	T.near(R.JumpCost("rupture", 1199, 0.55), 659.45, 0.01, "the probe's 661")
+	-- The minefield: the walk's rate (unverified for a Blink), after magic resistance.
+	T.near(R.JumpCost("minefield", 200, nil, 0.25), 225, 0.01)
+end)
+
+T.test("hold still: a Blink that costs more than the hold's choice, or the walk margin, stays in the bag", function()
+	local R = rules()
+	local cost = R.JumpCost("rupture", 1199, 0.55)
+	-- Puck: 766 HP, the hold walking her out of a Blood Rite (a ~140 walk).
+	T.eq(R.JumpSkip({ cost = cost, health = 766, act = "move", walkCost = 143, standCost = 0 }), "hp")
+	-- With more HP the walk is still cheaper.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", walkCost = 143, standCost = 0 }), "walk")
+	-- Standing alone costs nothing: no Blink.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "stand", standCost = 0 }), "stand")
+	-- Standing kills (threat over HP) and the Blink leaves 1341 of 2000 HP: it goes.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "stand", standCost = 3000 }), nil)
+	-- A danger walk dearer than the Blink: it goes.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", walkCost = 900, standCost = 3000 }), nil)
+	-- A move with no walk weighed (cap, ending): standing's threat is the bar.
+	T.eq(R.JumpSkip({ cost = cost, health = 2000, act = "move", standCost = 0 }), "stand")
+	T.eq(R.JumpSkip({ cost = 0, health = 100, act = "stand", standCost = 0 }), nil, "no cost")
+end)
+
+T.test("hold still: JumpCheck reads the enemy Bloodseeker's Rupture level and the hold's choice", function()
+	local bot, HoldStill = standingWarlock()
+	local blood = T.stub.teams[TEAM_DIRE][1]
+	T.eq(blood:GetUnitName(), "npc_dota_hero_bloodseeker")
+	blood:GetAbilityByName("bloodseeker_rupture").GetLevel = function()
+		return 2
+	end
+	local here = bot:GetLocation()
+	local jump = HoldStill.JumpCheck(bot, Vector(here.x + 1199, here.y, 0))
+	T.ok(jump ~= nil, "held")
+	T.near(jump.share, 0.5, 0.0001, "level 2")
+	T.near(jump.cost, 599.5, 0.01)
+	T.eq(jump.rule, "stand", "nobody near: standing costs nothing")
+	T.eq(jump.act, "stand")
+	-- No debuff: nothing to hold.
+	bot._holdStill = nil
+	T.eq(HoldStill.JumpCheck(bot, Vector(1199, 0, 0)), nil)
+end)
+
+T.test("hold still: only a Blink Dagger may leave a no-escape stand; how far a moving cast goes", function()
+	local R = rules()
+	T.eq(R.StandLetsOut("item_blink", "no-escape"), true)
+	T.eq(R.StandLetsOut("item_arcane_blink", "no-escape"), true)
+	T.eq(R.StandLetsOut("item_blink", "cheaper"), false, "a cheaper stand stays")
+	T.eq(R.StandLetsOut("item_force_staff", "no-escape"), false, "only Blink")
+	T.eq(R.StandLetsOut("antimage_blink", "no-escape"), false, "a hero blink stays held")
+	T.eq(R.CastJumpDist("location", 1500, 1200, nil), 1200, "to the cast range")
+	T.eq(R.CastJumpDist("location", 800, 0, nil), 800, "no cast range known")
+	T.eq(R.CastJumpDist("entity", 700, 550, 600), 600, "Force Staff on self: its push")
+	T.eq(R.CastJumpDist("entity", 900, 700, nil), 900, "a leap onto a unit: its distance")
+	T.eq(R.CastJumpDist("none", nil, 0, 650), 650, "a no-target leap: the game value")
+	T.eq(R.CastJumpDist("none", nil, 0, nil), nil, "not known")
+end)
+
+-- Maintainer, 2026-12-31 ("agree to all defaults", #674): the cast guard lets a Blink out of a no-escape stand when it
+-- costs less than standing, and prices caster-moving casts in the hold's move window.
+T.test("hold still: the cast guard lets a cheap Blink out of a no-escape stand and prices move-window jumps", function()
+	local bot, HoldStill = standingWarlock()
+	local hold = bot._holdStill
+	local here = bot:GetLocation()
+	local point = Vector(here.x + 1000, here.y, 0)
+	-- A cheaper stand: Blink stays held.
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), true)
+	-- No-escape: 1000 x 0.55 = 550 against a 3000 threat and 1000 HP: it goes.
+	hold.reason, hold.standCost = "no-escape", 3000
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), false)
+	T.ok(printedLine("cast%-go why=rupture%-escape spell=item_blink") ~= nil, "the go line")
+	-- Standing costs less than the jump: held.
+	hold.standCost = 100
+	T.eq(HoldStill.CastBlocked(bot, ability("item_blink", 1200), point, "location"), true)
+	T.ok(printedLine("cast%-skip why=jump%-cost spell=item_blink") ~= nil, "the skip line")
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true, "Force Staff stays held")
+	-- The move window: Force Staff on self pushes 600 (items.txt), 330 against a 100 walk: held; against 400: goes.
+	hold.untilAt, hold.act, hold.reason, hold.walkCost = nil, "move", "zone", 100
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), true)
+	T.ok(printedLine("cast%-skip why=jump%-cost spell=item_force_staff") ~= nil, "the Force Staff line")
+	hold.walkCost = 400
+	T.eq(HoldStill.CastBlocked(bot, ability("item_force_staff", 550), bot, "entity"), false)
+	-- Mirana's Leap: leap_distance 650 from the game values, 357 against a 100 walk.
+	hold.walkCost = 100
+	T.eq(HoldStill.CastBlocked(bot, ability("mirana_leap", 0), nil, "none"), true)
+	-- A cast that does not move the caster, and a TP, go.
+	T.eq(HoldStill.CastBlocked(bot, ability("warlock_upheaval", 1200), point, "location"), false)
+	T.eq(HoldStill.CastBlocked(bot, ability("item_tpscroll", 0), nil, "none"), false)
+end)
+
+-- Headless game 347 t=2681: Puck's Jaunt went out in the move window as cast-free why=no-distance (jump-probe dist=529
+-- lost=754 died=1). The hero file registers the distance to her Orb (bot._castJumpDist), and the guard prices it.
+T.test("hold still: a Jaunt is priced by the distance its hero registers", function()
+	local bot, HoldStill = standingWarlock()
+	local hold = bot._holdStill
+	hold.untilAt, hold.act, hold.reason, hold.walkCost = nil, "move", "zone", 100
+	local orbDist = nil
+	bot._castJumpDist = {
+		puck_ethereal_jaunt = function()
+			return orbDist
+		end,
+	}
+	local jaunt = ability("puck_ethereal_jaunt", 0)
+	-- No Orb in flight: nothing registered answers, the distance is not known and it goes as before.
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+	T.ok(printedLine("cast%-free why=no%-distance spell=puck_ethereal_jaunt") ~= nil, "the free line")
+	-- The Orb 1000 away: 1000 x Rupture's share against a 100 walk: held, with the distance in the line.
+	orbDist = 1000
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), true)
+	local line = printedLine("cast%-skip why=jump%-cost spell=puck_ethereal_jaunt")
+	T.ok(line ~= nil and string.find(line, "dist=1000", 1, true) ~= nil, tostring(line))
+	-- A dearer walk (and HP to spare): the Jaunt goes.
+	hold.walkCost = 5000
+	bot.GetHealth = function()
+		return 20000
+	end
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+	T.ok(printedLine("cast%-go why=jump%-cheap spell=puck_ethereal_jaunt") ~= nil, "the go line")
+	-- A registry entry that errors is ignored, not raised.
+	bot._castJumpDist.puck_ethereal_jaunt = function()
+		error("boom")
+	end
+	T.eq(HoldStill.CastBlocked(bot, jaunt, nil, "none"), false)
+end)
+
+T.test("puck: the Jaunt's distance is her own Orb's, nil without one", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_puck", slot = 2 })
+	local ok, err = T.stub.load("bots/heroes/hero_puck")
+	T.ok(ok, "hero_puck loads: " .. tostring(err))
+	local distFn = bot._castJumpDist ~= nil and bot._castJumpDist.puck_ethereal_jaunt or nil
+	T.ok(type(distFn) == "function", "registered")
+	T.eq(distFn(bot), nil, "no Orb in flight")
+	local here = bot:GetLocation()
+	local orbAbility = {
+		GetName = function()
+			return "puck_illusory_orb"
+		end,
+	}
+	local enemy = T.stub.teams[TEAM_DIRE][1]
+	local list = {
+		{ ability = orbAbility, location = Vector(here.x + 300, here.y, 0), caster = enemy },
+		{ ability = orbAbility, location = Vector(here.x + 800, here.y, 0), caster = bot },
+	}
+	_G.GetLinearProjectiles = function()
+		return list
+	end
+	T.near(distFn(bot), 800, 0.5, "her Orb, not an enemy Puck's")
+end)
+
+T.test("hold still: a Blink reads castable in a no-escape stand only", function()
+	local bot = standingWarlock(function()
+		CDOTABaseAbility_BotScript.IsFullyCastable = function()
+			return true
+		end
+	end)
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local blink = T.stub.newAbility("item_blink", bot)
+	T.eq(blink:IsFullyCastable(), false, "a cheaper stand")
+	bot._holdStill.reason = "no-escape"
+	T.eq(blink:IsFullyCastable(), true, "no-escape: the Consider prices it")
+	T.eq(T.stub.newAbility("antimage_blink", bot):IsFullyCastable(), false, "a hero blink stays held")
+end)
+
 -- Every walking step of the item think returns at once while the bot stands (the check sits inside each step, so
 -- ItemUsageThink itself stays as other branches edit it).
 T.test("hold still: each walking step of the item think asks Rules.Standing first", function()

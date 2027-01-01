@@ -82,6 +82,25 @@ local waningRiftAbility = SafeAbility(bot:GetAbilityByName("puck_waning_rift"), 
 local phaseShiftAbility = SafeAbility(bot:GetAbilityByName("puck_phase_shift"), "puck_phase_shift", "puck")
 local etherealJauntAbility = SafeAbility(bot:GetAbilityByName("puck_ethereal_jaunt"), "puck_ethereal_jaunt", "puck")
 local dreamCoilAbility = SafeAbility(bot:GetAbilityByName("puck_dream_coil"), "puck_dream_coil", "puck")
+-- #510, headless game 347 t=2681: under Rupture the hold's move window let a Jaunt out unpriced (cast-free
+-- why=no-distance), she jumped 529 and lost 754 HP. The Jaunt takes her to her Orb in flight, which only this file
+-- knows: hold_still.lua reads the distance from this registry (its registeredDist) and prices it like a Blink. nil: no
+-- own Orb in flight (no Jaunt to price). A projectile's caster is checked only when the API gives one.
+bot._castJumpDist = bot._castJumpDist or {}
+bot._castJumpDist.puck_ethereal_jaunt = function(unit)
+	for _, projectile in pairs(GetLinearProjectiles() or {}) do
+		if
+			projectile ~= nil
+			and projectile.ability ~= nil
+			and projectile.location ~= nil
+			and projectile.ability:GetName() == "puck_illusory_orb"
+			and (type(projectile.caster) ~= "table" or projectile.caster:GetTeam() == unit:GetTeam())
+		then
+			return GetUnitToLocationDistance(unit, projectile.location)
+		end
+	end
+	return nil
+end
 local illusoryOrbDesire, illusoryOrbLocation
 local waningRiftDesire, waningRiftLocation
 local phaseShiftDesire

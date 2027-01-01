@@ -268,7 +268,8 @@ end
 -- ("Puck teleports to the target location"), Hookshot ("launches himself into the target"), Onslaught's release
 -- ("Begins the rush"), Nether Swap ("swaps positions"), Infest ("infests the body of a target unit"), Concussive
 -- Grenade ("knocking them and Sniper back"), Launch Snowball and Harpoon ("pulls you and the target closer").
--- Not listed (unverified that the caster moves): Kez's Echo Slash, Earthshaker's Enchant Totem leap (Scepter).
+-- Not listed (unverified that the caster moves): Kez's Echo Slash. Earthshaker's Enchant Totem leap (Scepter) is not
+-- listed either: the same name self-casts in place, so hero_earthshaker.lua holds the leap itself while he stands.
 Rules.MOVES_CASTER = {}
 for _, name in ipairs({
 	-- DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES
@@ -431,5 +432,131 @@ function Rules.AttackOutOfRange(dist, attackRange, ownRadius, targetRadius)
 	end
 	return dist > attackRange + (ownRadius or 0) + (targetRadius or 0) + 25
 end
+
+-- The stand's own attack (hold_still.lua attackTarget): a target within the attack range taken from the edges of both
+-- units, with no margin, so it is never looser than AttackOutOfRange (the guard the order passes). #510, live game
+-- 86ce16f at 11:53: a centre-to-centre check against GetAttackRange() (150 for a melee hero) read the Bloodseeker next to
+-- Earthshaker as out of range, and the stand hit a creep instead.
+function Rules.AttackInReach(dist, attackRange, ownRadius, targetRadius)
+	if type(dist) ~= "number" or type(attackRange) ~= "number" then
+		return false
+	end
+	return dist <= attackRange + (ownRadius or 0) + (targetRadius or 0)
+end
+
+-- A spell cast while standing (#510, Earthshaker's Totem and Fissure) keeps the mana of a ready ultimate: reserve is
+-- its mana cost when it is learned and off cooldown (0: not ready). A reserve the bot cannot pay now anyway keeps
+-- nothing back (holding mana for a spell it cannot cast helps no one while it is being hit).
+function Rules.AffordsWithReserve(mana, cost, reserve)
+	if type(mana) ~= "number" or type(cost) ~= "number" then
+		return false
+	end
+	reserve = type(reserve) == "number" and reserve or 0
+	if reserve > 0 and mana >= reserve then
+		return mana >= cost + reserve
+	end
+	return mana >= cost
+end
+
+-- A Blink under Rupture or in a minefield (#510, live game a1bff8d at 45:14). Rupture damages the whole Blink distance:
+-- Puck's jump-probe read dist=1199 lost=661 (= 1199 x 0.55, level 3) within 0.5 s, with no enemy near, and she died. A
+-- TP under Rupture cost nothing (Keeper of the Light, dist=5654 lost=-78 and dist=9831 lost=-113), so teleports stay
+-- allowed (Rules.TELEPORTS). The minefield's cost for a Blink is not measured (unverified): the walk's rate is used.
+-- Rupture's share by its level: GameValues.AbilityValue.bloodseeker_rupture.movement_damage_pct (45 / 50 / 55); the
+-- highest when the caster's level is not seen (a fogged Bloodseeker, a Rubick).
+Rules.RUPTURE_SHARE_MAX = 0.55
+
+-- pct: movement_damage_pct of the caster's Rupture level (nil or 0: not known). Returns the share of the distance.
+function Rules.RuptureShare(pct)
+	if type(pct) == "number" and pct > 0 then
+		return pct / 100
+	end
+	return Rules.RUPTURE_SHARE_MAX
+end
+
+-- What a Blink of `dist` units costs under why: share (Rules.RuptureShare) for Rupture; the minefield's walk rate after
+-- magic resistance.
+function Rules.JumpCost(why, dist, share, magicResist)
+	dist = math.max(0, dist or 0)
+	if why == "rupture" then
+		return dist * (share or Rules.RUPTURE_SHARE_MAX)
+	end
+	return Rules.MoveCostDist(why, dist, magicResist)
+end
+
+-- Does the Blink stay in the bag? j: { cost (Rules.JumpCost), health, act (the hold's act: "stand" | "move" | nil),
+-- standCost (the threat the hold weighed for standing), walkCost (the walk it weighed for a move; nil: none) }.
+-- Returns nil (it goes), "hp" (it leaves the bot under WALK_MARGIN of its HP, as a walk would not be allowed) or
+-- "stand" / "walk" (it costs more than what the hold chose: standing's threat, or the walk it weighed for the move).
+-- The stand rule itself (Rules.Decide) is unchanged: this only compares the Blink with the option it already picked.
+function Rules.JumpSkip(j)
+	local cost = j.cost or 0
+	if cost <= 0 then
+		return nil
+	end
+	if not Rules.WalkSafe(cost, j.health) then
+		return "hp"
+	end
+	if j.act == "move" and type(j.walkCost) == "number" then
+		if cost > j.walkCost then
+			return "walk"
+		end
+		return nil
+	end
+	if cost > (j.standCost or 0) then
+		return "stand"
+	end
+	return nil
+end
+
+-- Maintainer, 2026-12-31 ("agree to all defaults", #674): a Blink Dagger may leave a no-escape stand when the jump costs
+-- less than standing's threat and leaves the bot 15% of its HP (Rules.JumpSkip). Every other caster-moving cast stays
+-- held while the bot stands.
+Rules.STAND_BLINKS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+function Rules.StandLetsOut(name, reason)
+	return reason == "no-escape" and Rules.STAND_BLINKS[name] == true
+end
+
+-- The distance a caster-moving cast takes the caster (#510, priced in the hold's move window with Rules.JumpCost).
+-- kind: the cast guard's "location" | "tree" | "entity" | "none". targetDist: to the target point or unit; castRange:
+-- the ability's (<= 0: none known); fixed: a distance from the game values (Rules.JUMP_KEYS, or an item's push length)
+-- for a no-target or self cast. nil: not known (the cast is let go).
+function Rules.CastJumpDist(kind, targetDist, castRange, fixed)
+	if kind == "location" or kind == "tree" then
+		if type(targetDist) ~= "number" then
+			return nil
+		end
+		if type(castRange) == "number" and castRange > 0 then
+			return math.min(targetDist, castRange)
+		end
+		return targetDist
+	end
+	if type(fixed) == "number" and fixed > 0 then
+		return fixed
+	end
+	if kind == "entity" and type(targetDist) == "number" then
+		return targetDist
+	end
+	return nil
+end
+
+-- Game-values keys that hold how far a no-target leap goes, first found wins (bots/lib/data/game_values.lua, from the
+-- hero files: mirana_leap leap_distance 650, slark_pounce pounce_distance 700, ursa_earthshock hop_distance 250,
+-- enchantress_bunny_hop hop_distance 500, pangolier_shield_crash jump_horizontal_distance 225, ...).
+Rules.JUMP_KEYS = {
+	"leap_distance",
+	"pounce_distance",
+	"hop_distance",
+	"jump_horizontal_distance",
+	"jump_distance",
+	"max_travel_distance",
+	"max_distance",
+	"dash_range",
+}
 
 return Rules

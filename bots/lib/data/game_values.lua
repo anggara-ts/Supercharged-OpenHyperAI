@@ -3076,6 +3076,19 @@ GameValues.Ability = {
 }
 
 GameValues.Item = {
+	item_force_boots = {
+		AbilityCastRange = 750,
+		push_length = 750,
+	},
+	item_force_staff = {
+		AbilityCastRange = 550,
+		push_length = 600,
+	},
+	item_hurricane_pike = {
+		AbilityCastRange = 650,
+		enemy_length = 425,
+		push_length = 600,
+	},
 	item_madstone_bundle = {
 		AbilityCastRange = 100,
 		die_time = 20,
@@ -3118,6 +3131,9 @@ end
 -- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's
 -- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).
 GameValues.AbilityValue = {
+	bloodseeker_rupture = {
+		movement_damage_pct = { 45, 50, 55 },
+	},
 	miniboss_unyielding_shield = {
 		absorb_bonus_per_interval = 50,
 		damage_absorb = 4000,

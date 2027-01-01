@@ -13,15 +13,26 @@
 --   tower deny, the roam last hit) return at once (Rules.Standing at the top of each), so items and the hero's spells
 --   run every think, and the idle nudge (HandleIdleBotState) waits;
 -- * the cast guards (global_overrides.lua) ask X.CastBlocked: a cast that moves the caster (Rules.MOVES_CASTER, from the
---   game's ROOT_DISABLES flag) or would walk into cast range does not go out; teleports do (Rules.TELEPORTS);
+--   game's ROOT_DISABLES flag) or would walk into cast range does not go out; teleports do (Rules.TELEPORTS); a Blink
+--   Dagger may leave a no-escape stand when its jump costs less than standing (maintainer, 2026-12-31);
 --   Action_AttackUnit asks X.AttackBlocked: an attack that would walk into attack range does not go out;
 -- * this file stops the bot once (Action_ClearActions(true)), again only when it is seen moving, and attacks an enemy in
---   attack range (heroes first) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
+--   attack reach (heroes first; the range from both hulls' edges, Rules.AttackInReach) on a target change. Nothing is ordered while the bot casts or channels (a TP home), nor
 --   CAST_GRACE seconds after a cast order (the turn before the cast point).
 -- Valve's evasive-maneuvers mode can still move the bot (no hold reaches it): the end line counts the re-stops.
+-- A Blink Dagger while the hold is on, standing or moving, asks X.JumpCheck (ability_item_usage_generic.lua): it stays
+-- in the bag when its Rupture / minefield cost would leave the bot under the walk margin or is more than what the hold
+-- chose (standing's threat, or the walk of a move). Live game a1bff8d at 45:13: the hold had turned to a move for Puck
+-- (jump-probe act=move; most likely the walk out of a Blood Rite 388 away, reason not logged), the retreat Blink jumped
+-- 1199 instead of that short walk and Rupture took 661 HP. In the hold's move window the cast guard prices every other
+-- caster-moving cast the same way (X.CastBlocked: Force Staff / Pike pushes, leaps by their game-value distance or their
+-- target's, Puck's Ethereal Jaunt by the distance to her flying Orb, which hero_puck.lua registers on her as
+-- bot._castJumpDist), held when dearer than the walk; one whose distance is not known goes.
 --
 -- Cost: without an enemy Bloodseeker / Rubick / Techies, a field read per think. With one, one HasModifier per debuff
--- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check).
+-- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check). While
+-- ruptured, also a position and an HP read per think (the jump probe). X.JumpCheck: one field read without a debuff;
+-- with one, only when a Blink is about to go out, an enemy-hero list read at most once a second (the Rupture level).
 --
 -- Logs (on change only):
 -- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
@@ -36,12 +47,21 @@
 --   out (one per target per HIT_COUNT_GAP); skips: casts and attacks held back. died=1: the bot died standing. No think
 --   runs while a bot is dead, so that line prints at the respawn (respawned=) and carries t= of its last think alive.
 -- [SHy-HOLDSTILL] t= <hero> cast-skip why=moves|range spell=<name> (on a change of why or spell)
+-- [SHy-HOLDSTILL] t= <hero> cast-skip why=jump-cost | cast-go why=rupture-escape|jump-cheap spell= cost= threat= hp= dist=
+--   rule= alt= share= act= reason= (a priced jump held, a Blink let out of a no-escape stand, or a move-window jump that
+--   costs less than the walk and goes), cast-free why=no-distance spell=
+--   act= reason= (a move-window jump whose distance is not known); each on a change of what, spell or rule
 -- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100,
 --   or sign=-1 signMods=unseen: a "minefield" modifier on the hero and no sign found; at most PROBE_MAX lines per bot
 --   per game, when the names change)
+-- [SHy-HOLDSTILL] t= <hero> attack target=<name> hero=yes|no dist= range= reach= (the stand's attack order, on a change
+--   of target; range: GetAttackRange(), reach: range plus both hull radii, Rules.AttackInReach)
+-- [SHy-HOLDSTILL] t= <hero> jump-probe dist= hpBefore= hpJump= hpAfter= lost= ability= castAgo= act= secs= died=
+--   (diagnostic: a ruptured bot moved more than JUMP in one think; t= is the jump, the line prints PROBE_WAIT later)
 -- [SHy-HOLDSTILL] t= <hero> error=<message> (the first 3 tick errors)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local X = {}
 
@@ -365,28 +385,71 @@ local function endStand(bot, at, hold, died, respawnedAt)
 	hold.untilAt = nil
 end
 
--- An enemy in attack range (heroes first), or nil. Strict range: an attack on a target at the edge would chase.
+-- Is unit within the bot's attack reach (Rules.AttackInReach: the range from both hulls' edges)? Also its distance and
+-- its hull radius.
+local function inReach(bot, unit, range, ownRadius)
+	local okB, radius = pcall(unit.GetBoundingRadius, unit)
+	radius = okB and type(radius) == "number" and radius or 0
+	local dist = GetUnitToUnitDistance(bot, unit)
+	return Rules.AttackInReach(dist, range, ownRadius, radius), dist, radius
+end
+
+-- An enemy in attack reach (heroes first), or nil; also its distance and the reach to it. The game's attack range
+-- counts both hulls (#510, live game 86ce16f at 11:53: Bloodseeker next to Earthshaker read out of a 150 centre-to-centre
+-- range, so the stand hit a creep). The scan reaches REACH_SCAN_PAD past range + the bot's hull, room for the target's
+-- hull; then each unit is checked with its own. Strict reach, no margin: an attack on a target at the edge would chase.
+local REACH_SCAN_PAD = 100
 local function attackTarget(bot)
-	local range = bot:GetAttackRange()
-	local best = nil
-	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) and GetUnitToUnitDistance(bot, enemy) <= range then
-			if best == nil or enemy:GetHealth() < best:GetHealth() then
-				best = enemy
+	local range = bot:GetAttackRange() or 0
+	local okO, ownRadius = pcall(bot.GetBoundingRadius, bot)
+	ownRadius = okO and type(ownRadius) == "number" and ownRadius or 0
+	local scan = math.min(1600, range + ownRadius + REACH_SCAN_PAD)
+	local best, bestDist, bestReach = nil, nil, nil
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, scan, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) then
+			local reach, dist, radius = inReach(bot, enemy, range, ownRadius)
+			if reach and (best == nil or enemy:GetHealth() < best:GetHealth()) then
+				best, bestDist, bestReach = enemy, dist, range + ownRadius + radius
 			end
 		end
 	end
 	if best ~= nil then
-		return best
+		return best, bestDist, bestReach
 	end
-	for _, creep in pairs(bot:GetNearbyCreeps(range, true) or {}) do
-		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and GetUnitToUnitDistance(bot, creep) <= range then
-			if best == nil or creep:GetHealth() < best:GetHealth() then
-				best = creep
+	for _, creep in pairs(bot:GetNearbyCreeps(scan, true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local reach, dist, radius = inReach(bot, creep, range, ownRadius)
+			if reach and (best == nil or creep:GetHealth() < best:GetHealth()) then
+				best, bestDist, bestReach = creep, dist, range + ownRadius + radius
 			end
 		end
 	end
-	return best
+	return best, bestDist, bestReach
+end
+
+-- The stand's attack line, on a change of target only (hold.loggedTarget: a re-stop clears hold.attackTarget, and game
+-- 335 had 15 re-stops in one 6.8 s stand).
+local function logAttack(bot, now, hold, target, dist, reach)
+	if target == hold.loggedTarget then
+		return
+	end
+	hold.loggedTarget = target
+	local okN, name = pcall(target.GetUnitName, target)
+	name = okN and type(name) == "string" and string.gsub(string.gsub(name, "npc_dota_hero_", ""), "npc_dota_", "")
+		or "?"
+	pcall(
+		print,
+		string.format(
+			"[SHy-HOLDSTILL] t=%.0f %s attack target=%s hero=%s dist=%d range=%d reach=%d",
+			now,
+			heroName(bot),
+			name,
+			target:IsHero() and "yes" or "no",
+			math.floor(dist or -1),
+			math.floor(bot:GetAttackRange() or 0),
+			math.floor(reach or 0)
+		)
+	)
 end
 
 -- The stand's orders for this think: stop once, stop again only when moving, attack in place on a target change.
@@ -423,7 +486,7 @@ local function standOrders(bot, now, hold)
 			return
 		end
 	end
-	local target = attackTarget(bot)
+	local target, dist, reach = attackTarget(bot)
 	if target == nil then
 		return
 	end
@@ -431,9 +494,87 @@ local function standOrders(bot, now, hold)
 		if bot:GetAttackTarget() ~= target then
 			hold.attackTarget = target
 			hold.attackAt = now
+			logAttack(bot, now, hold, target, dist, reach)
 			bot:Action_AttackUnit(target, true)
 		end
 	end
+end
+
+-- Diagnostic (#510, live game 86ce16f at 40:40: does Rupture damage an instant move, such as Puck's Ethereal Jaunt?).
+-- While the bot is ruptured, standing or not, its position and HP are kept every think; a step over JUMP in one think
+-- (a blink, a jaunt, a TP) is noted, and PROBE_WAIT seconds later (or when the Rupture ends or the bot dies) one line
+-- prints: hpBefore (the think before the jump), hpJump (the think that saw it) and hpAfter. A second jump inside the
+-- wait is left out. ability: the last cast order and its age (castAgo; "-": none in PROBE_CAST_AGE seconds).
+local PROBE_WAIT = 0.5
+local PROBE_CAST_AGE = 5
+local function flushJump(bot, now, hold, hpAfter, died)
+	local jump = hold.jump
+	if jump == nil then
+		return
+	end
+	hold.jump = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-HOLDSTILL] t=%.0f %s jump-probe dist=%d hpBefore=%d hpJump=%d hpAfter=%d lost=%d ability=%s castAgo=%.1f act=%s secs=%.1f died=%d",
+			jump.at,
+			heroName(bot),
+			math.floor(jump.dist),
+			math.floor(jump.hpBefore or -1),
+			math.floor(jump.hpJump or -1),
+			math.floor(hpAfter or -1),
+			math.floor((jump.hpBefore or 0) - (hpAfter or 0)),
+			jump.ability,
+			jump.castAgo,
+			jump.act or "-",
+			math.max(0, now - jump.at),
+			died and 1 or 0
+		)
+	)
+end
+
+-- The jump line when the Rupture ends: a think gap over a second means the bot was dead in between (no think runs
+-- then; the HP now is the respawn's), so it prints died=1 at the last think alive.
+local function endJump(bot, now, hold)
+	if hold.jump == nil then
+		return
+	end
+	if now - (hold.seenAt or now) > 1 then
+		flushJump(bot, hold.seenAt, hold, 0, true)
+	else
+		flushJump(bot, now, hold, bot:GetHealth(), false)
+	end
+end
+
+local function jumpProbe(bot, now, hold)
+	local location, health = bot:GetLocation(), bot:GetHealth()
+	if hold.jump ~= nil and now - hold.jump.at >= PROBE_WAIT then
+		flushJump(bot, now, hold, health, false)
+	end
+	local last = hold.probeLoc
+	if last ~= nil and hold.jump == nil then
+		local dx, dy = location.x - last.x, location.y - last.y
+		local step = math.sqrt(dx * dx + dy * dy)
+		if step > JUMP then
+			local ability, castAgo = "-", -1
+			local cast, castAt = bot._lastCastAbility, bot._lastCastAt
+			if cast ~= nil and type(castAt) == "number" and now - castAt <= PROBE_CAST_AGE then
+				local okN, name = pcall(cast.GetName, cast)
+				ability = okN and type(name) == "string" and name or "?"
+				castAgo = now - castAt
+			end
+			hold.jump = {
+				at = now,
+				dist = step,
+				hpBefore = hold.probeHp,
+				hpJump = health,
+				ability = ability,
+				castAgo = castAgo,
+				act = hold.act,
+			}
+		end
+	end
+	hold.probeLoc, hold.probeHp = location, health
 end
 
 local function deathCount(bot)
@@ -456,6 +597,7 @@ local function tick(bot)
 		local deaths = deathCount(bot)
 		if deaths ~= nil and deaths > hold.deaths then
 			endStand(bot, hold.seenAt or hold.standAt, hold, true, DotaTime())
+			flushJump(bot, hold.seenAt or hold.standAt, hold, 0, true)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 			hold = nil
@@ -466,6 +608,7 @@ local function tick(bot)
 			if hold.standAt ~= nil then
 				endStand(bot, hold.seenAt or DotaTime(), hold, true)
 			end
+			flushJump(bot, hold.seenAt or DotaTime(), hold, 0, true)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 		end
@@ -488,6 +631,7 @@ local function tick(bot)
 	if why == nil then
 		if hold ~= nil then
 			endStand(bot, now, hold)
+			endJump(bot, now, hold)
 			bot._holdStill = nil
 			Rules.STANDERS[bot] = nil
 		end
@@ -496,11 +640,17 @@ local function tick(bot)
 	if hold == nil or hold.why ~= why then
 		if hold ~= nil then
 			endStand(bot, now, hold)
+			endJump(bot, now, hold)
 		end
 		hold = { why = why, startAt = now }
 		bot._holdStill = hold
 	end
 	hold.seenAt = now
+	-- The jump probe: every think while ruptured, standing or not, before the fact refresh gate (a position and an HP
+	-- read).
+	if why == "rupture" then
+		jumpProbe(bot, now, hold)
+	end
 	if now - (hold.factsAt or -999) >= FACTS_GAP then
 		hold.factsAt = now
 		local left
@@ -531,6 +681,11 @@ local function tick(bot)
 				hold.act, hold.reason = act, reason
 				logDecision(bot, now, hold, s, walk)
 			end
+			-- What the hold weighed, for a Blink's cost (X.JumpCheck): standing's threat, and the walk of a move.
+			-- Standing's cost: the enemy heroes' threat, and the tower's hits for the time left while it hits the bot.
+			hold.standCost = s.threat + (s.towerHit and (s.towerDps or 0) * (s.left or 0) or 0)
+			hold.health = s.health
+			hold.walkCost = act == "move" and walk or nil
 			if act == "stand" and hold.standAt == nil then
 				hold.standAt, hold.standHealth = now, bot:GetHealth()
 				hold.speed, hold.magicResist = s.speed, s.magicResist
@@ -599,44 +754,150 @@ local function logSkip(unit, hold, why, name)
 	)
 end
 
--- A cast order while the bot stands (the cast guards in global_overrides.lua, before the order goes out). kind: "none",
--- "entity", "location" or "tree". Returns true when it must not go out: it moves the caster (Rules.CastMoves) or the
--- target is past the cast range (the bot would walk). Teleports always go out.
+-- A jump's line, on a change of what, spell or rule: cast-skip why=jump-cost (priced and held), cast-go why=rupture-escape
+-- (a Blink let out of a no-escape stand), cast-go why=jump-cheap (a priced move-window cast that goes), cast-free
+-- why=no-distance (a move-window cast whose distance is not known).
+local function logJump(unit, hold, what, name, price)
+	local key = what .. "|" .. name .. "|" .. tostring(price ~= nil and price.rule or "-")
+	if key == hold.lastJumpLog then
+		return
+	end
+	hold.lastJumpLog = key
+	local text
+	if price == nil then
+		text = string.format("%s spell=%s act=%s reason=%s", what, name, hold.act or "-", hold.reason or "-")
+	else
+		text = string.format(
+			"%s spell=%s cost=%d threat=%d hp=%d dist=%d rule=%s alt=%d share=%.2f act=%s reason=%s",
+			what,
+			name,
+			math.floor(price.cost),
+			math.floor(price.threat),
+			math.floor(price.hp),
+			math.floor(price.dist),
+			price.rule or "-",
+			math.floor(price.alt),
+			price.share,
+			price.act,
+			price.reason
+		)
+	end
+	pcall(print, string.format("[SHy-HOLDSTILL] t=%.0f %s %s", DotaTime(), heroName(unit), text))
+end
+
+-- How far a caster-moving cast takes the caster (Rules.CastJumpDist): the target's distance (to the cast range for a
+-- point), else a game value: an item's push (items.txt push_length on self, Hurricane Pike's enemy_length on an
+-- enemy), or a no-target leap's distance (Rules.JUMP_KEYS at the ability's level). nil: not known.
+-- A jump whose length only the hero file knows is read from the unit's own registry, unit._castJumpDist[name] =
+-- function(unit) -> distance or nil (headless game 347, t=2681: Puck's Ethereal Jaunt goes to her flying Illusory Orb,
+-- and it went out unpriced, cast-free why=no-distance, then jump-probe dist=529 lost=754 died=1). hero_puck.lua
+-- registers it; this file requires no hero file. nil (no Orb in flight) falls back to the game values.
+local function registeredDist(unit, name)
+	local registry = unit._castJumpDist
+	local distFn = type(registry) == "table" and registry[name] or nil
+	if type(distFn) ~= "function" then
+		return nil
+	end
+	local okD, dist = pcall(distFn, unit)
+	return okD and type(dist) == "number" and dist or nil
+end
+local function jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
+	local targetDist = nil
+	if kind == "entity" and not onSelf and target ~= nil then
+		targetDist = GetUnitToUnitDistance(unit, target)
+	elseif kind == "location" and target ~= nil then
+		targetDist = GetUnitToLocationDistance(unit, target)
+	elseif kind == "tree" and target ~= nil then
+		local okL, treeLoc = pcall(GetTreeLocation, target)
+		if okL and treeLoc ~= nil then
+			targetDist = GetUnitToLocationDistance(unit, treeLoc)
+		end
+	end
+	local fixed = registeredDist(unit, name)
+	local item = GameValues.Item[name]
+	if fixed == nil and item ~= nil then
+		fixed = (onEnemy and item.enemy_length) or (onSelf and item.push_length) or nil
+	elseif fixed == nil and kind == "none" then
+		local okL, level = pcall(ability.GetLevel, ability)
+		level = okL and type(level) == "number" and level > 0 and level or nil
+		for _, key in ipairs(Rules.JUMP_KEYS) do
+			fixed = GameValues.Get(name, key, level)
+			if type(fixed) == "number" then
+				break
+			end
+		end
+	end
+	local okR, castRange = pcall(ability.GetCastRange, ability)
+	return Rules.CastJumpDist(kind, targetDist, okR and castRange or nil, fixed), targetDist
+end
+
+-- A cast order while the bot is ruptured or in a minefield (the cast guards in global_overrides.lua, before the order
+-- goes out). kind: "none", "entity", "location" or "tree". Returns true when it must not go out. Teleports always go out.
+-- * Standing: a cast that moves the caster (Rules.CastMoves) or whose target is past the cast range (the bot would walk)
+--   is held. Except (maintainer, 2026-12-31) a Blink Dagger out of a no-escape stand whose jump costs less than standing
+--   and leaves 15% HP (Rules.StandLetsOut, X.JumpPrice).
+-- * The hold's move window (act=move: out of a tower's reach or a ground effect, a fight, the debuff ending): a cast
+--   that moves the caster is priced like a Blink (X.JumpPrice at jumpDist) and held when it costs more than the hold's
+--   choice or leaves the bot under the walk margin; one whose distance is not known goes (cast-free why=no-distance).
 function X.CastBlocked(unit, ability, target, kind)
-	local hold = standingHold(unit)
+	local hold = unit ~= nil and unit._holdStill or nil
 	if hold == nil or ability == nil then
 		return false
 	end
 	local okN, name = pcall(ability.GetName, ability)
 	name = okN and type(name) == "string" and name or "?"
-	if not Rules.IsTeleport(name) then
-		local onSelf = kind == "entity" and target == unit
-		local onEnemy = false
-		if kind == "entity" and not onSelf and target ~= nil then
-			local okT, team = pcall(target.GetTeam, target)
-			onEnemy = okT and team ~= nil and team ~= unit:GetTeam()
+	if Rules.IsTeleport(name) then
+		return false
+	end
+	local standing = standingHold(unit) ~= nil
+	local onSelf = kind == "entity" and target == unit
+	local onEnemy = false
+	if kind == "entity" and not onSelf and target ~= nil then
+		local okT, team = pcall(target.GetTeam, target)
+		onEnemy = okT and team ~= nil and team ~= unit:GetTeam()
+	end
+	local moves = Rules.CastMoves(name, onSelf, onEnemy)
+	if not standing then
+		if not moves then
+			return false
 		end
-		if Rules.CastMoves(name, onSelf, onEnemy) then
-			logSkip(unit, hold, "moves", name)
+		local dist = jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
+		local price = dist ~= nil and X.JumpPrice(unit, dist) or nil
+		if price == nil then
+			logJump(unit, hold, "cast-free why=no-distance", name, nil)
+			return false
+		end
+		if price.rule ~= nil then
+			hold.skips = (hold.skips or 0) + 1
+			logJump(unit, hold, "cast-skip why=jump-cost", name, price)
 			return true
 		end
-		local dist = nil
-		if kind == "entity" and not onSelf and target ~= nil then
-			dist = GetUnitToUnitDistance(unit, target)
-		elseif kind == "location" and target ~= nil then
-			dist = GetUnitToLocationDistance(unit, target)
-		elseif kind == "tree" and target ~= nil then
-			local okL, treeLoc = pcall(GetTreeLocation, target)
-			if okL and treeLoc ~= nil then
-				dist = GetUnitToLocationDistance(unit, treeLoc)
+		logJump(unit, hold, "cast-go why=jump-cheap", name, price)
+		return false
+	end
+	if moves then
+		if Rules.StandLetsOut(name, hold.reason) then
+			local dist = jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
+			local price = dist ~= nil and X.JumpPrice(unit, dist) or nil
+			if price ~= nil and price.rule == nil then
+				logJump(unit, hold, "cast-go why=rupture-escape", name, price)
+				return false
 			end
+			hold.skips = (hold.skips or 0) + 1
+			if price ~= nil then
+				logJump(unit, hold, "cast-skip why=jump-cost", name, price)
+			end
+			return true
 		end
-		if dist ~= nil then
-			local okR, castRange = pcall(ability.GetCastRange, ability)
-			if okR and Rules.OutOfRange(dist, castRange) then
-				logSkip(unit, hold, "range", name)
-				return true
-			end
+		logSkip(unit, hold, "moves", name)
+		return true
+	end
+	local _, dist = jumpDist(unit, ability, name, target, kind, onSelf, onEnemy)
+	if dist ~= nil then
+		local okR, castRange = pcall(ability.GetCastRange, ability)
+		if okR and Rules.OutOfRange(dist, castRange) then
+			logSkip(unit, hold, "range", name)
+			return true
 		end
 	end
 	return false
@@ -677,6 +938,84 @@ function X.AttackBlocked(unit, target)
 		hold.lastHitTarget, hold.lastHitAt = target, now
 	end
 	return false
+end
+
+-- Rupture's share of the distance (Rules.RuptureShare) for the highest Rupture level among the visible enemy heroes that
+-- have one (Bloodseeker, a Rubick's steal), else the highest level's. Read again at most once a second per bot.
+local SHARE_GAP = 1.0
+local function ruptureShare(bot, now)
+	local cached = bot._holdStillShare
+	if cached ~= nil and now - cached.at < SHARE_GAP then
+		return cached.share
+	end
+	local level = 0
+	local okL, enemies = pcall(GetUnitList, UNIT_LIST_ENEMY_HEROES)
+	for _, enemy in pairs(okL and type(enemies) == "table" and enemies or {}) do
+		local okA, rupture = pcall(function()
+			local name = enemy:GetUnitName()
+			if name ~= "npc_dota_hero_bloodseeker" and name ~= "npc_dota_hero_rubick" then
+				return nil
+			end
+			return enemy:GetAbilityByName("bloodseeker_rupture")
+		end)
+		if okA and rupture ~= nil then
+			local okV, value = pcall(rupture.GetLevel, rupture)
+			if okV and type(value) == "number" and value > level then
+				level = value
+			end
+		end
+	end
+	local pct = level > 0 and GameValues.Value("bloodseeker_rupture", "movement_damage_pct", level) or nil
+	local share = Rules.RuptureShare(pct)
+	bot._holdStillShare = { at = now, share = share }
+	return share
+end
+
+-- The price of a jump of `dist` units under the bot's debuff, whatever the verdict: why, rule (nil: it may go), cost, hp,
+-- dist, alt (the cost of the hold's choice), threat (standing's cost), share, act. nil without a debuff hold.
+function X.JumpPrice(bot, dist)
+	local hold = bot ~= nil and bot._holdStill or nil
+	if hold == nil or type(dist) ~= "number" or hold.why == nil then
+		return nil
+	end
+	local share = hold.why == "rupture" and ruptureShare(bot, DotaTime()) or nil
+	local cost = Rules.JumpCost(hold.why, dist, share, hold.magicResist or bot:GetMagicResist())
+	local health = bot:GetHealth()
+	local rule = Rules.JumpSkip({
+		cost = cost,
+		health = health,
+		act = hold.act,
+		standCost = hold.standCost,
+		walkCost = hold.walkCost,
+	})
+	local alt = (hold.act == "move" and type(hold.walkCost) == "number") and hold.walkCost or (hold.standCost or 0)
+	return {
+		why = hold.why,
+		rule = rule,
+		cost = cost,
+		hp = health,
+		dist = dist,
+		alt = alt,
+		threat = hold.standCost or 0,
+		share = share or 0,
+		act = hold.act or "-",
+		reason = hold.reason or "-",
+	}
+end
+
+-- A Blink (or another move skill the caller checks) to `point` while the bot is ruptured or in a minefield (#510). nil
+-- when nothing holds it: no debuff on the bot (one field read), or the jump costs less than what the hold chose.
+-- Else a table: why (rupture | minefield), rule (Rules.JumpSkip: hp | stand | walk), cost, hp, dist, alt (the cost of the
+-- hold's choice), share, act. The hold's own facts (threat, walk) are those of its last refresh (FACTS_GAP).
+function X.JumpCheck(bot, point)
+	if bot == nil or bot._holdStill == nil or point == nil then
+		return nil
+	end
+	local price = X.JumpPrice(bot, GetUnitToLocationDistance(bot, point))
+	if price == nil or price.rule == nil then
+		return nil
+	end
+	return price
 end
 
 return X
