@@ -189,3 +189,29 @@ What it can and cannot say:
   time. Which module spends the time comes from a CPU recording of a lobby game (`tools/cpu-trace.bat`,
   `tools/cpu-trace-read.js`; `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"). Function names need the
   engine's own profiler, which is open.
+
+## How evenly the time falls over the ticks: the per-tick line
+
+A mean per second hides a dear tick. The engine asks all modes of one bot for their desires on one tick, about 3.2
+times a second, and the item think runs its heavy part on one tick in three while a bot is calm: when several bots'
+lumps land on one tick, that tick is long and its neighbours are short. `[SHy-PERFTICK]` (#543,
+`bots/lib/systems/perf_tick.lua`) keeps, for every tick and per team, the timed script time (`ms`), the bots whose
+modes were asked for a desire (`rounds`), the bots whose item think ran its heavy part (`heavy`) and whether a
+collection ran inside a timed call (`gc`), in every build whose `[SHy-*]` console lines are on.
+
+| Line | What it holds |
+|---|---|
+| `window`, every 300 game seconds | `frames=` ticks, `ms=` mean and `sd=` standard deviation of a tick, `desireMs=` the part inside `GetDesire` calls, `gc=<ticks>/<mean ms>`, `over4=` and `over8=` as `<ticks>/<mean ms>/<mean rounds>/<mean heavy>/<with a collection>`, and `cells=<rounds>.<heavy>:<ticks>:<mean ms>,...` for every pair that occurred. |
+| `sample`, every 15th game second | One value per tick of that second: `at=` (ms into the second), `ms=`, `rounds=`, `heavy=`, `gc=`. Both teams print the same seconds with the same `at=` values. |
+
+`node tools/perf-ticks.js <log>` prints per team the spread, how much of the variance lies between ticks with
+different numbers of rounds or heavy thinks, the count tables next to what independent bots would show, and what the
+ticks of 4 and 8 ms and more hold; from the samples it adds the two teams up tick by tick.
+
+What it can and cannot say:
+
+- It shows whether our script time comes in lumps and what the lumps are. Both are our own code's doing, in a lobby
+  game and in a headless one.
+- It does not show a frame: a tick's script time is one part of a tick frame. Whether evening the lumps out makes the
+  frames even needs a frame capture of a lobby game, before and after.
+- A team sees only its own calls. The two teams are added up only for the sampled seconds.
