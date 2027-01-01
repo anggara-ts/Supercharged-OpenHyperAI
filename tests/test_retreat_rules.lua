@@ -462,6 +462,99 @@ T.test("grave tp: an ally's grave keeps a fighting hero in, a retreating one goe
 	T.ok(string.find(src, "Fu.NoteSaveLanding, bot, desire", 1, true) ~= nil, "retreat notes the landing")
 end)
 
+-- #375 (game 120 review): retreat let go under every grave with more than 3s left. Game 256 t=3230-3235: Dazzle graved
+-- himself at 26% HP and stood in Valve's evasive mode at -2797,-3548 until the 5s grave ended and he died.
+T.test("grave retreat: a hero leaving under its grave keeps retreat, a fighter loses it (#375)", function()
+	local R = rules()
+	-- Dazzle's own grave (5s, self-cast note running), no TP: retreat stays on and walks him home.
+	local off, why = R.SaveBuffRetreatOff(4.6, false, true, false)
+	T.eq(off, false, "self-graved Dazzle keeps retreat")
+	T.eq(why, "leave", "why for the self-cast")
+	-- An ally graved while retreating: the same.
+	off, why = R.SaveBuffRetreatOff(4.0, false, false, true)
+	T.eq(off, false, "retreating ally keeps retreat")
+	T.eq(why, "leave", "why for the retreating ally")
+	-- Huskar committing under an ally's grave (maintainer, 2026-12-13): retreat lets go, he fights on.
+	off, why = R.SaveBuffRetreatOff(4.0, false, false, false)
+	T.eq(off, true, "committed Huskar fights")
+	T.eq(why, "fight", "why for Huskar")
+	-- The grave TP's channel keeps retreat up whoever cast it.
+	T.eq(select(2, R.SaveBuffRetreatOff(4.0, true, false, false)), "tp", "TP channel")
+	-- 3s or less left, or no buff: the usual retreat decides.
+	T.eq(select(2, R.SaveBuffRetreatOff(3.0, false, false, false)), nil, "3s left")
+	T.eq(select(2, R.SaveBuffRetreatOff(0, false, false, false)), nil, "no buff")
+	T.eq(R.SaveBuffRetreatOff(0, false, false, false), false, "no buff: not off")
+	-- The retreat gate asks the rule.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "or Retreat.SaveBuffOff()", 1, true) ~= nil, "retreat's early NONE asks SaveBuffOff")
+	T.ok(string.find(src, "RetreatRules.SaveBuffRetreatOff(", 1, true) ~= nil, "SaveBuffOff uses the rule")
+end)
+
+-- #375, games 319/320 (build ad5ef20): on the think a grave landed, SaveBuffOff read bot._saveLanding before the note
+-- at the end of retreat's desire took it, so a retreating hero got `keep=off why=fight leaving=false` (retreat 0) and
+-- only 0.2-0.4 s later `keep=on why=leave leaving=true`. Game 320 t=1805: beastmaster `[SHy-AOE] ...
+-- mode=evasive_maneuvers` in that gap; t=2241: `defend_tower_bot:0.06@2241(retreat-left:d=0.00)`.
+T.test("grave retreat: the landing think already reads the landing (#375, games 319/320)", function()
+	T.stub.reset({ hero = "npc_dota_hero_beastmaster", time = 1805 })
+	local bot = GetBot()
+	local ok, err = T.stub.load("mode_retreat_generic")
+	T.ok(ok, tostring(err))
+	if not ok then
+		return
+	end
+	-- Retreating (the active mode) when an ally's grave lands: 4.5 s left, not self-cast, no TP.
+	local graveLeft = 4.5
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	bot.HasModifier = function(_, name)
+		return name == "modifier_dazzle_shallow_grave"
+	end
+	bot.NumModifiers = function()
+		return 1
+	end
+	bot.GetModifierName = function(_, i)
+		return i == 0 and "modifier_dazzle_shallow_grave" or ""
+	end
+	bot.GetModifierRemainingDuration = function(_, i)
+		return i == 0 and graveLeft or 0
+	end
+	T.eq(bot._saveLanding, nil, "no note before the landing think")
+	GetDesire()
+	local lines = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "grave-retreat keep=", 1, true) ~= nil then
+			lines[#lines + 1] = line
+		end
+	end
+	T.eq(#lines, 1, "one grave-retreat line on the landing think")
+	T.ok(
+		lines[1] ~= nil and string.find(lines[1], "keep=on why=leave", 1, true) ~= nil,
+		"the landing think keeps retreat: " .. tostring(lines[1])
+	)
+	T.ok(lines[1] ~= nil and string.find(lines[1], "leaving=true", 1, true) ~= nil, "leaving on the landing think")
+	T.ok(lines[1] ~= nil and string.find(lines[1], "was=nil", 1, true) ~= nil, "the grave's first line")
+	T.ok(bot._saveLanding ~= nil and bot._saveLanding.at == 1805, "the note is taken on the landing think")
+	T.eq(bot._saveLanding and bot._saveLanding.leaving, true, "noted as leaving")
+	-- The next think keeps the same note (no second line: why did not change).
+	T.stub.time, graveLeft = 1805.3, 4.2
+	GetDesire()
+	local count = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "grave-retreat keep=", 1, true) ~= nil then
+			count = count + 1
+		end
+	end
+	T.eq(count, 1, "no flip on the next think")
+	T.eq(bot._saveLanding.at, 1805, "the landing note is kept")
+	-- Both readers ask Fu.SaveLandingLeaving; nobody reads the note's field before it exists.
+	for _, file in ipairs({ "bots/mode_retreat_generic.lua", "bots/ability_item_usage_generic.lua" }) do
+		local src = T.read(file)
+		T.ok(string.find(src, "Fu.SaveLandingLeaving(bot)", 1, true) ~= nil, file .. " asks SaveLandingLeaving")
+		T.ok(string.find(src, "_saveLanding.leaving", 1, true) == nil, file .. " reads no raw note")
+	end
+end)
+
 T.test(
 	"hard retreat: a clear take stays against light others (maintainer, 2026-12-27; live game bebd18b t=1768)",
 	function()
@@ -746,6 +839,42 @@ T.test("creep aggro: tag 369 is held 2s (game 103, Dark Willow 8:39-8:57)", func
 	local floorAt = string.find(src, "if creepAggroHeld and desire < BOT_MODE_DESIRE_VERYHIGH then", 1, true)
 	local runAt = string.find(src, "return RetreatTag(383, BOT_DESIRE_OVERRIDE * 1.1)", 1, true)
 	T.ok(floorAt ~= nil and runAt ~= nil and floorAt > runAt, "floor after the run rule")
+end)
+
+-- #140: the Ancient stay (tags 243 / 246) holds only for a bot that is not hurt (LastStandRules.Hurt: under 35%, held
+-- to 45%). Arguments: hp, hurt, our heroes alive, theirs alive. Returns the tag now and the tag before #140.
+T.test("ancient stay: a hurt bot heals in the fountain (game 092, Puck 23% near our Ancient)", function()
+	local R = rules()
+	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+	-- Game 092 t=2266-2276: Puck at 23%, five of us alive, four of them, Dire creeps on our high ground. Before: 243.
+	local hurt = Stand.Hurt(false, 0.23)
+	T.eq(hurt, true, "23% is hurt")
+	local now, before = R.AncientStay(0.23, hurt, 5, 4)
+	T.eq(now, nil, "no stay at 23%")
+	T.eq(before, 243, "the old rule held her at retreat 0")
+	-- 25-35% with only the bot alive: tag 246 (the low desire) held before, not now.
+	now, before = R.AncientStay(0.30, Stand.Hurt(false, 0.30), 1, 1)
+	T.eq(now, nil, "alone at 30%")
+	T.eq(before, 246, "246 before")
+	-- Under 15% the old rule let go too.
+	now, before = R.AncientStay(0.10, true, 5, 5)
+	T.eq(now, nil, "10%")
+	T.eq(before, nil, "10%: nothing before either")
+end)
+
+T.test("ancient stay: a fit bot is still left to the base defence", function()
+	local R = rules()
+	local Stand = require(GetScriptDirectory() .. "/lib/systems/last_stand_rules")
+	T.eq((R.AncientStay(0.80, Stand.Hurt(false, 0.80), 5, 5)), 243, "80%, 5 v 5")
+	T.eq((R.AncientStay(0.35, Stand.Hurt(false, 0.35), 3, 2)), 243, "at the 35% line")
+	T.eq((R.AncientStay(0.60, Stand.Hurt(false, 0.60), 1, 2)), 246, "alone at 60%, 1 v 2")
+	-- Two more of them alive: no stay, as before.
+	T.eq((R.AncientStay(0.90, false, 2, 4)), nil, "2 v 4")
+	-- Healing: still out of the stay below 45%, back in from 45% (no turn at the 35% line).
+	T.eq((R.AncientStay(0.40, Stand.Hurt(true, 0.40), 5, 5)), nil, "healing at 40%")
+	T.eq((R.AncientStay(0.45, Stand.Hurt(true, 0.45), 5, 5)), 243, "healed at 45%")
+	-- Never hurt: 40% stays as before.
+	T.eq((R.AncientStay(0.40, Stand.Hurt(false, 0.40), 5, 5)), 243, "40%, not hurt before")
 end)
 
 -- Game 102: Keeper of the Light and Huskar swapped defend / retreat at our high ground at 69-94% HP with allies near.

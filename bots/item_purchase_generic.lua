@@ -1538,6 +1538,8 @@ function ItemPurchaseThink()
 	now = DotaTime()
 	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
 	pcall(PauseDiff.Watch, bot)
+	-- #613: sell back what the pause bought against the limits ([SHy-BUY] pause-state, pause-rebuy, pause-refund).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/pause_rebuy").Tick, bot)
 	-- #14: Life Stealer inside a creep; no other think of his runs then.
 	if bot._infestStay ~= nil then
 		pcall(require(GetScriptDirectory() .. "/lib/systems/infest_watch").Tick, bot)

@@ -2,6 +2,7 @@
 local X = {}
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local InterruptRules = require(GetScriptDirectory() .. "/lib/systems/interrupt_rules")
@@ -739,5 +740,112 @@ function X.ConsiderPulverizeInTrample()
 		end
 	end
 	return nil
+end
+-- The fields of the charge-at-heroes lines (#515; read: AreaOpen.Charge's, a read not made prints "-"). enemies= the
+-- enemy heroes the verdict counts at the landing (in sight + fog), fog= the fogged ones, allies= ours near the landing
+-- (the charger too), followers= allies who reach it within limit= seconds (the charge time), eta= the nearest of them,
+-- need= the followers the verdict asks for (Rules.ChargeFollowersNeeded of enemies=; "-" before the enemy read).
+function X.OnslaughtFields(read, target, distance)
+	local Rules = AreaOpen.Rules
+	local enemies = nil
+	if read.seen ~= nil then
+		enemies = read.seen + (read.fogged or 0)
+	end
+	return string.format(
+		"target=%s followers=%s eta=%s limit=%.1f hp=%.2f enemies=%s fog=%s allies=%s dist=%d fogBy=%s need=%s",
+		(string.gsub(target:GetUnitName() or "?", "npc_dota_hero_", "")),
+		Rules.CountText(read.followers),
+		Rules.EtaText(read.eta),
+		read.limit or 0,
+		read.hp or 0,
+		Rules.CountText(enemies),
+		Rules.CountText(read.fogged),
+		Rules.CountText(read.allies),
+		math.floor(distance or 0),
+		read.fogHeroes or "-",
+		enemies ~= nil and Rules.CountText(Rules.ChargeFollowersNeeded(enemies)) or "-"
+	)
+end
+-- [SHy-PRIMAL_BEAST] t= primal_beast onslaught why=engage ...: the charge at heroes goes (at most once per 3 s).
+function X.LogOnslaughtEngage(read, target, distance)
+	if DotaTime() < (bot._onslaughtEngageLogAt or -999) then
+		return
+	end
+	bot._onslaughtEngageLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught why=engage %s",
+			DotaTime(),
+			X.OnslaughtFields(read, target, distance)
+		)
+	)
+end
+-- [SHy-PRIMAL_BEAST] t= primal_beast onslaught-skip why=hp|count|fog|followers ...: the charge at heroes is held (at
+-- most once per 5 s; the caller makes every read when this line is due).
+function X.LogOnslaughtEngageSkip(read, target, distance)
+	bot._onslaughtEngageSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-skip why=%s %s",
+			DotaTime(),
+			read.why or "?",
+			X.OnslaughtFields(read, target, distance)
+		)
+	)
+end
+-- The charge at heroes (#515; maintainer, 2026-12-30: "go" on the plan) goes through the area-open follower read as a
+-- charge path (AreaOpen.Charge, area_open_rules.lua ChargeVerdict): HP 50%+ (game 253 charged at 38-43% and died 6-8 s
+-- later), ours near the target against the enemies there in sight and in the fog (last-seen info), and allies who
+-- reach the landing within the charge time (1 when 1-2 enemy heroes are at the landing, 2 for 3+; maintainer
+-- 2026-12-31) (wind-up + travel at charge_speed, heroes/npc_dota_hero_primal_beast.txt:
+-- 1200). Games 211 and 212: 8 deaths each within 4 s of his own charge or Trample. It wraps X.ConsiderOnslaught and
+-- reads only the engage branch's answer (status "engage" on botTarget, aimed at botTarget), so the teleport-interrupt,
+-- escape and farm charges pass as they are; the wrapper sits apart from that function's lines (PR #297 changes them).
+-- A held charge prints X.LogOnslaughtEngageSkip and is read again after AreaOpen.Rules.CHARGE_RECHECK (the fog and
+-- follower reads are not run on every think of a hold); a charge that goes always comes from a fresh read.
+-- Is this ConsiderOnslaught answer the engage branch's charge at botTarget?
+function X.IsEngageCharge(location)
+	local status = bot.onslaught_status
+	if not isGoingOnSomeone or type(status) ~= "table" or status[1] ~= "engage" or status[2] ~= botTarget then
+		return false
+	end
+	if not Fu.IsValidHero(botTarget) or location == nil or type(location) == "number" then
+		return false
+	end
+	if (location - botTarget:GetLocation()):Length2D() > 1 then
+		return false
+	end
+	-- A teleporting target within 600 is the teleport-interrupt charge's (it comes first): not gated.
+	return not (botTarget:HasModifier("modifier_teleporting") and GetUnitToUnitDistance(bot, botTarget) <= 600)
+end
+X.ConsiderOnslaughtBase = X.ConsiderOnslaught
+function X.ConsiderOnslaught()
+	local desire, location = X.ConsiderOnslaughtBase()
+	if desire <= 0 or not X.IsEngageCharge(location) then
+		return desire, location
+	end
+	if DotaTime() < (bot._onslaughtEngageRecheckAt or -999) then
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
+	local distance = GetUnitToUnitDistance(bot, botTarget)
+	local maxDistance = onslaughtAbility:GetSpecialValueInt("max_distance")
+	local chargeupTime = onslaughtAbility:GetSpecialValueFloat("chargeup_time")
+	-- The wind-up the release timer waits (the engage branch's own remap), then the travel.
+	local windup = RemapValClamped(distance, 100, maxDistance, 0.3, chargeupTime)
+	local chargeSeconds =
+		AreaOpen.Rules.ChargeSeconds(windup, distance, onslaughtAbility:GetSpecialValueInt("charge_speed"))
+	local skipLogDue = DotaTime() >= (bot._onslaughtEngageSkipLogAt or -999)
+	local ok, read = AreaOpen.Charge(bot, botTarget:GetLocation(), chargeSeconds, skipLogDue)
+	if ok then
+		X.LogOnslaughtEngage(read, botTarget, distance)
+		return desire, location
+	end
+	bot._onslaughtEngageRecheckAt = DotaTime() + AreaOpen.Rules.CHARGE_RECHECK
+	if skipLogDue then
+		X.LogOnslaughtEngageSkip(read, botTarget, distance)
+	end
+	return BOT_ACTION_DESIRE_NONE, 0
 end
 return X
