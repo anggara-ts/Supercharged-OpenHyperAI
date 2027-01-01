@@ -293,18 +293,20 @@ T.test("chain frost cast: the callback's cast is read, printed and remembered fo
 	T.eq(found.y, -200.2)
 	T.eq(Reads.ChainFrostCastOf({ spell = "lich_chain_frost", team = ours }, ours), nil, "our own Lich's cast")
 	T.eq(Reads.ChainFrostCastOf({ spell = "lich_frost_nova", team = theirs }, ours), nil, "another spell")
-	T.eq(Reads.ChainFrostCastOf({ spell = "lich_chain_frost" }, ours), nil, "the caster's team is not known")
+	T.eq(found.side, "enemy")
+	local unknown = Reads.ChainFrostCastOf({ spell = "lich_chain_frost" }, ours)
+	T.eq(unknown.side, "unknown", "a cast whose team could not be read is kept, and says so")
 	T.eq(Reads.ChainFrostCastOf(nil, ours), nil)
 	local bare = Reads.ChainFrostCastOf({ spell = "lich_chain_frost", team = theirs }, ours)
 	T.eq(bare.x, nil, "a cast without a location")
 	T.eq(bare.caster, "?")
 	T.eq(
 		Reads.FormatChainFrostCast(12.34, "dire", found, "lina", 80),
-		"[SHy-PROJ] t=12.3 dire chain-frost-cast caster=lich loc=100,-201 nearest=lina dist=80"
+		"[SHy-PROJ] t=12.3 dire chain-frost-cast caster=lich team=enemy loc=100,-201 nearest=lina dist=80"
 	)
 	T.eq(
 		Reads.FormatChainFrostCast(12, "radiant", bare, nil, nil),
-		"[SHy-PROJ] t=12.0 radiant chain-frost-cast caster=? loc=- nearest=- dist=-1"
+		"[SHy-PROJ] t=12.0 radiant chain-frost-cast caster=? team=enemy loc=- nearest=- dist=-1"
 	)
 
 	-- The listener: added once, silent for other casts, one line and a time stamp for a Chain Frost.
@@ -324,7 +326,7 @@ T.test("chain frost cast: the callback's cast is read, printed and remembered fo
 	T.eq(Reads.ChainFrostSinceCast(DotaTime()), nil)
 	listener(cast)
 	T.eq(#lines("chain-frost-cast"), 1)
-	T.ok(string.find(lines("chain-frost-cast")[1], "caster=lich loc=100,-201", 1, true) ~= nil)
+	T.ok(string.find(lines("chain-frost-cast")[1], "caster=lich team=enemy loc=100,-201", 1, true) ~= nil)
 	T.eq(Reads.ChainFrostSinceCast(DotaTime()), 0)
 	T.stub.time = T.stub.time + 2.5
 	T.near(Reads.ChainFrostSinceCast(DotaTime()), 2.5, 0.001)

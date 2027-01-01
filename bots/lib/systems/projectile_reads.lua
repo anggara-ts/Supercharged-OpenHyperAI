@@ -35,7 +35,8 @@
 --   [SHy-PROJ] t= <hero> chain-frost-check=on|off team= players= hero=<lich|rubick|morphling|->
 --     once per team, when the hero names of both teams are known: whether the outpost mode's Chain Frost check (the
 --     second largest source of returned entries in game 343) runs in this game. See ChainFrostPossible below.
---   [SHy-PROJ] t= <radiant|dire> chain-frost-cast caster= loc=<x,y|-> nearest=<our hero nearest to loc> dist=
+--   [SHy-PROJ] t= <radiant|dire> chain-frost-cast caster= team=<enemy|unknown> loc=<x,y|-> nearest=<our hero
+--              nearest to loc> dist=
 --     the cast callback reported a Chain Frost of the other team (log only, see ChainFrostListen below).
 -- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
 -- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
@@ -384,13 +385,15 @@ ProjectileReads.CHAIN_FROST_CAST_KEPT = 30 -- seconds a cast is remembered for s
 local chainFrostCastAt = nil
 local chainFrostListening = false
 
--- Pure: tests read it. `cast` is what EnemySpells.AddCastListener hands over. Returns { x, y, caster } for a Chain
--- Frost cast by the other team (x and y nil when the callback gave no location), nil for anything else.
+-- Pure: tests read it. `cast` is what EnemySpells.AddCastListener hands over. Returns { x, y, caster, side } for a
+-- Chain Frost that is not our own team's (x and y nil when the callback gave no location), nil for anything else.
+-- side is "enemy", or "unknown" when the callback could not read the caster's team: such a cast is kept and printed
+-- too, so a missing line means the callback did not fire, not that the team was unreadable.
 function ProjectileReads.ChainFrostCastOf(cast, ourTeam)
 	if type(cast) ~= "table" or cast.spell ~= ProjectileReads.CHAIN_FROST_SPELL then
 		return nil
 	end
-	if cast.team == nil or cast.team == ourTeam then
+	if cast.team ~= nil and cast.team == ourTeam then
 		return nil
 	end
 	local x, y = nil, nil
@@ -407,16 +410,17 @@ function ProjectileReads.ChainFrostCastOf(cast, ourTeam)
 	if type(cast.heroName) == "string" then
 		caster = (string.gsub(cast.heroName, "npc_dota_hero_", ""))
 	end
-	return { x = x, y = y, caster = caster }
+	return { x = x, y = y, caster = caster, side = cast.team ~= nil and "enemy" or "unknown" }
 end
 
 -- Pure: tests read it.
 function ProjectileReads.FormatChainFrostCast(now, teamName, found, nearest, nearestDist)
 	return string.format(
-		"[SHy-PROJ] t=%.1f %s chain-frost-cast caster=%s loc=%s nearest=%s dist=%d",
+		"[SHy-PROJ] t=%.1f %s chain-frost-cast caster=%s team=%s loc=%s nearest=%s dist=%d",
 		now,
 		teamName,
 		found.caster,
+		found.side or "unknown",
 		found.x ~= nil and string.format("%d,%d", math.floor(found.x), math.floor(found.y)) or "-",
 		nearest or "-",
 		nearestDist or -1
