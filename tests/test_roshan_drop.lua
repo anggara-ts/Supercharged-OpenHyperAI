@@ -1371,6 +1371,23 @@ T.test("aegis guard: an enemy hero in sight of an ally at the Aegis turns the co
 	-- The claimer 600 from the Aegis (as Riki, still putting items aside), an enemy hero 1300 from it (past 1200).
 	team[claimer]._loc = Vector(loc.x - 600, loc.y, loc.z)
 	enemy._loc = Vector(loc.x + 1300, loc.y, loc.z)
+	-- Decision D11a (2027-01-02): only an unguarded ally with a free main slot turns the contest on. First with six full
+	-- main slots: the engine could not hand it the Aegis, so the most-kills claim stands.
+	local originalSlot = unit.GetItemInSlot
+	local branch = {
+		GetName = function()
+			return "item_branches"
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	unit.GetItemInSlot = function(self, slot)
+		if slot >= 0 and slot <= 5 then
+			return branch
+		end
+		return originalSlot(self, slot)
+	end
 	Stub.time = 1870
 	T.ok(Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "1300 from the Aegis is no contest: kept")
 	T.ok(Item.RoshanDropDesire(unit) < 1, "an enemy hero 1300 away: no guard desire")
@@ -1381,13 +1398,21 @@ T.test("aegis guard: an enemy hero in sight of an ally at the Aegis turns the co
 				.. enemyName
 				.. " enemyDist=1300 aegisDist=1300 dist=0 claimer="
 				.. short(claimer)
+				.. " free=no contest=off"
 		),
 		1,
-		"logged"
+		"logged: no free main slot, no contest"
 	)
-	Item.RoshanDropDesire(unit)
-	T.eq(printed("aegis%-unguarded"), 1, "once per bot per Aegis")
 	Stub.time = 1871
+	T.ok(Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "no free main slot: the claimer keeps it")
+	-- A main slot frees: the line prints again, and the contest turns on.
+	unit.GetItemInSlot = originalSlot
+	Stub.time = 1872
+	Item.RoshanDropDesire(unit)
+	T.eq(printed("aegis%-unguarded .* free=yes contest=on"), 1, "logged again for the free slot")
+	Item.RoshanDropDesire(unit)
+	T.eq(printed("aegis%-unguarded"), 2, "once per bot, per Aegis and per free= value")
+	Stub.time = 1873
 	T.ok(not Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "the contest is on: the claimer loses it")
 	T.eq(
 		printed("aegis%-claim hero=.* why=contest .*released=" .. short(claimer) .. ":contest .* enemy=" .. enemyName),
@@ -1396,8 +1421,77 @@ T.test("aegis guard: an enemy hero in sight of an ally at the Aegis turns the co
 	)
 	-- The enemy hero leaves: no new sighting, the contest ends after 3 s and the claim stays where it went.
 	enemy._loc = Vector(loc.x + 9000, loc.y, loc.z)
-	Stub.time = 1875
+	Stub.time = 1877
 	T.ok(not Item.ShouldClaimRoshanDrop(team[claimer], loc, "item_aegis"), "no way back after the contest")
+end)
+
+-- Decision D11 (2027-01-02, Fable finding 1), game 383 t=3784-3786: Axe put two items down for a Refresher Shard 254
+-- from the Aegis Ursa claimed, and the Aegis landed in the freed main slot. A bot that is not the Aegis claimer makes
+-- no room for a Cheese or Shard while the Aegis lies within 1000 of it.
+T.test("roshan drop: no room for a Cheese or Shard next to an Aegis another ally claims", function()
+	local unit, Item, team, loc, printed, short = claimScene({ 0, 0, 0, 0, 0 })
+	local mySlot = nil
+	for slot, ally in ipairs(team) do
+		if ally == unit then
+			mySlot = slot
+		end
+	end
+	local kills = {}
+	for slot, ally in ipairs(team) do
+		kills[ally:GetPlayerID()] = slot == mySlot and 0 or slot
+	end
+	_G.GetHeroKills = function(pid)
+		return kills[pid] or 0
+	end
+	local function newItem(name)
+		return {
+			GetName = function()
+				return name
+			end,
+			IsNull = function()
+				return false
+			end,
+		}
+	end
+	local aegisList = GetDroppedItemList()
+	local shardLoc = Vector(loc.x + 250, loc.y, loc.z)
+	_G.GetDroppedItemList = function()
+		return { aegisList[1], { item = newItem("item_refresher_shard"), location = shardLoc } }
+	end
+	Stub.time = 3784
+	local claimer = nil
+	for slot = 1, 5 do
+		if Item.ShouldClaimRoshanDrop(team[slot], loc, "item_aegis") then
+			claimer = slot
+		end
+	end
+	T.ok(claimer ~= nil and claimer ~= mySlot, "another ally has the Aegis claim")
+	-- Six full main slots: a claim for the Shard would put a main item down, so none now.
+	local originalSlot = unit.GetItemInSlot
+	local branch = newItem("item_branches")
+	unit.GetItemInSlot = function(self, slot)
+		if slot >= 0 and slot <= 5 then
+			return branch
+		end
+		return originalSlot(self, slot)
+	end
+	unit._loc = Vector(loc.x + 254, loc.y, loc.z)
+	T.ok(not Item.ShouldClaimRoshanDrop(unit, shardLoc, "item_refresher_shard"), "254 from the Aegis: no room made")
+	T.eq(
+		printed("room skip refresher_shard why=aegis%-near aegisDist=254 claimer=" .. short(claimer)),
+		1,
+		"the skip line"
+	)
+	Item.ShouldClaimRoshanDrop(unit, shardLoc, "item_refresher_shard")
+	T.eq(printed("why=aegis%-near"), 1, "every 5 s per bot")
+	-- Further than 1000 from the Aegis, or with a free main slot, the claim rule decides as before (no skip line).
+	Stub.time = 3790
+	unit._loc = Vector(loc.x + 1100, loc.y, loc.z)
+	Item.ShouldClaimRoshanDrop(unit, shardLoc, "item_refresher_shard")
+	unit.GetItemInSlot = originalSlot
+	unit._loc = Vector(loc.x + 254, loc.y, loc.z)
+	Item.ShouldClaimRoshanDrop(unit, shardLoc, "item_refresher_shard")
+	T.eq(printed("why=aegis%-near"), 1, "no new skip line")
 end)
 
 T.test("roshan drop: a backpack item moved into the freed slot goes down next, not a main item", function()

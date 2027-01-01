@@ -270,13 +270,16 @@ end
 
 -- In a contest a taker with a free main slot goes before one that has to put an item aside first, when it is at most
 -- CONTEST_STEP further from the Aegis (#119 item 9, game 374, t=2213-2214): Riki had the claim (most kills, 184 from
--- the Aegis, no free main slot: two room drops, about 2 s) and Beastmaster, about as near with a free main slot, took
+-- the Aegis, no free main slot: two room drops) and Beastmaster, about as near with a free main slot, took
 -- it through Valve's item mode a second later (`[SHy-RETREAT] beastmaster aegis-stay ... mode=21`, then `aegis-taken
 -- hero=beastmaster claimer=riki match=no`). An enemy hero was in sight of the allies at the pit, so none of them
 -- stepped out (item.lua RoshanGuardSpot), and the engine's item mode gives the Aegis to the first hero there with a
--- main slot for it (7.42 items.txt, item_aegis: AllowedInBackpack 0). Judgement, inside the 2026-12-25 contest decision
--- ("the nearest ally with a free slot takes it"): 150 is CONTEST_STEP, half a second of walking, less than a room drop.
--- True: a goes before b for that reason (both passed ContestCanTake).
+-- main slot for it (7.42 items.txt, item_aegis: AllowedInBackpack 0). The reason is that: with the guard off the engine
+-- hands the Aegis to the free-slot hero, so the claim names him and the other one drops nothing for an Aegis he loses.
+-- Not time: claim to aegis-taken in games 300-413, 150-300 from the Aegis, took 1.39 s with a free main slot (n=31) and
+-- 1.61 s without (n=196), so putting items aside costs about 0.2-0.3 s, less than the 150 of walking (about 0.45 s).
+-- 150 is CONTEST_STEP, kept as it is (decision D11b, 2027-01-02: no wider allowance). True: a goes before b for that
+-- reason (both passed ContestCanTake).
 function RoshanDropRules.FreeSlotFirst(a, b)
 	return a ~= nil
 		and b ~= nil

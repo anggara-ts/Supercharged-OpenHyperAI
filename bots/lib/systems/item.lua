@@ -2194,9 +2194,53 @@ local function RoshanPassOrSelfRoom(bot, loc, itemName, kind)
 	end
 	return selfRoom
 end
+-- No room made for a Cheese or Refresher Shard next to an Aegis another ally claims (decision D11, 2027-01-02, Fable
+-- finding 1): a main slot the room drop frees lets the Aegis in. Game 383, t=3784-3786: Axe, 254 from the Aegis Ursa
+-- claimed from 1749 away, put Phase Boots and Magic Wand down `for=consumable ... item=refresher_shard`, and 2 s later
+-- `[SHy-COURIER] axe arrived aegis slot=2`, `aegis-taken hero=axe claimer=ursa match=no`. With a free main slot the
+-- Cheese or Shard is still picked up as before (nothing is dropped). Returns true (no claim now) or false.
+-- [SHy-ROSH] t= <hero> room skip <item> why=aegis-near aegisDist= claimer= : every 5 s per bot.
+local AEGIS_NEAR_ROOM = 1000
+local function ConsumableRoomByAegis(bot, itemName)
+	if Item.GetEmptyNonBackpackInventoryAmount(bot) > 0 then
+		return false
+	end
+	local state = aegisClaims[GetTeam()]
+	local claimer = state ~= nil and not state.reported and state.unit or nil
+	if claimer == bot then
+		return false
+	end
+	for _, drop in pairs(GetDroppedItemList() or {}) do
+		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
+			local aegisDist = GetUnitToLocationDistance(bot, drop.location)
+			if aegisDist <= AEGIS_NEAR_ROOM then
+				local now = DotaTime()
+				if now >= (bot._roshAegisNearLogAt or -99) then
+					bot._roshAegisNearLogAt = now + 5
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROSH] t=%.0f %s room skip %s why=aegis-near aegisDist=%.0f claimer=%s",
+							now,
+							HeroShort(bot),
+							(string.gsub(itemName, "^item_", "")),
+							aegisDist,
+							claimer ~= nil and HeroShort(claimer) or "-"
+						)
+					)
+				end
+				return true
+			end
+		end
+	end
+	return false
+end
 function Item.ShouldClaimRoshanDrop(bot, loc, itemName)
 	local kind = Item.RoshanClaimKind(itemName)
 	if kind == nil or loc == nil then
+		return false
+	end
+	if kind == "consumable" and ConsumableRoomByAegis(bot, itemName) then
 		return false
 	end
 	if not RoshanDropCandidate(bot, itemName) then
@@ -2785,16 +2829,23 @@ end
 -- Aegis printed aegis-guard, an enemy was seen about 1300 away (`rally-threat seenDist=1257-1372`, the claim's
 -- `enemy=-`: past CONTEST_RADIUS), and Beastmaster took it in item mode, `aegis-stay ... mode=21`). The guard and the
 -- contest now meet: a guard that is off for an enemy turns the contest on (RoshanDropRules.AegisClaimer), so the claim
--- goes to the nearest ally that can take it, one with a free main slot first (RoshanDropRules.FreeSlotFirst).
--- [SHy-ROSH] t= <hero> aegis-unguarded why=enemy enemy=<hero> enemyDist= aegisDist= dist= claimer= : once per bot per
--- Aegis (enemyDist from the bot, aegisDist from the Aegis to that enemy, dist from the bot to the Aegis).
+-- goes to the nearest ally that can take it, one with a free main slot first (RoshanDropRules.FreeSlotFirst). Only when
+-- this bot has a free main slot itself (decision D11a, 2027-01-02): with six full main slots the engine's pick-up fails
+-- (docs/BOT_API_RUNTIME.md, "no room in inventory"; 7.42 items.txt, item_aegis AllowedInBackpack 0), so the item mode
+-- cannot hand it the Aegis, and the team's most-kills claim stands.
+-- [SHy-ROSH] t= <hero> aegis-unguarded why=enemy enemy=<hero> enemyDist= aegisDist= dist= claimer= free=yes|no
+-- contest=on|off : once per bot, per Aegis and per free= value (enemyDist from the bot, aegisDist from the Aegis to that
+-- enemy, dist from the bot to the Aegis).
 local function AegisGuardOff(bot, spot, owner)
 	local state = aegisClaims[GetTeam()]
 	if state == nil or state.reported then
 		return
 	end
 	local now = DotaTime()
-	state.contestUntil = math.max(state.contestUntil or -1, now + RoshanDropRules.CONTEST_SECONDS)
+	local free = Item.GetEmptyNonBackpackInventoryAmount(bot) > 0
+	if free then
+		state.contestUntil = math.max(state.contestUntil or -1, now + RoshanDropRules.CONTEST_SECONDS)
+	end
 	local enemy, enemyDist = nil, math.huge
 	for _, hero in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
 		if hero ~= nil and not hero:IsNull() then
@@ -2806,26 +2857,28 @@ local function AegisGuardOff(bot, spot, owner)
 	end
 	local aegisDist = enemy ~= nil and GetUnitToLocationDistance(enemy, spot) or -1
 	-- The claim line's enemy= field: the AegisContestEnemy sighting goes first (it is within CONTEST_RADIUS).
-	if enemy ~= nil and now - (state.enemyAt or -99) > RoshanDropRules.CONTEST_SECONDS then
+	if free and enemy ~= nil and now - (state.enemyAt or -99) > RoshanDropRules.CONTEST_SECONDS then
 		state.enemyName, state.enemyDist, state.enemyAt = HeroShort(enemy), aegisDist, now
 	end
 	state.guardOffLogged = state.guardOffLogged or {}
-	local id = bot:GetPlayerID()
-	if state.guardOffLogged[id] then
+	local key = tostring(bot:GetPlayerID()) .. (free and ":yes" or ":no")
+	if state.guardOffLogged[key] then
 		return
 	end
-	state.guardOffLogged[id] = true
+	state.guardOffLogged[key] = true
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s aegis-unguarded why=enemy enemy=%s enemyDist=%.0f aegisDist=%.0f dist=%.0f claimer=%s",
+			"[SHy-ROSH] t=%.0f %s aegis-unguarded why=enemy enemy=%s enemyDist=%.0f aegisDist=%.0f dist=%.0f claimer=%s free=%s contest=%s",
 			now,
 			HeroShort(bot),
 			enemy ~= nil and HeroShort(enemy) or "-",
 			enemy ~= nil and enemyDist or -1,
 			aegisDist,
 			GetUnitToLocationDistance(bot, spot),
-			owner ~= nil and HeroShort(owner) or "-"
+			owner ~= nil and HeroShort(owner) or "-",
+			free and "yes" or "no",
+			free and "on" or "off"
 		)
 	)
 end
