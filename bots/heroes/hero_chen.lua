@@ -91,8 +91,118 @@ nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
 X["bDefaultItem"] = false
+local zealotAbility = SafeAbility(bot:GetAbilityByName("chen_zealot"), "chen_zealot", "chen")
 function X.MinionThink(minionUnit)
+	if X.ConsiderAnoint(minionUnit) then
+		return
+	end
 	Minion.MinionThink(minionUnit)
+end
+-- Zealot (7.42 innate, #47 sweep game 379: 0 casts at level 20). 7052 game files, npc_dota_hero_chen.txt:
+--   chen_anoint   on each creep Holy Persuasion takes ("granted to creeps persuaded by Holy Persuasion"): no target,
+--                 immediate, no cooldown or mana; abilities_english.txt: "Make this creep Chen's Anointed Zealot ...
+--                 the previous Anointed becomes a regular controlled creep". The Anointed gets bonus base damage and
+--                 chen_martyrdom (chen_zealot's text), and "Only 1 Zealot may exist at a time".
+--   chen_zealot   on Chen: no target, AbilityCastPoint 0.3, AbilityCooldown 60 (-1 per hero level), no mana;
+--                 "Activating this ability will respawn his current Anointed Zealot".
+-- Chen starts with a melee lane creep as his Anointed. Once he holds a stronger creep (by max health), that creep
+-- casts its own chen_anoint. The Anointed is told apart by its chen_martyrdom (unverified: the game text says the
+-- Anointed gets it; whether a bot sees it on the creep is what [SHy-CHEN] anoint-scan shows). With no Anointed alive,
+-- Chen casts chen_zealot to bring it back.
+-- [SHy-CHEN] t= chen anoint unit= maxHp= prev= prevHp= (each order; a creep is ordered at most every 10 s),
+-- anoint-scan creeps= withAnoint= castable= anointed= (at most every 60 s while he holds creeps) and
+-- zealot-respawn creeps= (each cast).
+X.ANOINT_BETTER = 1.2
+function X.IsAnointed(unit)
+	local martyrdom = unit:GetAbilityByName("chen_martyrdom")
+	return martyrdom ~= nil and not martyrdom:IsHidden()
+end
+-- Once a second: Chen's controlled creeps, the Anointed among them, and the creep that should be the Anointed.
+function X.AnointScan()
+	local now = DotaTime()
+	local scan = bot._chenAnointScan
+	if scan ~= nil and now < scan.t + 1 then
+		return scan
+	end
+	scan = { t = now, creeps = 0, withAnoint = 0, castable = 0 }
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if Fu.IsValid(unit) and not unit:IsHero() and unit:HasModifier("modifier_chen_holy_persuasion") then
+			scan.creeps = scan.creeps + 1
+			local maxHp = unit:GetMaxHealth()
+			if X.IsAnointed(unit) then
+				if scan.anointed == nil or maxHp > scan.anointedHp then
+					scan.anointed, scan.anointedHp = unit, maxHp
+				end
+			else
+				local anoint = unit:GetAbilityByName("chen_anoint")
+				if anoint ~= nil then
+					scan.withAnoint = scan.withAnoint + 1
+					if Fu.CanCastAbility(anoint) then
+						scan.castable = scan.castable + 1
+						if scan.best == nil or maxHp > scan.bestHp then
+							scan.best, scan.bestHp = unit, maxHp
+						end
+					end
+				end
+			end
+		end
+	end
+	if scan.creeps > 0 and now >= (bot._chenAnointScanLogAt or -999) then
+		bot._chenAnointScanLogAt = now + 60
+		print(
+			string.format(
+				"[SHy-CHEN] t=%.0f chen anoint-scan creeps=%d withAnoint=%d castable=%d anointed=%s",
+				now,
+				scan.creeps,
+				scan.withAnoint,
+				scan.castable,
+				scan.anointed ~= nil and scan.anointed:GetUnitName() or "none"
+			)
+		)
+	end
+	bot._chenAnointScan = scan
+	return scan
+end
+function X.ConsiderAnoint(minionUnit)
+	if not Fu.IsValid(minionUnit) or minionUnit:IsHero() then
+		return false
+	end
+	local now = DotaTime()
+	if now < (minionUnit._chenAnointAt or -999) + 10 then
+		return false
+	end
+	local scan = X.AnointScan()
+	if scan.best ~= minionUnit then
+		return false
+	end
+	if scan.anointed ~= nil and scan.bestHp < scan.anointedHp * X.ANOINT_BETTER then
+		return false
+	end
+	local anoint = minionUnit:GetAbilityByName("chen_anoint")
+	if anoint == nil or not Fu.CanCastAbility(anoint) then
+		return false
+	end
+	minionUnit._chenAnointAt = now
+	bot._chenAnointScan = nil
+	print(
+		string.format(
+			"[SHy-CHEN] t=%.0f chen anoint unit=%s maxHp=%.0f prev=%s prevHp=%.0f",
+			now,
+			minionUnit:GetUnitName(),
+			scan.bestHp,
+			scan.anointed ~= nil and scan.anointed:GetUnitName() or "none",
+			scan.anointedHp or 0
+		)
+	)
+	minionUnit:Action_UseAbility(anoint)
+	return true
+end
+function X.ConsiderZealotRespawn()
+	if not Fu.CanCastAbility(zealotAbility) or Fu.IsRetreating(bot) then
+		return false
+	end
+	local scan = X.AnointScan()
+	return scan.anointed == nil, scan.creeps
 end
 local penitenceAbility = SafeAbility(bot:GetAbilityByName("chen_penitence"), "chen_penitence", "chen")
 local holyPersuasionAbility = SafeAbility(bot:GetAbilityByName("chen_holy_persuasion"), "chen_holy_persuasion", "chen")
@@ -142,6 +252,12 @@ function X.SkillsComplement()
 	divineFavorDesire, divineFavorTarget = X.ConsiderDivineFavor()
 	if divineFavorDesire > 0 then
 		bot:Action_UseAbilityOnEntity(divineFavorAbility, divineFavorTarget)
+		return
+	end
+	local respawnZealot, creepCount = X.ConsiderZealotRespawn()
+	if respawnZealot then
+		print(string.format("[SHy-CHEN] t=%.0f chen zealot-respawn creeps=%d", DotaTime(), creepCount or 0))
+		bot:Action_UseAbility(zealotAbility)
 		return
 	end
 end

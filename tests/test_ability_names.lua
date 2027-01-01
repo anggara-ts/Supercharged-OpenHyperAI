@@ -28,6 +28,10 @@ local ALLOWED = {
 		.. " hero_life_stealer.lua looks for it on the host creep, then on himself, and checks for nil",
 	antimage_counterspell_ally = "defined in npc_dota_hero_antimage.txt (7052) but on no slot (the Shard adds it;"
 		.. " sweep games: no slot 3 at load); hero_antimage.lua reads it each think and checks for nil (#47)",
+	chen_anoint = "npc_dota_hero_chen.txt (7052), granted to creeps Holy Persuasion takes; hero_chen.lua reads it on"
+		.. " the creep and checks for nil (#47)",
+	chen_martyrdom = "npc_dota_hero_chen.txt (7052), the Anointed Zealot's spell; hero_chen.lua reads it on the creep"
+		.. " to tell the Anointed and checks for nil (#47)",
 }
 
 local function knownAbilities()
