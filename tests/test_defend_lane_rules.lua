@@ -207,6 +207,494 @@ T.test("base split: a hero pull is not kept after the heroes leave; a held wave 
 	T.eq(R.RimAlive(nil, 0, 1), false, "cleared")
 end)
 
+-- #294, live game on 77ed2d5 (40:55, maintainer: "dire bots still idle behind ancient when mid tower is under attack").
+-- Both Dire T4s were down (t=2154, t=2421), so the hold point was 900 behind the Ancient, ~2400 from the mid rim.
+-- Distances are approximate, from `hg-step ... toSpot=` (Keeper 150 and Huskar 344 from the hold point, Templar
+-- Assassin 2053) and the map (mid rim 4450,3935, bottom rim 6241,3263, base rim 5742,5209).
+local function lateBots()
+	return {
+		{ id = "huskar", dist = { mid = 2600, bot = 2900, base = 800 }, holdDist = 344 },
+		{ id = "keeper", dist = { mid = 2450, bot = 2700, base = 560 }, holdDist = 150 },
+		{ id = "templar", dist = { mid = 2300, bot = 1400, base = 2000 }, holdDist = 2053 },
+	}
+end
+
+T.test("base split (#294, live t=2446): the idle base rim frees its bots, mid takes all three, no lone hold", function()
+	local R = rules()
+	local three = lateBots()
+	-- `lane=mid ... wave=7 need=5 why=pushed heroesSeen=3`, `lane=bot ... need=0 why=none`, `lane=base ... need=0
+	-- assigned=huskar,keeper_of_the_light,templar_assassin why=none` (one creep lingering at the Ancient: alive).
+	local mid = { lane = "mid", why = "pushed", alive = true, enemyNear = 7, heroesOnWay = 3 }
+	mid.need = R.RimNeedWithHeroes("pushed", 2, 3)
+	local rims = {
+		mid,
+		{ lane = "bot", why = nil, need = 0, alive = false, enemyNear = 0, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, alive = true, enemyNear = 1, heroesOnWay = 0 },
+	}
+	local before = { huskar = "base", keeper = "base", templar = "base" }
+	-- Before: the base rim kept all three.
+	local assign, count = R.AssignRims(rims, three, before)
+	T.eq(count.base, 3, "before: kept on the idle base rim")
+	T.eq(count.mid, 0)
+	-- Now: the idle rim keeps nobody while mid needs bots.
+	local previous, free = R.FreeIdleRims(rims, three, before)
+	T.eq(free, 3, "all three free")
+	T.eq(next(previous), nil)
+	assign, count = R.AssignRims(rims, three, previous)
+	local pooled = R.PoolGroupRims(rims, assign, count, three)
+	T.eq(count.mid, 3, "mid takes all three")
+	T.eq(#(pooled.mid or {}), 3, "pooled")
+	local held = R.LoneRimHold(rims, assign, count, three)
+	T.eq(next(held), nil, "no lone hold: two wait at the hold point")
+	T.eq(assign.keeper, "mid")
+	T.eq(assign.templar, "mid")
+	T.eq(assign.huskar, "mid")
+	-- Still held when nobody is at the hold point or the rim and the two nearest are not together (1150 apart).
+	local spread = lateBots()
+	spread[1].dist.mid, spread[2].dist.mid, spread[3].dist.mid = 3600, 2450, 4800
+	for _, b in ipairs(spread) do
+		b.holdDist = nil
+	end
+	assign, count = R.AssignRims(rims, spread, {})
+	pooled = R.PoolGroupRims(rims, assign, count, spread)
+	T.eq(#(pooled.mid or {}), 3)
+	held = R.LoneRimHold(rims, assign, count, spread, pooled)
+	T.eq(held.keeper, "mid", "out of reach and not together: held")
+	T.eq(held.huskar, "mid")
+	T.eq(pooled.mid, nil, "a held group is no pool (no pool= on the line)")
+	-- The deadlock itself: the same spread, Huskar and Keeper at the hold point 900 behind the Ancient (both T4s down,
+	-- out of the 2200 reach of the rim): they count as there and all three go.
+	spread[1].holdDist, spread[2].holdDist = 344, 150
+	assign, count = R.AssignRims(rims, spread, {})
+	held = R.LoneRimHold(rims, assign, count, spread)
+	T.eq(next(held), nil, "the two at the hold point release the hold")
+	T.eq(count.mid, 3)
+end)
+
+T.test(
+	"base split (#294, live t=2443): a creep rim's lone bot joins the hero rim instead of one bot on each",
+	function()
+		local R = rules()
+		local all = lateBots()
+		local two = { all[2], all[3] } -- Huskar dead until t=2445
+		local rims = {
+			{ lane = "mid", why = "pushed", need = 5, alive = true, enemyNear = 6, heroesOnWay = 3 },
+			{ lane = "bot", why = "wave", need = 1, alive = true, enemyNear = 2, heroesOnWay = 0 },
+			{ lane = "base", why = nil, need = 0, alive = true, enemyNear = 1, heroesOnWay = 0 },
+		}
+		local previous, free = R.FreeIdleRims(rims, two, { keeper = "base" })
+		T.eq(free, 2)
+		local assign, count = R.AssignRims(rims, two, previous)
+		T.eq(assign.templar, "bot", "nearest pair: Templar Assassin to the bottom wave")
+		T.eq(assign.keeper, "mid", "Keeper alone to mid")
+		local pooled = R.PoolGroupRims(rims, assign, count, two)
+		T.eq(assign.templar, "mid", "pooled with Keeper")
+		T.eq(count.mid, 2)
+		T.eq(count.bot, 0)
+		T.eq(#(pooled.mid or {}), 2)
+		-- 2300 and 2450 from the rim: they arrive together.
+		local held = R.LoneRimHold(rims, assign, count, two)
+		T.eq(next(held), nil)
+		-- One bot in all: it stays on the creep rim (no lone walk to the three heroes).
+		local one = { lateBots()[3] }
+		assign, count = R.AssignRims(rims, one, {})
+		pooled = R.PoolGroupRims(rims, assign, count, one)
+		T.eq(assign.templar, "bot")
+		T.eq(pooled.mid, nil)
+		-- Keeper far away (5000 from mid, not at the hold point): the pair would only be held, so Templar Assassin
+		-- keeps the bottom wave and Keeper alone is held.
+		local far = lateBots()
+		far[2].dist.mid, far[2].holdDist = 5000, 3000
+		local pair = { far[2], far[3] }
+		assign, count = R.AssignRims(rims, pair, {})
+		pooled = R.PoolGroupRims(rims, assign, count, pair)
+		T.eq(assign.templar, "bot", "not taken for a group that would wait")
+		T.eq(pooled.mid, nil)
+		held = R.LoneRimHold(rims, assign, count, pair, pooled)
+		T.eq(held.keeper, "mid")
+	end
+)
+
+T.test(
+	"base split (#294): a cleared rim keeps its bots when no other rim needs them; a rim keeps only its need",
+	function()
+		local R = rules()
+		local two = bots({ { "a", 500, 6000 }, { "b", 900, 5500 } })
+		local rims = {
+			{ lane = "top", why = nil, need = 0, alive = true },
+			{ lane = "bot", why = nil, need = 0, alive = false },
+		}
+		local previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(previous.a, "top", "the wave lingers, nobody else needs them")
+		T.eq(previous.b, "top")
+		T.eq(free, 0)
+		-- The bottom rim needs one: top keeps nobody (need 0), both free.
+		rims[2] = { lane = "bot", why = "wave", need = 1, alive = true }
+		previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(next(previous), nil)
+		T.eq(free, 2)
+		-- Top needs one with two kept, bottom needs one: top keeps the nearer (a), b is free.
+		rims[1] = { lane = "top", why = "wave", need = 1, alive = true }
+		previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(previous.a, "top")
+		T.eq(previous.b, nil)
+		T.eq(free, 1)
+		local assign = R.AssignRims(rims, two, previous)
+		T.eq(assign.b, "bot")
+	end
+)
+
+-- #294, live game on 7132d75 (57:27, maintainer: "dire is being pushed on top and bottom lane, with creep wave distance
+-- relatively equals to the dire highground. the defenders seems to be back and forth rather than split-defending
+-- assigning a hero for each top and bottom lane"). Rim rows from the `base-assign` lines t=3430-3451 (wave / ours /
+-- next / nextOurs / nextEta / heroesSeen); distances approximate. Huskar stands nearest to both rims.
+local function churnBots()
+	return {
+		{ id = "bex", dist = { top = 900, mid = 2600, bot = 5000, base = 2000 } },
+		{ id = "huskar", dist = { top = 800, mid = 2500, bot = 1000, base = 1800 } },
+		{ id = "templar_assassin", dist = { top = 1000, mid = 3000, bot = 4200, base = 2200 } },
+	}
+end
+-- The rim fields BaseAssignment fills, from one row per rim: RimThreat, RimNeedWithHeroes, RimAlive.
+local function churnRims(R, rows, lastThreat, now)
+	local rims = {}
+	for _, r in ipairs(rows) do
+		local rim = {
+			lane = r[1],
+			enemyNear = r.wave or 0,
+			enemyAtRim = r.atRim or 0,
+			alliedNear = r.ours or 0,
+			waveCreeps = r.next or 0,
+			waveAllied = r.nextOurs or 0,
+			waveEta = r.nextEta,
+			heroes = 0,
+			heroesOnWay = r.heroesSeen or 0,
+			heroEta = r.heroEta,
+		}
+		rim.why = R.RimThreat(rim)
+		rim.need = R.RimNeedWithHeroes(
+			rim.why,
+			R.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, false),
+			rim.heroesOnWay,
+			rim.heroEta
+		)
+		if rim.why ~= nil then
+			lastThreat[rim.lane] = now
+		end
+		rim.alive = R.RimAlive(rim.why, rim.enemyNear, now - (lastThreat[rim.lane] or -999))
+		rims[#rims + 1] = rim
+	end
+	return rims
+end
+
+T.test("base split (#294, live 7132d75 57:27): two pushed rims get one bot each first, chosen together", function()
+	local R = rules()
+	local lastThreat = {}
+	-- Top 7 creeps (need 2), bottom 4 (need 1).
+	local rims = churnRims(R, { { "top", wave = 7, ours = 2 }, { "bot", wave = 4, ours = 1 } }, lastThreat, 0)
+	T.eq(rims[1].need, 2)
+	T.eq(rims[2].need, 1)
+	-- Before: nearest pair first, Huskar (800) and Bex (900) fill the top rim and the bottom wave gets the far one.
+	local assign = R.AssignRims(rims, churnBots(), {})
+	T.eq(assign.huskar, "top")
+	T.eq(assign.bex, "top")
+	T.eq(assign.templar_assassin, "bot", "4200 away")
+	-- Now: one per rim first, least total distance (Bex 900 + Huskar 1000). Both rims are creep-only, so each needs
+	-- one (live game on 38657b6, maintainer decision 2026-12-13): no extra bot for the bigger wave any more.
+	local plan = R.PlanRims(rims, churnBots(), { since = {}, now = 0 })
+	T.eq(plan.assign.bex, "top")
+	T.eq(plan.assign.huskar, "bot")
+	T.eq(plan.assign.templar_assassin, nil, "creep-only: one defender each, the third is free")
+	T.eq(rims[1].creepOnly, true)
+	T.eq(rims[1].need, 1, "7 creeps: need=1")
+	T.eq(#plan.info.split, 2, "split=top:bex,bot:huskar")
+	T.eq(plan.info.split[1].lane, "top")
+	T.eq(plan.info.split[1].id, "bex")
+	T.eq(plan.info.split[2].lane, "bot")
+	T.eq(plan.info.split[2].id, "huskar")
+	T.eq(#plan.moves, 0)
+end)
+
+T.test(
+	"base split (#294, live 7132d75 57:27): the churn keeps every bot on its rim, then frees a cleared one",
+	function()
+		local R = rules()
+		local lastThreat, since = {}, {}
+		local function second(now, rows)
+			local plan = R.PlanRims(churnRims(R, rows, lastThreat, now), churnBots(), { since = since, now = now })
+			return plan
+		end
+		local mid = { "mid", next = 3, nextOurs = 0, nextEta = 25, heroesSeen = 4, heroEta = 25 }
+		local rows = {
+			{ 0, { { "top", wave = 7, ours = 2 }, { "bot", wave = 4, ours = 1 } } },
+			{ 1, { { "top", wave = 7, ours = 5 }, { "bot", wave = 4, ours = 4 } } },
+			-- t=3430-3434: our creeps hold the top wave (`wave=4 ours=7 need=0`); the old rule let go after 5s.
+			{ 8, { { "top", wave = 4, ours = 7 }, { "bot", wave = 6, ours = 5 } } },
+			-- t=3436: four heroes seen far down mid (`nextEta=25 heroesSeen=4`): no group rim, no lone hold, nobody to mid.
+			{ 10, { { "top", wave = 4, ours = 7 }, { "bot", wave = 6, ours = 5 }, mid } },
+			{ 14, { { "top", wave = 3, ours = 7 }, { "bot", wave = 6, ours = 5 }, mid } },
+			-- t=3444-3450: both rims pushed again.
+			{
+				20,
+				{
+					{ "top", wave = 3, ours = 2 },
+					{ "bot", wave = 7, ours = 2 },
+					{ "mid", next = 5, nextOurs = 3, nextEta = 22 },
+				},
+			},
+		}
+		-- Both creep rims need one bot (creep-only, live game on 38657b6, maintainer decision 2026-12-13), so Templar
+		-- Assassin is free. At t=10-14 the mid rim (four heroes 25s out) forms no gather (Huskar keeps the bottom wave,
+		-- only Templar Assassin is free) and gets nobody (FarGroupRim): he is not held at the Ancient. At t=20 mid is a
+		-- creep rim and he takes it.
+		for _, row in ipairs(rows) do
+			local plan = second(row[1], row[2])
+			local at = " (t=" .. row[1] .. ")"
+			T.eq(plan.assign.bex, "top", "bex" .. at)
+			T.eq(plan.assign.huskar, "bot", "huskar" .. at)
+			T.eq(plan.assign.templar_assassin, row[1] == 20 and "mid" or nil, "templar_assassin" .. at)
+			T.eq(#plan.moves, 0, "no move" .. at)
+			T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
+			if row[1] == 8 then
+				T.eq(plan.info.kept.bex.lane, "top", "kept=bex:top:8")
+				T.eq(plan.info.kept.bex.secs, 8)
+			end
+			if row[1] == 10 then
+				T.eq(plan.info.gather, nil, "no gather: one bot free")
+				T.eq(plan.count.mid, 0, "the far sighting pulls nobody")
+				T.eq(plan.count.base or 0, 0, "nobody held at the Ancient")
+			end
+		end
+		-- The top wave is cleared and the next one is 30s out; 25s after he got it, Bex is free. Templar Assassin keeps
+		-- mid (given 5s ago); the bottom wave needs one (Huskar has it): nobody moves.
+		local plan = second(25, {
+			{ "top", wave = 0, ours = 0, next = 0, nextEta = 30 },
+			{ "bot", wave = 6, ours = 2 },
+			{ "mid", next = 0 },
+		})
+		T.eq(plan.assign.huskar, "bot")
+		T.eq(plan.assign.templar_assassin, "mid", "kept: given 5s ago")
+		T.eq(plan.assign.bex, nil)
+		T.eq(#plan.moves, 0)
+		-- A new top wave 5s later: Bex, free, gets the top rim again (one bot per needy rim) and his time starts again.
+		local again = {
+			{ "top", wave = 5, ours = 1 },
+			{ "bot", wave = 6, ours = 2 },
+			{ "mid", next = 0 },
+		}
+		plan = second(30, again)
+		T.eq(plan.assign.bex, "top")
+		T.eq(#plan.moves, 0, "the same rim: no move")
+		T.eq(#plan.info.split, 2)
+		T.eq(plan.info.split[1].id, "bex")
+		T.eq(plan.info.split[2].id, "huskar", "bottom's nearest")
+		plan = second(31, again)
+		T.eq(plan.info.kept.bex.lane, "top")
+		T.eq(plan.info.kept.bex.secs, 1, "kept=bex:top:1, not 31")
+	end
+)
+
+T.test("base split (#294, live 7132d75 57:27): a kept bot moves for heroes arriving, a spare after 10s", function()
+	local R = rules()
+	local lastThreat = {}
+	local since = {
+		bex = { lane = "top", at = 0, on = true, pull = false },
+		huskar = { lane = "bot", at = 0, on = true, pull = false },
+	}
+	local function second(now, heroEta)
+		local rows = {
+			{ "top", wave = 4, ours = 1 },
+			{ "bot", wave = 4, ours = 1 },
+			{ "mid", wave = 3, ours = 0, heroesSeen = 1, heroEta = heroEta },
+		}
+		return R.PlanRims(churnRims(R, rows, lastThreat, now), churnBots(), { since = since, now = now })
+	end
+	-- A hero 8s out: nobody moves; the free bot takes the empty mid rim.
+	local plan = second(3, 8)
+	T.eq(plan.assign.bex, "top")
+	T.eq(plan.assign.huskar, "bot")
+	T.eq(plan.assign.templar_assassin, "mid")
+	T.eq(#plan.moves, 0)
+	T.eq(#plan.info.split, 3)
+	-- 4s out: mid's nearest bot (Huskar, 2500) goes, from the bottom rim.
+	plan = second(4, 4)
+	T.eq(plan.assign.huskar, "mid")
+	T.eq(plan.moves[1].id, "huskar")
+	T.eq(plan.moves[1].why, "heroes")
+	T.eq(plan.assign.templar_assassin, "mid", "kept: given 1s ago")
+	T.eq(plan.count.bot, 0)
+	-- 10s after Templar Assassin got mid, he is mid's spare (Huskar is nearer) and the empty bottom wave takes him.
+	for now = 5, 12 do
+		plan = second(now, 4)
+		T.eq(plan.assign.templar_assassin, "mid", "t=" .. now)
+	end
+	plan = second(13, 4)
+	T.eq(plan.assign.templar_assassin, "bot")
+	T.eq(plan.assign.huskar, "mid")
+	T.eq(plan.moves[1].why, "split")
+	T.eq(plan.moves[1].held, 10)
+end)
+
+T.test("base split (#294, live 7132d75 57:27): heroes far down the lane are no group rim", function()
+	local R = rules()
+	-- The Dire mid rim (4450,3935) and a lane front toward the Radiant side; four heroes in sight ~7500 out on that line.
+	local rim, front = { x = 4450, y = 3935 }, { x = 0, y = 0 }
+	local length = math.sqrt(4450 * 4450 + 3935 * 3935)
+	local function on(d, side)
+		return { x = rim.x - 4450 / length * d + side, y = rim.y - 3935 / length * d - side, age = 0 }
+	end
+	local seen = { on(7500, 0), on(7600, 100), on(7700, -100), on(7800, 50) }
+	local n, eta = R.RimHeroesOnWay(seen, front, rim)
+	T.eq(n, 4)
+	T.near(eta, 25, 0.5, "7500 at 300")
+	T.eq(R.RimNeedWithHeroes("early", 1, n, eta), 1, "far: the creep count decides")
+	T.eq(R.RimNeedWithHeroes("early", 1, n, 8), 5, "near: everyone")
+	-- A sighting's age counts as walked: seen 10s ago at 7500 is 15s out.
+	seen[1].age = 10
+	n, eta = R.RimHeroesOnWay(seen, front, rim)
+	T.near(eta, 15, 0.5, "aged sighting")
+	-- Game 122 t=932 (tests/test_defend_rim_heroes.lua): the five seen 9-11s before at the fallen bottom T2, 3350-3860
+	-- from the bottom rim, are near (~0s): that lone hold stays.
+	local bottom = { x = 6241, y = 3263 }
+	local five = {
+		{ x = 6000, y = -587, age = 10 },
+		{ x = 5869, y = -63, age = 11 },
+		{ x = 6349, y = -515, age = 10 },
+		{ x = 6100, y = -300, age = 9 },
+	}
+	n, eta = R.RimHeroesOnWay(five, { x = 6250, y = 2260 }, bottom)
+	T.eq(n, 4)
+	T.ok(eta < 1, "game 122 t=932: near, " .. tostring(eta))
+	T.eq(R.RimNeedWithHeroes("early", 1, n, eta), 5, "game 122: everyone")
+	seen[1].age = 0
+	n, eta = R.RimHeroesOnWay(seen, front, rim)
+	-- One bot on mid with them 25s out: it goes; 8s out: it holds at the T4s.
+	local bots = { { id = "bex", dist = { mid = 2600, base = 2000 } } }
+	local rims = { { lane = "mid", why = "early", need = 1, heroesOnWay = n, heroEta = eta } }
+	local assign, count = { bex = "mid" }, { mid = 1 }
+	-- (LoneRimHold also returns the released bots: keep only the held ones for next.)
+	T.eq(next((R.LoneRimHold(rims, assign, count, bots))), nil, "no lone=hold for a far sighting")
+	T.eq(assign.bex, "mid")
+	rims[1].heroEta = 8
+	T.eq(R.LoneRimHold(rims, assign, count, bots).bex, "mid", "held for near heroes")
+	T.eq(assign.bex, "base")
+end)
+
+T.test(
+	"base split (#294, game 133 t=2901): 5 heroes on the bottom rim 28s out gather the bots, no 1+1 split",
+	function()
+		local R = rules()
+		-- `lane=mid need=2 assigned=necrolyte,shadow_demon,techies why=early heroesSeen=0`, `lane=bot need=2 why=early
+		-- heroesSeen=5 heroEta=28`; Visage free after Roshan. Distances approximate (the five at the Roshan pit, ~3000 from
+		-- both rims).
+		local function team()
+			return {
+				{ id = "necrolyte", dist = { mid = 1500, bot = 2800, base = 3000 } },
+				{ id = "shadow_demon", dist = { mid = 1600, bot = 2900, base = 3100 } },
+				{ id = "techies", dist = { mid = 1400, bot = 2700, base = 3000 } },
+				{ id = "visage", dist = { mid = 2500, bot = 2000, base = 3000 } },
+				{ id = "muerta", dist = { mid = 2600, bot = 2200, base = 3100 } },
+			}
+		end
+		local function rimsNow()
+			return {
+				{ lane = "mid", why = "early", need = 2, alive = true, waveCreeps = 10, heroesOnWay = 0 },
+				{ lane = "bot", why = "early", need = 2, alive = false, waveCreeps = 6, heroesOnWay = 5, heroEta = 28 },
+				{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+			}
+		end
+		local function midTrio()
+			return {
+				necrolyte = { lane = "mid", at = 2900, on = true },
+				shadow_demon = { lane = "mid", at = 2900, on = true },
+				techies = { lane = "mid", at = 2900, on = true },
+			}
+		end
+		local plan = R.PlanRims(rimsNow(), team(), { since = midTrio(), now = 2901 })
+		local onBot, onMid, held = 0, 0, 0
+		for id, lane in pairs(plan.assign) do
+			onBot = onBot + (lane == "bot" and 1 or 0)
+			onMid = onMid + (lane == "mid" and 1 or 0)
+		end
+		for _ in pairs(plan.loneHold) do
+			held = held + 1
+		end
+		T.eq(plan.info.gather, "bot")
+		-- The creep-only mid rim keeps one defender, its nearest (live game on 38657b6, maintainer decision 2026-12-13:
+		-- one bot holds a creep push); the other four gather.
+		T.eq(onMid, 1, "one defender stays on the creep-only mid rim")
+		T.eq(plan.assign.techies, "mid", "the nearest to it (1400)")
+		T.eq(onBot + held, 4, "the other four go to the bottom rim or wait together")
+		T.ok(onBot >= 2 or held == 0, "never one bot alone")
+		T.eq(#plan.info.split, 0, "no 1+1 split")
+		-- One bot far from the hero rim (4000) and next to the creep rim keeps the creeps.
+		local far = team()
+		far[3].dist.bot = 4000
+		plan = R.PlanRims(rimsNow(), far, { since = midTrio(), now = 2901 })
+		T.eq(plan.assign.techies, "mid", "the far bot stays on the creep rim")
+		T.ok(plan.assign.visage == "bot" or plan.loneHold.visage ~= nil)
+		-- A lone bot (no other bot to wait for) is not held for the far heroes (the 57:27 rule).
+		local one = { team()[4] }
+		plan = R.PlanRims(rimsNow(), one, { since = {}, now = 2901 })
+		T.eq(next(plan.loneHold), nil)
+	end
+)
+
+T.test("lone poke (#294, live 7132d75 35:50): a held Keeper steps out behind the mid T3 to Illuminate", function()
+	local R = rules()
+	-- `base-assign lane=mid rim=4450,3935`; the Dire Ancient from bots/lib/data/site.lua (5517,4981). Lina, Muerta and
+	-- Visage hit the mid T3 (4272,3758) from about 3700-3800,3200-3300 (positions approximate). Illuminate's wave
+	-- travels 1550 (range; the game-file note in defend_lane_rules.lua).
+	local rim, ancient = { x = 4450, y = 3935 }, { x = 5517, y = 4981 }
+	local heroes = { { x = 3700, y = 3200 }, { x = 3750, y = 3250 }, { x = 3800, y = 3300 } }
+	local aim = heroes[3]
+	local length = math.sqrt((ancient.x - rim.x) ^ 2 + (ancient.y - rim.y) ^ 2)
+	local function behind(d)
+		return { x = rim.x + (ancient.x - rim.x) / length * d, y = rim.y + (ancient.y - rim.y) / length * d }
+	end
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	local reach = 1550
+	-- Before: the hold ~500 from the Ancient (~1000 behind the rim) is ~1900 from the heroes: out of reach (`no-aim`).
+	local hold = behind(length - 500)
+	T.eq(
+		(R.LonePokeFrom(hold, rim, ancient, aim, heroes, reach, R.LonePokeHeroDist(false))),
+		false,
+		"not from the hold"
+	)
+	-- Now: the spot furthest back that still reaches (1450 with the margin) and keeps 1200 from every hero: 500 behind
+	-- the rim, ~1410 from Visage, ~990 from the Ancient.
+	local x, y, heroDist = R.LonePokeSpot(rim, ancient, aim, heroes, reach, R.LonePokeHeroDist(false))
+	T.ok(x ~= nil, "a spot")
+	T.near(dist({ x = x, y = y }, rim), 500, 1, "500 behind the rim")
+	T.ok(heroDist >= 1200 and heroDist <= 1450, "heroDist " .. tostring(heroDist))
+	T.ok(dist({ x = x, y = y }, ancient) < dist(rim, ancient), "behind the rim, toward the Ancient")
+	T.eq((R.LonePokeFrom({ x = x, y = y }, rim, ancient, aim, heroes, reach, 1200)), true, "casts from there")
+	-- Never past the tower: a spot 300 in front of the rim reaches (700 to the aim) with no hero near, but is not taken.
+	local front = behind(-300)
+	T.eq((R.LonePokeFrom(behind(0), rim, ancient, behind(-1000), {}, reach, 1200)), true, "from the rim itself")
+	T.eq((R.LonePokeFrom(front, rim, ancient, behind(-1000), {}, reach, 1200)), false, "not past the rim")
+	-- The aim too far out for any spot behind the rim: out-of-reach, keep the hold.
+	local nx, why = R.LonePokeSpot(rim, ancient, behind(-1600), {}, reach, 1200)
+	T.eq(nx, nil)
+	T.eq(why, "out-of-reach")
+	-- Spirit Form: the wave 800 out, a hero 420 out. 1200 needs 780 behind the rim, the reach allows 650: keep the hold
+	-- (too-close). 1000 needs 580: the spot 600 behind, 1020 from the hero.
+	local wave, close = behind(-800), { behind(-420) }
+	nx, why = R.LonePokeSpot(rim, ancient, wave, close, reach, R.LonePokeHeroDist(false))
+	T.eq(nx, nil, "no spot without Spirit Form")
+	T.eq(why, "too-close")
+	x, y, heroDist = R.LonePokeSpot(rim, ancient, wave, close, reach, R.LonePokeHeroDist(true))
+	T.ok(x ~= nil, "a spot in Spirit Form")
+	T.near(dist({ x = x, y = y }, rim), 600, 1)
+	T.near(heroDist, 1020, 1)
+	-- A spell that reaches less than the hero distance never finds a spot.
+	nx, why = R.LonePokeSpot(rim, ancient, aim, heroes, 1200, 1200)
+	T.eq(nx, nil)
+	T.ok(why == "too-close" or why == "out-of-reach", tostring(why))
+end)
+
 T.test("early start (game 069): the next wave's ETA against the defender's", function()
 	local R = rules()
 	-- A wave 4000 out: 4000 / 325 = 12.3s.

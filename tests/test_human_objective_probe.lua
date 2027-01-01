@@ -61,7 +61,7 @@ T.test("human objective probe: a human's outpost capture is logged from entry to
 	local objective = lines("[SHy-HUMAN] t=600 lina objective kind=outpost")
 	T.eq(#objective, 1, "the entry line")
 	T.ok(has(objective[1], "edge=enter dist=200 active=- channel=false"), objective[1])
-	T.ok(has(objective[1], "capture=nil lamp=nil by=lich botCapture=nil"), objective[1])
+	T.ok(has(objective[1], "capture=nil lamp=nil by=lich botCapture=nil botLamp=nil botDist="), objective[1])
 	T.ok(has(objective[1], "owner=" .. tostring(TEAM_NEUTRAL or 4)), objective[1])
 	Stub.time = 600.5
 	P.Tick(bot)

@@ -882,20 +882,52 @@ function ThinkIndividualRoaming()
 						end
 					end
 				end
-			end
-		elseif bot.onslaught_status[1] == "retreat" then
-			bot:Action_MoveToLocation(bot.onslaught_status[2])
-			return true
-		elseif bot.onslaught_status[1] == "farm" then
-			local creeps = bot:GetNearbyCreeps(800, true)
-			if Fu.IsValid(creeps[1]) and not Fu.IsRunning(creeps[1]) and Fu.CanBeAttacked(creeps[1]) then
-				local aoe = bot:FindAoELocation(true, false, creeps[1]:GetLocation(), 0, 200, 0, 0)
-				if
-					#creeps >= 4 and aoe.count >= 4
-					or #creeps >= 2 and aoe.count >= 2 and creeps[1]:IsAncientCreep()
-				then
-					bot:Action_MoveToLocation(aoe.targetloc)
+			-- The retreat and farm steers sat under the outer `if bot.onslaught_status ~= nil` as its elseif (#515, code
+			-- read 12-23), so they never ran (and would have indexed nil). They run now, with the status's point checked.
+			-- [SHy-PRIMAL_BEAST] t= primal_beast onslaught-steer kind=retreat|farm dist= (once per 3 s).
+			elseif bot.onslaught_status[1] == "retreat" then
+				local point = bot.onslaught_status[2]
+				if point ~= nil then
+					if DotaTime() >= (bot._onslaughtSteerLogAt or -999) then
+						bot._onslaughtSteerLogAt = DotaTime() + 3
+						pcall(
+							print,
+							string.format(
+								"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-steer kind=retreat dist=%d",
+								DotaTime(),
+								math.floor(GetUnitToLocationDistance(bot, point))
+							)
+						)
+					end
+					bot:Action_MoveToLocation(point)
 					return true
+				end
+			elseif bot.onslaught_status[1] == "farm" then
+				local creeps = bot:GetNearbyCreeps(800, true) or {}
+				if Fu.IsValid(creeps[1]) and not Fu.IsRunning(creeps[1]) and Fu.CanBeAttacked(creeps[1]) then
+					local aoe = bot:FindAoELocation(true, false, creeps[1]:GetLocation(), 0, 200, 0, 0)
+					if
+						aoe ~= nil
+						and aoe.targetloc ~= nil
+						and (
+							#creeps >= 4 and aoe.count >= 4
+							or #creeps >= 2 and aoe.count >= 2 and creeps[1]:IsAncientCreep()
+						)
+					then
+						if DotaTime() >= (bot._onslaughtSteerLogAt or -999) then
+							bot._onslaughtSteerLogAt = DotaTime() + 3
+							pcall(
+								print,
+								string.format(
+									"[SHy-PRIMAL_BEAST] t=%.0f primal_beast onslaught-steer kind=farm dist=%d",
+									DotaTime(),
+									math.floor(GetUnitToLocationDistance(bot, aoe.targetloc))
+								)
+							)
+						end
+						bot:Action_MoveToLocation(aoe.targetloc)
+						return true
+					end
 				end
 			end
 		end
