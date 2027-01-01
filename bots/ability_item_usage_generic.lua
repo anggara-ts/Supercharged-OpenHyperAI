@@ -16037,6 +16037,9 @@ function ItemUsageThink()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
+	-- [SHy-GC] (#543, off unless a test copy sets Customize.Gc_Settings): the Lua collector's pause and step multiplier
+	-- for this team, for a comparison of one team against the other.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/gc_settings").Tick)
 	pcall(Usage.DumpBotApi)
 	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
 	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
