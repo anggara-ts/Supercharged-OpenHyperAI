@@ -440,6 +440,7 @@ local function CheckKickLanding()
 end
 function X.SkillsComplement()
 	CheckKickLanding()
+	X.CheckEnchantLanding()
 	local context = AbilityContext.Build(bot)
 	isGoingOnSomeone = context.isEngaging
 	isRetreating = context.isRetreating
@@ -451,10 +452,13 @@ function X.SkillsComplement()
 	else
 		stoneCharges = 0
 	end
-	enchantRemnantDesire, EnchantTarget = X.ConsiderEchantRemnant()
+	local enchantKickPoint
+	enchantRemnantDesire, EnchantTarget, enchantKickPoint = X.ConsiderEchantRemnant()
 	if enchantRemnantDesire > 0 then
+		-- D8 (goodnight 2027-01-02): a ground Boulder Smash at the kick point, in place of RandomVector(800); the rule
+		-- checked both spells castable and the mana for both.
 		bot:ActionQueue_UseAbilityOnEntity(enchantRemnantAbility, EnchantTarget)
-		bot:ActionQueue_UseAbilityOnLocation(boulderSmashAbility, bot:GetLocation() + RandomVector(800))
+		bot:ActionQueue_UseAbilityOnLocation(boulderSmashAbility, enchantKickPoint)
 		return
 	end
 	-- Ally saves first: the enemy kick below fired in the same situations and used up Boulder Smash.
@@ -941,15 +945,176 @@ function X.ConsiderGeomagneticGrip()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0, false, false
 end
+-- Enchant Remnant (Scepter), decision D8 (goodnight 2027-01-02, Fable's verdict, delegated by the maintainer): petrify
+-- the enemy he is going on and kick him, with a ground Boulder Smash, toward an ally or our tower. #47 sweep (games
+-- 382, 386): the rule had no cast case, so it never fired, and the dispatch kicked in a random direction.
+-- 7052 game files: earth_spirit_petrify cast range 175 (500 on allies), cast point 0.2, cooldown 45, mana 150,
+-- duration 2.4, damage 450 in 450, SPELL_IMMUNITY_ENEMIES_NO; Boulder Smash mana 100, a ground cast takes the nearest
+-- unit within rock_search_aoe 200, stones first. Cast when all hold:
+--   1. Enchant Remnant trained and castable, Boulder Smash castable, mana for both (GetManaCost).
+--   2. Engaging, the target a real enemy hero (Fu.CanCastOnNonMagicImmune, not a suspected illusion), within the cast
+--      range (175, no walk-up), HP ENCHANT_MIN_HP or more.
+--   3. No stone of his within rock_search_aoe (200) of him: a ground cast would kick the stone first.
+--   4. Fewer than 2 other allied heroes within 600 of the target (he is not in our team yet).
+--   5. Kick point: the nearest other real allied hero 400-1200 from him, else our nearest standing tower within 1600,
+--      else no cast; and the point no nearer the enemy fountain than he is (a kick of up to 2000 passes the ally).
+-- The 30%, the 600 and the 400 are D8's choices, not game data. Unverified (the land line answers them): the petrified
+-- enemy is untouchable for 2.4 s, how far a petrified hero flies (unit_distance or rock_distance 2000), whether the
+-- shatter hurts him, whether the engine takes the order on an enemy (TEAM_CUSTOM).
+-- [SHy-EARTHSPIRIT] t= earth_spirit enchant-remnant-cast target= toward=ally|tower to= dist= hp= alliesOnTarget=
+-- (CastProbe, every 3 s at most), and 3.0 s later enchant-land target= moved= dir= bearing= cd= fountainBefore=
+-- fountainAfter= hpBefore= hpAfter= (cd: Enchant Remnant's cooldown left; fountain: the target's distance to our
+-- fountain; dir: where he went, bearing: where the kick aimed).
+X.ENCHANT_MIN_HP = 0.3
+X.ENCHANT_TEAM_RADIUS = 600
+X.ENCHANT_KICK_MIN, X.ENCHANT_KICK_MAX = 400, 1200
+X.ENCHANT_TOWER_RANGE = 1600
+X.ENCHANT_LAND_AFTER = 3.0
+local enchantCheck = nil
+function X.EnchantKickPoint(target)
+	local botLoc = bot:GetLocation()
+	local enemyFountain = Fu.GetEnemyFountain()
+	local myFountainGap = Dist2D(botLoc, enemyFountain)
+	local bestAlly, bestDist = nil, math.huge
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() and ally ~= target then
+			local dist = GetUnitToUnitDistance(bot, ally)
+			if
+				dist >= X.ENCHANT_KICK_MIN
+				and dist <= X.ENCHANT_KICK_MAX
+				and dist < bestDist
+				and Dist2D(ally:GetLocation(), enemyFountain) >= myFountainGap
+			then
+				bestAlly, bestDist = ally, dist
+			end
+		end
+	end
+	if bestAlly ~= nil then
+		return bestAlly:GetLocation(), "ally", bestAlly:GetUnitName()
+	end
+	local bestTower, towerDist = nil, math.huge
+	for _, tower in pairs(bot:GetNearbyTowers(X.ENCHANT_TOWER_RANGE, false) or {}) do
+		if Fu.IsValid(tower) then
+			local dist = GetUnitToUnitDistance(bot, tower)
+			if dist < towerDist and Dist2D(tower:GetLocation(), enemyFountain) >= myFountainGap then
+				bestTower, towerDist = tower, dist
+			end
+		end
+	end
+	if bestTower ~= nil then
+		return bestTower:GetLocation(), "tower", bestTower:GetUnitName()
+	end
+	return nil
+end
 function X.ConsiderEchantRemnant()
 	if not enchantRemnantAbility:IsTrained() or not enchantRemnantAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
-	-- #47 sweep (games 382, 386: no Enchant Remnant cast with the Scepter owned): this rule has no cast case, so it
-	-- never fires. What the spell should do is still open (a kick combo or a save; the dispatch in SkillsComplement
-	-- queues Boulder Smash in a random direction after it). The ready line shows the Scepter spell is usable.
 	CastProbe.Ready(bot, "EARTHSPIRIT", "enchant-remnant", enchantRemnantAbility)
-	return BOT_ACTION_DESIRE_NONE, nil
+	-- 1. Both spells and the mana for both.
+	if
+		not boulderSmashAbility:IsFullyCastable()
+		or bot:GetMana() < enchantRemnantAbility:GetManaCost() + boulderSmashAbility:GetManaCost()
+	then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- 2. Engaging, a real enemy hero within the cast range.
+	if not isGoingOnSomeone then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	local target = Fu.GetProperTarget(bot)
+	local castRange = enchantRemnantAbility:GetCastRange()
+	if castRange == nil or castRange <= 0 or castRange > 175 then
+		castRange = 175
+	end
+	if
+		not Fu.IsValidHero(target)
+		or target:GetTeam() == bot:GetTeam()
+		or not Fu.CanCastOnNonMagicImmune(target)
+		or Fu.IsSuspiciousIllusion(target)
+		or not Fu.IsInRange(bot, target, castRange)
+		or Fu.GetHP(target) < X.ENCHANT_MIN_HP
+	then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- 3. No stone next to him.
+	local searchAoe = boulderSmashAbility:GetSpecialValueInt("rock_search_aoe")
+	if searchAoe == nil or searchAoe <= 0 then
+		searchAoe = 200
+	end
+	if IsStoneNearby(bot:GetLocation(), searchAoe) then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- 4. Not in our team already.
+	local alliesOnTarget = 0
+	for _, ally in pairs(Fu.GetNearbyHeroes(target, X.ENCHANT_TEAM_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+			alliesOnTarget = alliesOnTarget + 1
+		end
+	end
+	if alliesOnTarget >= 2 then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- 5. Where to kick him.
+	local kickPoint, toward, to = X.EnchantKickPoint(target)
+	if kickPoint == nil then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	local targetLoc = target:GetLocation()
+	local teamFountain = Fu.GetTeamFountain()
+	CastProbe.Cast(
+		bot,
+		"EARTHSPIRIT",
+		"enchant-remnant",
+		string.format(
+			"target=%s toward=%s to=%s dist=%.0f hp=%.2f alliesOnTarget=%d",
+			(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			toward,
+			(string.gsub(tostring(to), "npc_dota_", "")),
+			GetUnitToLocationDistance(bot, kickPoint),
+			Fu.GetHP(target),
+			alliesOnTarget
+		)
+	)
+	if enchantCheck == nil then
+		enchantCheck = {
+			target = target,
+			name = target:GetUnitName(),
+			from = targetLoc,
+			bearing = X.Bearing(bot:GetLocation(), kickPoint),
+			hp = Fu.GetHP(target),
+			fountain = Dist2D(targetLoc, teamFountain),
+			at = DotaTime() + X.ENCHANT_LAND_AFTER,
+		}
+	end
+	return BOT_ACTION_DESIRE_HIGH, target, kickPoint
+end
+-- 3.0 s after an Enchant Remnant cast: where the target went, his HP and the cooldown (cd above 0: the order took).
+function X.CheckEnchantLanding()
+	if enchantCheck == nil or DotaTime() < enchantCheck.at then
+		return
+	end
+	local check = enchantCheck
+	enchantCheck = nil
+	local seen = Fu.IsValidHero(check.target) and check.target:CanBeSeen()
+	local now = seen and check.target:GetLocation() or nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-EARTHSPIRIT] t=%.0f earth_spirit enchant-land target=%s moved=%s dir=%s bearing=%d cd=%.0f"
+				.. " fountainBefore=%.0f fountainAfter=%s hpBefore=%.2f hpAfter=%s",
+			DotaTime(),
+			(string.gsub(check.name, "npc_dota_hero_", "")),
+			now ~= nil and string.format("%.0f", Dist2D(check.from, now)) or "-",
+			now ~= nil and string.format("%.0f", X.Bearing(check.from, now)) or "-",
+			math.floor(check.bearing),
+			enchantRemnantAbility:GetCooldownTimeRemaining(),
+			check.fountain,
+			now ~= nil and string.format("%.0f", Dist2D(now, Fu.GetTeamFountain())) or "-",
+			check.hp,
+			seen and string.format("%.2f", Fu.GetHP(check.target)) or "-"
+		)
+	)
 end
 function X.ConsiderMagnetize()
 	if not magnetizeAbility:IsFullyCastable() then
