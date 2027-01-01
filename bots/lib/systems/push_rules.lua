@@ -1152,6 +1152,32 @@ function PushRules.GlyphWait(s)
 	return "edge", "tier1"
 end
 
+-- The item think's Glyph walk-out (Usage.LeaveGlyphedTower) and the push's Glyph wait both steered one bot (headless
+-- 345 t=2512-2516: Puck's walk-out, kept in push_tower_mid, and glyph-wait-repath from=back to=away under
+-- goodguys_tower3_top; she fell back 203 toward the tower, refall=288, hp 0.65 -> 0.37). The item think runs before the
+-- mode's Think (docs/TICK_AND_PERFORMANCE.md), so the wait's move replaced the walk-out's. The wait gives no move while
+-- the walk-out moved the bot within GLYPH_WALKOUT_FRESH seconds (3 ticks at 30 a second, so it holds whichever order
+-- the two thinks run in); a kept hold that sends no move (out of the reach, a cast, a released retreat) lets the wait
+-- act again. moveAt: the walk-out's last move (hold.moveAt), nil when there is no hold. Returns "walk-out" or nil.
+PushRules.GLYPH_WALKOUT_FRESH = 0.1
+function PushRules.GlyphWaitYield(moveAt, now)
+	if type(moveAt) ~= "number" or type(now) ~= "number" then
+		return nil
+	end
+	local age = now - moveAt
+	if age >= 0 and age <= PushRules.GLYPH_WALKOUT_FRESH then
+		return "walk-out"
+	end
+	return nil
+end
+
+-- One glyph-wait-yield line per yield episode: a yield more than GLYPH_YIELD_GAP seconds after the last one starts a
+-- new episode (logged and counted in glyph-end yields=).
+PushRules.GLYPH_YIELD_GAP = 1
+function PushRules.GlyphYieldNewEpisode(lastYieldAt, now)
+	return type(lastYieldAt) ~= "number" or (now or 0) - lastYieldAt > PushRules.GLYPH_YIELD_GAP
+end
+
 -- A hero under a glyphed tier 1 (#322, game 097 11:32, maintainer: "radiant team should have ganked lanaya instead
 -- of back when glyphed. t1 only get invulnerability without projectile buff"). The Glyph makes buildings and creeps
 -- immune, and only tier 2-4 towers get the multishot (+5 targets); a glyphed T1 attacks one target as usual. So

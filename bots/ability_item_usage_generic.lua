@@ -15975,9 +15975,10 @@ function GlyphLeave.EndHold(why, dist)
 end
 -- Outside push mode, walk out of a Glyphed enemy tower (#12, game 092: tower-deflect-skip why=glyph ran in attack
 -- mode and the heroes stayed; the walk-out exists only in push). Do not attack a unit standing inside that tower's
--- reach unless that unit dies before the bot (LaneTowerRules.GlyphLeave). Runs from the item think, after the mode's
--- Think, so the move replaces the attack. One [SHy-AGGRO] glyph-leave per entry into the reach, and not again for 3s.
--- Push mode is left alone (its own Think walks out), except a running walk-out under 40% HP.
+-- reach unless that unit dies before the bot (LaneTowerRules.GlyphLeave). Runs from the item think, which the engine
+-- calls before the mode's Think (docs/TICK_AND_PERFORMANCE.md). One [SHy-AGGRO] glyph-leave per entry into the reach,
+-- and not again for 3s. Push mode is left alone (its own Think walks out), except a walk-out it keeps
+-- (LaneTowerRules.GlyphHoldKeepInPush): then push's Glyph wait yields to it (hold.moveAt, PushRules.GlyphWaitYield).
 function Usage.LeaveGlyphedTower()
 	GlyphLeave.YieldResult()
 	-- #510: no walking step while the bot stands still under Rupture / in a minefield (hold_still.lua).
@@ -16289,6 +16290,10 @@ function Usage.LeaveGlyphedTower()
 					hold.sentDirect = false
 					bot:Action_MoveToLocation(hold.goal)
 				end
+				-- The walk-out moved the bot on this think: a push mode's Glyph wait, whose Think runs after this item
+				-- think (docs/TICK_AND_PERFORMANCE.md), gives no move while this stamp is fresh (PushRules.GlyphWaitYield;
+				-- headless 345 t=2512-2516: both steered Puck under goodguys_tower3_top, refall=288).
+				hold.moveAt = now
 				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
 				-- think), so a latched walk-out does not leave the hero idle for the rest of the Glyph. No attack.
 				-- Only once dist is past the reach (game 111: escape inside the reach left maxDist under it).
@@ -16451,6 +16456,8 @@ function Usage.LeaveGlyphedTower()
 	GlyphLeave.startEsc = nil
 	-- A first goal that is a lane walk (fountain-away, lane-path, stay, escape) is kept like one (GlyphLeave.NoteGoal).
 	GlyphLeave.NoteGoal(newHold, goal)
+	-- Every start below sends a move (push's Glyph wait reads the stamp, PushRules.GlyphWaitYield).
+	newHold.moveAt = now
 	bot._glyphLeaveHold = newHold
 	if seed > 0 then
 		newHold.repathAt = now

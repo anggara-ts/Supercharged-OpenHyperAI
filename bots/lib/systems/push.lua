@@ -4190,7 +4190,7 @@ local function GlyphWaitEnd(bot, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s",
+			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s yields=%d",
 			DotaTime(),
 			ShortHeroName(bot),
 			why,
@@ -4210,7 +4210,8 @@ local function GlyphWaitEnd(bot, why)
 			wait.repaths or 0,
 			wait.edgeSlot or 0,
 			wait.gaps or 0,
-			Push.GlyphOffText(wait, DotaTime())
+			Push.GlyphOffText(wait, DotaTime()),
+			wait.yields or 0
 		)
 	)
 end
@@ -4525,6 +4526,40 @@ local function GlyphWaitThink(bot, lane)
 				)
 			)
 		end
+	end
+	-- The item think's walk-out (Usage.LeaveGlyphedTower, kept in push by LaneTowerRules.GlyphHoldKeepInPush) moved the
+	-- bot on this think: no move here, or this one replaces it (headless 345 t=2512-2516, PushRules.GlyphWaitYield).
+	-- Returns true so the rest of PushThink gives no order either. The exit walk starts over when the wait acts again
+	-- (no stall read across the yield). Line, once per yield episode: [SHy-PUSH] glyph-wait-yield why=walk-out; the
+	-- episodes count as yields= on glyph-end.
+	local leaveHold = bot._glyphLeaveHold
+	local yieldWhy = type(leaveHold) == "table" and PushRules.GlyphWaitYield(leaveHold.moveAt, now) or nil
+	if yieldWhy ~= nil then
+		wait.goal = nil
+		wait.exit = nil
+		if PushRules.GlyphYieldNewEpisode(wait.yieldAt, now) then
+			wait.yields = (wait.yields or 0) + 1
+			if not Fu.IsMeepoClone(bot) then
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s glyph-wait-yield why=%s tower=%s hold=%s mode=%s n=%d dist=%d reach=%d hp=%.2f",
+						now,
+						ShortHeroName(bot),
+						yieldWhy,
+						wait.name,
+						tostring(leaveHold.towerName),
+						tostring(mode),
+						wait.yields,
+						math.floor(distance),
+						math.floor(reach),
+						Fu.GetHP(bot)
+					)
+				)
+			end
+		end
+		wait.yieldAt = now
+		return true
 	end
 	if fightTarget ~= nil then
 		wait.goal = nil
