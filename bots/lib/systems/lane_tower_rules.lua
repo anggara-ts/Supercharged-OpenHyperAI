@@ -1442,6 +1442,23 @@ function LaneTowerRules.GlyphChargeBlock(ax, ay, gx, gy, reach)
 	end
 	return "glyph-through", lineDist
 end
+-- The retreat's tower hold (bot._towerChaseHold, mode_retreat_generic.lua: the chase stopped at an enemy tower, for
+-- DiveRules.HOLD_SECONDS) still runs for this tower (goodnight 2027-01-02, decision D5, #657 item 2): an engage
+-- Onslaught whose line ends in or runs through its reach is refused. Keyed on the hold's timer, not on the bot being
+-- inside: game 332 t=950, the hold's walk had ended (tower-hold-walk-end why=out) and only the timer ran (left=8.8 at
+-- t=948), when the charge at Techies carried Primal Beast from 1145 to 514 of the Radiant top T1. A paused hold or
+-- one in its finish (the tower hit that finishes it) does not count. name: the tower's unit name (the retreat matches
+-- its hold by name).
+function LaneTowerRules.TowerHoldOn(hold, tower, now, name)
+	return type(hold) == "table"
+		and tower ~= nil
+		and (hold.tower == tower or name ~= nil and hold.name == name)
+		and type(hold.untilTime) == "number"
+		and type(now) == "number"
+		and now < hold.untilTime
+		and not hold.paused
+		and not hold.finish
+end
 -- A walk-out that dipped stands at its fixed goal once it is there (within GLYPH_GOAL_NEAR): no stall check, which
 -- would read standing still as a stall and send the goal 300 farther every second.
 LaneTowerRules.GLYPH_GOAL_NEAR = 100

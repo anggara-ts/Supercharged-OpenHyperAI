@@ -68,8 +68,12 @@ T.test("primal beast: no Onslaught at a hero under a Glyphed tower (game 240 t=4
 	})
 	T.eq(X.OnslaughtGlyphCheck("engage", target, target:GetLocation(), 1.507), nil, "refused under the Glyph")
 	T.ok(printed("onslaught-skip why=glyph-end from=engage tower=badguys_tower4"), "the onslaught-skip line")
-	-- The same charge without the Glyph goes, with no glyphGap.
+	-- The same charge without the Glyph goes when the tower-dive read lets him chase there (decision D5), with no
+	-- glyphGap.
 	tower._glyphed = false
+	X.TowerDiveAllows = function()
+		return true, "kill"
+	end
 	local info = X.OnslaughtGlyphCheck("engage", target, target:GetLocation(), 1.507)
 	T.ok(info ~= nil, "no Glyph: cast")
 	T.eq(info.why, "engage")
@@ -100,4 +104,55 @@ T.test("primal beast: an Onslaught that stays outside a Glyphed tower's reach go
 	-- Straight away from the tower: never refused, no glyphGap.
 	local away = X.OnslaughtGlyphCheck("engage", nil, bot:GetLocation() + Vector(1000, 0, 0), 1.2)
 	T.ok(away ~= nil and away.glyphGap == nil, "the way out")
+end)
+
+-- Decision D5 (goodnight 2027-01-02, #657 item 2). Game 332 t=948-953: the retreat's tower hold on the Radiant top T1
+-- still ran (left=8.8) when the engage charge at Techies carried Primal Beast from 1145 to 514 of it, and the
+-- tower-dive read said reckless three seconds later.
+T.test("primal beast: no engage Onslaught into a tower while the retreat's tower hold runs (decision D5)", function()
+	local X, bot = primalBeast()
+	local tower = enemyTower(bot, Vector(-1513, 0, 0))
+	tower._glyphed = false
+	local target = Stub.newUnit({
+		name = "npc_dota_hero_techies",
+		team = GetOpposingTeam(),
+		loc = tower:GetLocation() + Vector(354, 604, 0),
+	})
+	local asked = 0
+	X.TowerDiveAllows = function()
+		asked = asked + 1
+		return true, "kill"
+	end
+	local function check(why)
+		return X.OnslaughtGlyphCheck(why, target, target:GetLocation(), 1.507)
+	end
+	bot._towerChaseHold = { tower = tower, name = tower:GetUnitName(), untilTime = DotaTime() + 4 }
+	T.eq(check("engage"), nil, "refused while the hold's timer runs")
+	T.ok(printed("onslaught-skip why=tower-end from=engage tower=badguys_tower4"), "the skip line")
+	T.ok(printed("hold=1 dive=-"), "hold=1, no dive read")
+	T.eq(asked, 0, "the hold answers before the dive read")
+	-- The retreat may keep another handle of the same tower: matched by its name too.
+	bot._towerChaseHold = { tower = {}, name = tower:GetUnitName(), untilTime = DotaTime() + 4 }
+	T.eq(check("engage"), nil, "the hold matched by the tower's name")
+	-- A paused hold, one in its finish, or one whose time is up: the tower-dive read answers.
+	bot._towerChaseHold = { tower = tower, name = tower:GetUnitName(), untilTime = DotaTime() + 4, paused = true }
+	T.ok(check("engage") ~= nil, "paused: the dive read lets it go")
+	bot._towerChaseHold = { tower = tower, name = tower:GetUnitName(), untilTime = DotaTime() + 4, finish = true }
+	T.ok(check("engage") ~= nil, "in its finish: the dive read lets it go")
+	bot._towerChaseHold = { tower = tower, name = tower:GetUnitName(), untilTime = DotaTime() - 1 }
+	T.ok(check("engage") ~= nil, "time up: the dive read lets it go")
+	T.eq(asked, 3, "the dive read was asked for each")
+	-- No hold: refused unless the dive read says go.
+	bot._towerChaseHold = nil
+	X.TowerDiveAllows = function()
+		return false, "target-hp"
+	end
+	Stub.time = Stub.time + 4
+	T.eq(check("engage"), nil, "no hold, the dive read says no")
+	T.ok(printed("hold=0 dive=target-hp"), "hold=0 and the dive read's why")
+	-- The teleport-interrupt and farm charges are not checked against a tower that is not Glyphed.
+	T.ok(check("teleport") ~= nil, "teleport interrupt: never refused")
+	T.ok(X.OnslaughtGlyphCheck("farm", nil, target:GetLocation(), 1.507) ~= nil, "farm: not checked")
+	-- A charge that does not close in on the tower is never refused.
+	T.ok(X.OnslaughtGlyphCheck("engage", target, bot:GetLocation() + Vector(1000, 0, 0), 1.2) ~= nil, "the way out")
 end)

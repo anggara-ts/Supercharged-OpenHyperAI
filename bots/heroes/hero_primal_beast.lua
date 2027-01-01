@@ -442,7 +442,10 @@ end
 -- charge carried Primal Beast from 1513 to 810 and from 948 to 498 of the Glyphed tower (reach 868). The Glyph keeps
 -- the tower from taking damage and gives a T2+ tower 5 more targets for 7 s. No Onslaught whose line ends in or runs
 -- through a Glyphed enemy tower's reach (LaneTowerRules.GlyphChargeBlock); the line runs from here toward castLoc for
--- the charge's length (LaneTowerRules.ChargeLength). Returns the cast info, or nil when it is refused.
+-- the charge's length (LaneTowerRules.ChargeLength). Decision D5 (goodnight 2027-01-02, #657 item 2, game 332 t=950:
+-- the engage charge at Techies carried him from 1145 to 514 of the Radiant top T1 while the retreat's tower hold
+-- ran and the tower-dive read said reckless): an engage charge into any live enemy tower's reach is refused while
+-- that hold runs, and otherwise unless TowerDive.Allows. Returns the cast info, or nil when it is refused.
 function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
 	local info = { why = why, target = target, charge = chargeTime }
 	if castLoc == nil then
@@ -478,7 +481,12 @@ function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
 			-- The walk-out's own hold counts while its Glyph time runs: HasModifier can flicker on lost sight (game 108).
 			local glyphed = tower:HasModifier("modifier_fountain_glyph")
 				or type(hold) == "table" and hold.tower == tower and (hold.untilAt or 0) > now
-			if glyphed then
+			-- Decision D5: only the engage charge is checked against a tower that is not Glyphed; the escape and
+			-- teleport-interrupt charges never are (the escape does not come here), nor the farm charge.
+			local engage = why == "engage"
+			local towerHeld = engage
+				and LaneTowerRules.TowerHoldOn(bot._towerChaseHold, tower, now, tower:GetUnitName())
+			if glyphed or engage then
 				local okRange, rawRange = pcall(tower.GetAttackRange, tower)
 				local reach = LaneTowerRules.Reach(
 					okRange and rawRange or nil,
@@ -490,12 +498,35 @@ function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
 				local startDist = math.sqrt(ax * ax + ay * ay)
 				local block, lineDist =
 					LaneTowerRules.GlyphChargeBlock(ax, ay, endX - towerLoc.x, endY - towerLoc.y, reach)
-				if block ~= nil then
+				if block ~= nil and glyphed then
 					X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach)
 					return nil
 				end
+				-- Decision D5 (goodnight 2027-01-02, #657 item 2): an engage charge into a tower that is not Glyphed.
+				-- Refused while the retreat's tower hold runs for it (hold=1); else refused unless the tower-dive read
+				-- lets him chase this target under it (dive=: TowerDive.Allows's why).
+				if block ~= nil then
+					local towerBlock = (string.gsub(block, "^glyph%-", "tower-"))
+					if towerHeld then
+						X.LogOnslaughtSkip(towerBlock, info, tower, startDist, lineDist, reach, " hold=1 dive=-")
+						return nil
+					end
+					local go, diveWhy = X.TowerDiveAllows(target, tower)
+					if not go then
+						X.LogOnslaughtSkip(
+							towerBlock,
+							info,
+							tower,
+							startDist,
+							lineDist,
+							reach,
+							" hold=0 dive=" .. tostring(diveWhy or "-")
+						)
+						return nil
+					end
+				end
 				-- glyphGap= on the cast line: how far outside the reach the line stays from a Glyphed tower it closes in on.
-				if lineDist < startDist - LaneTowerRules.CHARGE_CLOSER_PAD then
+				if glyphed and lineDist < startDist - LaneTowerRules.CHARGE_CLOSER_PAD then
 					local gap = lineDist - reach
 					if info.glyphGap == nil or gap < info.glyphGap then
 						info.glyphGap, info.glyphTower = gap, tower
@@ -506,9 +537,15 @@ function X.OnslaughtGlyphCheck(why, target, castLoc, chargeTime)
 	end
 	return info
 end
--- [SHy-PRIMAL_BEAST] onslaught-skip: an Onslaught refused by the Glyph check, at most every 3 s for the same reason,
--- cast kind and tower (and at most once a second in all).
-function X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach)
+-- May he chase this target under this enemy tower (decision D5)? The tower-dive read behind attack mode's
+-- `dive-skip why=reckless` (tower_dive.lua). Returns go and why. On X so a test can answer it.
+function X.TowerDiveAllows(target, tower)
+	return require(GetScriptDirectory() .. "/lib/systems/tower_dive").Allows(bot, target, tower, "onslaught")
+end
+-- [SHy-PRIMAL_BEAST] onslaught-skip: an Onslaught refused by the Glyph check (why=glyph-end|glyph-through) or by the
+-- tower check of decision D5 (why=tower-end|tower-through, with tail " hold=0|1 dive=<TowerDive why>"), at most every
+-- 3 s for the same reason, cast kind and tower (and at most once a second in all).
+function X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach, tail)
 	local now = DotaTime()
 	local key = block .. info.why .. X.UnitLabel(tower)
 	if now < (bot._onslaughtGlyphSkipAnyAt or -999) then
@@ -535,7 +572,7 @@ function X.LogOnslaughtSkip(block, info, tower, startDist, lineDist, reach)
 			math.floor(lineDist or -1),
 			math.floor(reach or -1),
 			hpRatio or -1
-		)
+		) .. (tail or "")
 	)
 end
 -- [SHy-PRIMAL_BEAST] onslaught-cast: why the Onslaught went out (engage, teleport, retreat, farm; #297 item 28: games
