@@ -1,0 +1,260 @@
+-- bots/lib/hero/special_units.lua, the #543 measurement (exp=special): the cheapfirst and the onewalk arm must decide
+-- what the old walks over the enemy unit list decide. The decision trace's scenarios hold heroes only, so its
+-- "decisions: the same" says nothing about this change; these scenes put named units, lane creeps and dead units
+-- into the list, in three orders, and compare every arm with the old code.
+local T = ...
+
+local MODULE = "/lib/hero/special_units"
+local ARMS = { "cheapfirst", "onewalk" }
+
+-- { unit name, x, y, hp, max hp, alive }. The bot stands at 0, 0; both teams' other heroes are far away.
+local SCENES = {
+	{
+		name = "lane creeps only",
+		units = {
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+			{ "npc_dota_creep_badguys_ranged", 500, 100 },
+			{ "npc_dota_creep_badguys_melee", 3000, 0 },
+		},
+	},
+	{
+		name = "a siege creep in a wave",
+		units = {
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+			{ "npc_dota_badguys_siege", 400, 0 },
+			{ "npc_dota_creep_badguys_ranged", 500, 100 },
+		},
+	},
+	{
+		name = "a Tombstone with zombies",
+		units = {
+			{ "npc_dota_unit_undying_zombie", 100, 0 },
+			{ "npc_dota_unit_tombstone1", 300, 0, 12, 20 },
+			{ "npc_dota_unit_undying_zombie_torso", 200, 100 },
+			{ "npc_dota_creep_badguys_melee", 250, 50 },
+		},
+	},
+	{
+		name = "two Tombstones, the far one first",
+		units = {
+			{ "npc_dota_unit_tombstone2", 1200, 0, 20, 20 },
+			{ "npc_dota_creep_badguys_melee", 250, 50 },
+			{ "npc_dota_unit_tombstone1", 300, 0, 4, 20 },
+		},
+	},
+	{
+		name = "an observer and a sentry ward",
+		units = {
+			{ "npc_dota_creep_badguys_melee", 900, 0 },
+			{ "npc_dota_sentry_wards", 500, 0, 200, 200 },
+			{ "npc_dota_observer_wards", 200, 0, 200, 200 },
+		},
+	},
+	{
+		name = "a serpent ward ring around the bot",
+		units = {
+			{ "npc_dota_shadow_shaman_ward_1", 150, 0, 2, 2 },
+			{ "npc_dota_shadow_shaman_ward_1", -150, 0, 2, 2 },
+			{ "npc_dota_creep_badguys_melee", 400, 0 },
+			{ "npc_dota_shadow_shaman_ward_1", 0, 150, 2, 2 },
+			{ "npc_dota_shadow_shaman_ward_1", 0, -150, 2, 2 },
+		},
+	},
+	{
+		name = "a serpent ward ring around an ally",
+		ally = { 700, 0 },
+		units = {
+			{ "npc_dota_shadow_shaman_ward_2", 850, 0, 2, 2 },
+			{ "npc_dota_shadow_shaman_ward_2", 550, 0, 2, 2 },
+			{ "npc_dota_shadow_shaman_ward_2", 700, 150, 2, 2 },
+			{ "npc_dota_creep_badguys_ranged", 1000, 0 },
+		},
+	},
+	{
+		name = "a Nimbus, a healing ward and a banner",
+		units = {
+			{ "npc_dota_creep_badguys_melee", 200, 0 },
+			{ "npc_dota_zeus_cloud", 400, 0, 8, 8 },
+			{ "npc_dota_juggernaut_healing_ward", 300, 200, 1, 1 },
+			{ "npc_dota_roshans_banner", 600, 0, 6, 6 },
+		},
+	},
+	{
+		name = "summons and a golem",
+		units = {
+			{ "npc_dota_lycan_wolf3", 200, 0, 100, 400 },
+			{ "npc_dota_creep_badguys_melee", 250, 0 },
+			{ "npc_dota_warlock_golem_1", 500, 0, 900, 1000 },
+			{ "npc_dota_lone_druid_bear2", 700, 0, 200, 1500 },
+		},
+	},
+	{
+		name = "named units out of reach and a dead one near",
+		units = {
+			{ "npc_dota_unit_tombstone1", 5000, 0, 20, 20 },
+			{ "npc_dota_phoenix_sun", 300, 0, 6, 6, false },
+			{ "npc_dota_observer_wards", 4000, 0, 200, 200 },
+			{ "npc_dota_creep_badguys_melee", 300, 0 },
+		},
+	},
+}
+
+local function ordered(units, order)
+	local out = {}
+	for index = 1, #units do
+		if order == "reversed" then
+			out[index] = units[#units + 1 - index]
+		elseif order == "rotated" then
+			out[index] = units[index % #units + 1]
+		else
+			out[index] = units[index]
+		end
+	end
+	return out
+end
+
+local function tag(unit)
+	if unit == nil then
+		return "-"
+	end
+	return rawget(unit, "_tag") or tostring(unit)
+end
+
+-- One call of SpecialUnits.GetDesire in a fresh game, with one arm's switch on ("off": none). Returns what the call
+-- decided, the target field as the call left it, and the desire (nil after an error).
+local function play(scene, order, arm)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900 })
+	bot._loc = Vector(0, 0, 0)
+	if scene.ally ~= nil then
+		GetTeamMember(2)._loc = Vector(scene.ally[1], scene.ally[2], 0)
+	end
+	local extras = {}
+	for index, spec in ipairs(scene.units) do
+		local unit = T.stub.newUnit({
+			name = spec[1],
+			team = GetOpposingTeam(),
+			loc = Vector(spec[2], spec[3], 0),
+			maxHp = spec[5] or 500,
+			hp = spec[4] or spec[5] or 500,
+			alive = spec[6] ~= false,
+			hero = false,
+		})
+		unit._tag = index .. ":" .. spec[1]
+		extras[index] = unit
+	end
+	extras = ordered(extras, order)
+	local listUnits = GetUnitList
+	GetUnitList = function(listType)
+		local units = listUnits(listType)
+		if listType == UNIT_LIST_ENEMIES then
+			for index = 1, #extras do
+				units[#units + 1] = extras[index]
+			end
+		end
+		return units
+	end
+	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
+	if arm ~= "off" then
+		T.eq(SpecialUnits.scan[arm], false, "the harness knows the switch " .. arm)
+		SpecialUnits.scan[arm] = true
+	end
+	local ok, desire = pcall(SpecialUnits.GetDesire, bot)
+	local judged = bot._dewardJudged
+	local parts = {
+		"ok=" .. tostring(ok),
+		"desire=" .. (type(desire) == "number" and string.format("%.4f", desire) or tostring(desire)),
+		"target=" .. ((ok and type(desire) == "number" and desire > 0) and tag(bot.special_unit_target) or "n/a"),
+		"why=" .. tostring(bot._specialUnitWhy),
+		"tombstonePriority=" .. tostring(bot._tombstonePriority),
+		"tombstoneHits=" .. tostring(bot._tombstoneHitsLeft),
+		"deward=" .. (judged ~= nil and (tag(judged.unit) .. "/" .. tostring(judged.desire) .. "/" .. tostring(
+			judged.why
+		)) or "-"),
+		"snakeExit=" .. tag(bot._snakeExitWard),
+		"printed=" .. table.concat(T.stub.printed, " | "),
+	}
+	return table.concat(parts, "\n"), tag(bot.special_unit_target), ok and desire or nil
+end
+
+T.test("special units scan: both arms decide what the old walks decide, in every scene and order (#543)", function()
+	local picked, summary = 0, {}
+	for _, scene in ipairs(SCENES) do
+		for _, order in ipairs({ "as listed", "reversed", "rotated" }) do
+			local where = scene.name .. ", " .. order
+			local old, oldLeft, oldDesire = play(scene, order, "off")
+			T.ok(oldDesire ~= nil, where .. ": the old code runs on the stub: " .. old)
+			if oldDesire ~= nil and oldDesire > 0 then
+				picked = picked + 1
+			end
+			summary[#summary + 1] = where .. "=" .. tostring(oldDesire)
+			for _, arm in ipairs(ARMS) do
+				local new, newLeft = play(scene, order, arm)
+				T.eq(new, old, where .. ": " .. arm)
+				if arm == "cheapfirst" then
+					-- The same tests in another order: even the field a desire of 0 leaves behind is the same.
+					T.eq(newLeft, oldLeft, where .. ": cheapfirst leaves the same target field")
+				end
+			end
+		end
+	end
+	T.ok(
+		picked >= 6,
+		"the scenes reach the rules (a desire above 0 in 6 runs or more): " .. table.concat(summary, "; ")
+	)
+end)
+
+T.test("special units scan: the name list holds every text the walks look for (#543)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lina" })
+	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
+	local src = T.read("bots" .. MODULE .. ".lua")
+	local from = string.find(src, "function X.GetDesire(", 1, true)
+	local to = string.find(src, "function X.NearestTombstone(", 1, true)
+	T.ok(from ~= nil and to ~= nil and from < to, "the main loop is found")
+	local loop, found = string.sub(src, from, to), 0
+	for text in string.gmatch(loop, 'string%.find%(unitName, "([^"]+)"') do
+		found = found + 1
+		T.eq(SpecialUnits.IsSpecialName(text), true, "the main loop looks for " .. text)
+	end
+	T.ok(found >= 31, "the main loop's name tests are read: " .. found)
+	-- The helpers' own texts.
+	for _, text in ipairs({ "npc_dota_unit_tombstone", "shadow_shaman_ward", "observer_wards", "sentry_wards" }) do
+		T.ok(string.find(src, '"' .. text .. '"', 1, true) ~= nil, text .. " is still what a helper looks for")
+		T.eq(SpecialUnits.IsSpecialName(text), true, text)
+	end
+	-- No text of the list is a Lua pattern: the list is matched plain, the old tests as patterns.
+	for _, part in ipairs(SpecialUnits.SPECIAL_NAME_PARTS) do
+		T.eq(string.find(part, "[%^%$%(%)%%%.%[%]%*%+%-%?]"), nil, part .. " has no pattern character")
+	end
+end)
+
+T.test("special units scan: which names are kept, and the engine's order (#543)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lina" })
+	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
+	T.eq(SpecialUnits.IsSpecialName("npc_dota_creep_badguys_melee"), false, "a lane creep")
+	T.eq(SpecialUnits.IsSpecialName("npc_dota_badguys_siege_upgraded_mega"), true, "a siege creep, as the old test")
+	T.eq(SpecialUnits.IsSpecialName("npc_dota_brewmaster_earth_1"), true)
+	for _, hero in ipairs({ "brewmaster", "zuus", "lone_druid", "phoenix", "undying", "rattletrap", "techies" }) do
+		T.eq(SpecialUnits.IsSpecialName("npc_dota_hero_" .. hero), false, "the hero " .. hero)
+	end
+	local function unit(name, alive)
+		return T.stub.newUnit({
+			name = name,
+			team = GetOpposingTeam(),
+			loc = bot:GetLocation(),
+			alive = alive,
+			hero = false,
+		})
+	end
+	local cog, creep, dead, ward =
+		unit("npc_dota_rattletrap_cog"),
+		unit("npc_dota_creep_badguys_melee"),
+		unit("npc_dota_phoenix_sun", false),
+		unit("npc_dota_observer_wards")
+	GetUnitList = function()
+		return { ward, creep, dead, cog }
+	end
+	local kept = SpecialUnits.SpecialCandidates()
+	T.eq(#kept, 2, "the creep and the dead unit are left out")
+	T.eq(kept[1], ward, "the engine's order")
+	T.eq(kept[2], cog)
+end)

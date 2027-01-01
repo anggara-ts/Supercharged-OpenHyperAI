@@ -3,6 +3,88 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
+-- #543 MEASUREMENT (comes out before the PR merges): two ways to make the walks over the enemy unit list cheaper,
+-- timed against the old code inside a game by the A/B harness ([SHy-AB] exp=special).
+-- GetDesire walks GetUnitList(UNIT_LIST_ENEMIES), every enemy unit the team sees, four times and more per call: the
+-- serpent ward check (once for the bot and once per ally within 1800), the deward fallback, the nearest Tombstone and
+-- the main loop. The deward fallback and the main loop ask Fu.CanBeAttacked (some 15 engine calls) for every unit
+-- before any cheaper test.
+--   cheapfirst  the same walks with the cheap test first: in the main loop the range test before Fu.CanBeAttacked, in
+--               the deward fallback the ward name before it. The same tests joined by "and", in another order.
+--   onewalk     one walk per call keeps the valid units a rule of this file can name (X.SPECIAL_NAME_PARTS), in the
+--               engine's order, and the walks above go over that short list.
+-- Neither changes a decision (tests/test_special_units_scan.lua runs the old code against both). One field differs
+-- with onewalk: after a desire of 0, bot.special_unit_target is nil or a named unit, where the old loop leaves the
+-- last attackable unit in range. Nothing reads it then (mode_team_roam_generic.lua reads it behind
+-- specialUnitDesire > 0 only).
+X.scan = require(GetScriptDirectory() .. "/dev/perf_ab").Define({
+	name = "special",
+	variants = {
+		{ name = "cheapfirst", on = { "cheapfirst" } },
+		{ name = "onewalk", on = { "onewalk" } },
+	},
+})
+-- Every text a rule of this file looks for in an enemy unit's name (the main loop of GetDesire, the serpent ward,
+-- ward and Tombstone helpers). A new rule adds its text here: tests/test_special_units_scan.lua compares the list
+-- with the string.find calls of this file.
+X.SPECIAL_NAME_PARTS = {
+	"rattletrap_cog",
+	"zeus_cloud",
+	"land_mine",
+	"juggernaut_healing_ward",
+	"roshans_banner",
+	"ignis_fatuus",
+	"siege",
+	"shadow_shaman_ward",
+	"invoker_forged_spirit",
+	"venomancer_plague_ward",
+	"clinkz_skeleton_archer",
+	"pugna_nether_ward",
+	"grimstroke_ink_creature",
+	"tidehunter_anchor",
+	"gyrocopter_homing_missile",
+	"lone_druid_bear",
+	"npc_dota_brewmaster",
+	"visage_familiar",
+	"lycan_wolf",
+	"eidolon",
+	"beastmaster_boar",
+	"beastmaster_greater_boar",
+	"furion_treant",
+	"broodmother_spiderling",
+	"skeleton_warrior",
+	"observer_wards",
+	"sentry_wards",
+	"phoenix_sun",
+	"tombstone",
+	"undying_zombie",
+	"warlock_golem",
+}
+local specialNameKnown = {} -- unit name -> true / false, filled as names are met (a game has a few dozen)
+function X.IsSpecialName(name)
+	local known = specialNameKnown[name]
+	if known == nil then
+		known = false
+		for index = 1, #X.SPECIAL_NAME_PARTS do
+			if string.find(name, X.SPECIAL_NAME_PARTS[index], 1, true) then
+				known = true
+				break
+			end
+		end
+		specialNameKnown[name] = known
+	end
+	return known
+end
+-- The valid enemy units a rule of this file can name, in the engine's order (the onewalk arm).
+function X.SpecialCandidates()
+	local list = {}
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+		if Fu.IsValid(unit) and X.IsSpecialName(unit:GetUnitName()) then
+			list[#list + 1] = unit
+		end
+	end
+	return list
+end
 -- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even|fight|retreat-hold desire= dist= range=
 -- hp=<left>/<max> allies= enemies= base=<the distance rule> ownHp=: the bot picked an enemy Zeus's Nimbus (#526), once
 -- per 5 s or when the rule changes. why=fight|retreat-hold: that cap lowered the desire (SpecialUnitRules.CloudDesire);
@@ -181,10 +263,13 @@ function X.GetDesire(thinkingBot)
 	local nearbyEnemies = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
 	local botTarget = Fu.GetProperTarget(bot)
 	local botName = bot:GetUnitName()
+	-- #543 measurement: the short list of the onewalk arm (nil: every walk asks the engine, as before).
+	local candidates = X.scan.onewalk and X.SpecialCandidates() or nil
+	local cheapFirst = X.scan.cheapfirst
 	-- Escape Shadow Shaman serpent ward traps (self or ally) before other specials.
 	-- Below teamfight priority; above creeps when no enemy hero is nearby.
 	do
-		local snakeDesire, snakeTarget = X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemies)
+		local snakeDesire, snakeTarget = X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemies, candidates)
 		if snakeDesire > 0 and Fu.IsValid(snakeTarget) then
 			bot.special_unit_target = snakeTarget
 			bot._specialUnitWhy = "serpent-escape"
@@ -193,7 +278,7 @@ function X.GetDesire(thinkingBot)
 	end
 	-- Deward: revealed enemy obs/sentry under ally true sight.
 	do
-		local wardDesire, wardTarget = X.GetDewardDesire(bot, attackRange, enemiesNearLoc)
+		local wardDesire, wardTarget = X.GetDewardDesire(bot, attackRange, enemiesNearLoc, candidates)
 		if wardDesire > 0 and Fu.IsValid(wardTarget) then
 			bot.special_unit_target = wardTarget
 			-- Team roam scales a ward by HP and drops it under retreat (#165, RoamRules.WardDesire).
@@ -208,7 +293,7 @@ function X.GetDesire(thinkingBot)
 	local tombstoneWhy, tombstoneFallback
 	do
 		local tombstoneDesire, tombstone, tombstoneHits, fallback, why =
-			X.GetTombstonePriorityDesire(bot, isRetreating, hpRatio, attackRange)
+			X.GetTombstonePriorityDesire(bot, isRetreating, hpRatio, attackRange, candidates)
 		tombstoneWhy, tombstoneFallback = why, fallback or 0
 		if tombstoneDesire > 0 and Fu.IsValid(tombstone) then
 			bot.special_unit_target = tombstone
@@ -218,8 +303,14 @@ function X.GetDesire(thinkingBot)
 			return tombstoneDesire
 		end
 	end
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
-		if Fu.IsValid(unit) and Fu.CanBeAttacked(unit) and Fu.IsInRange(bot, unit, 1600) then
+	for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
+		local inReach
+		if cheapFirst then
+			inReach = Fu.IsValid(unit) and Fu.IsInRange(bot, unit, 1600) and Fu.CanBeAttacked(unit)
+		else
+			inReach = Fu.IsValid(unit) and Fu.CanBeAttacked(unit) and Fu.IsInRange(bot, unit, 1600)
+		end
+		if inReach then
 			bot.special_unit_target = unit
 			local unitName = unit:GetUnitName()
 			local botDamage = X.GetUnitAttackDamageWithinTime(bot, 8.0)
@@ -585,9 +676,9 @@ function X.GetDesire(thinkingBot)
 	return BOT_ACTION_DESIRE_NONE
 end
 -- The nearest attackable enemy Tombstone within range, and its hits left (SpecialUnitRules.TombstoneHitsLeft).
-function X.NearestTombstone(unit, range)
+function X.NearestTombstone(unit, range, candidates)
 	local best, bestDist = nil, range
-	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+	for _, enemy in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 		if
 			Fu.IsValid(enemy)
 			and string.find(enemy:GetUnitName(), "npc_dota_unit_tombstone")
@@ -669,8 +760,8 @@ function X.TombstoneFight(unit, tombstone)
 end
 -- Tombstone priority (SpecialUnitRules.TombstoneDesire): returns the desire, the Tombstone and its hits left in the
 -- priority case, else 0 (and, when the fight rule turned it down, nil, nil, the desire to use instead and why) (the old even-fight rule in the loop below handles the rest). Logs every Tombstone within 1600.
-function X.GetTombstonePriorityDesire(unit, isRetreating, hpRatio, attackRange)
-	local tombstone, dist, hitsLeft = X.NearestTombstone(unit, 1600)
+function X.GetTombstonePriorityDesire(unit, isRetreating, hpRatio, attackRange, candidates)
+	local tombstone, dist, hitsLeft = X.NearestTombstone(unit, 1600, candidates)
 	if tombstone == nil then
 		return 0
 	end
@@ -837,9 +928,9 @@ function X.IsSerpentWard(unit)
 	return string.find(unit:GetUnitName(), "shadow_shaman_ward") ~= nil
 end
 
-function X.GetEnemySerpentWardsNear(loc, radius)
+function X.GetEnemySerpentWardsNear(loc, radius, candidates)
 	local wards = {}
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+	for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 		if X.IsSerpentWard(unit) and Fu.CanBeAttacked(unit) and GetUnitToLocationDistance(unit, loc) <= radius then
 			wards[#wards + 1] = unit
 		end
@@ -847,11 +938,11 @@ function X.GetEnemySerpentWardsNear(loc, radius)
 	return wards
 end
 
-function X.IsHeroTrappedBySerpentWards(hero)
+function X.IsHeroTrappedBySerpentWards(hero, candidates)
 	if not Fu.IsValidHero(hero) or not hero:IsAlive() then
 		return false, nil
 	end
-	local wards = X.GetEnemySerpentWardsNear(hero:GetLocation(), 420)
+	local wards = X.GetEnemySerpentWardsNear(hero:GetLocation(), 420, candidates)
 	local wardCount = #wards
 	if wardCount <= 0 then
 		return false, nil
@@ -920,7 +1011,7 @@ function X.GetBestSerpentWardToKill(wards, bot, attackRange, trapped)
 	return best
 end
 
-function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
+function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes, candidates)
 	if bot == nil or Fu.CanNotUseAction(bot) or bot:IsDisarmed() then
 		return 0, nil
 	end
@@ -928,7 +1019,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 	-- 11:30: Axe in a Mass Serpent Ward ring during a fight killed some snakes, never left, died;
 	-- datafeed: 10 wards, spawn radius 150, 2 hits each, 45s).
 	local inFight = Fu.IsInTeamFight(bot, 1200)
-	if inFight and not X.IsHeroTrappedBySerpentWards(bot) then
+	if inFight and not X.IsHeroTrappedBySerpentWards(bot, candidates) then
 		return 0, nil
 	end
 
@@ -941,7 +1032,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 
 	local trapWards = nil
 	local trapped = nil
-	local selfTrapped, selfWards = X.IsHeroTrappedBySerpentWards(bot)
+	local selfTrapped, selfWards = X.IsHeroTrappedBySerpentWards(bot, candidates)
 	if selfTrapped then
 		trapWards = selfWards
 		trapped = bot
@@ -955,7 +1046,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 				and not ally:IsIllusion()
 				and GetUnitToUnitDistance(bot, ally) <= 1800
 			then
-				local allyTrapped, allyWards = X.IsHeroTrappedBySerpentWards(ally)
+				local allyTrapped, allyWards = X.IsHeroTrappedBySerpentWards(ally, candidates)
 				if allyTrapped then
 					trapWards = allyWards
 					trapped = ally
@@ -999,7 +1090,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 	return 0.95, target
 end
 
-function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
+function X.GetDewardDesire(bot, attackRange, nearbyEnemies, candidates)
 	if bot == nil then
 		return 0, nil
 	end
@@ -1011,12 +1102,20 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	local bestDist = 99999
 	local searchRange = math.max(1600, attackRange + 400)
 
+	local cheapFirst = X.scan.cheapfirst
 	local function consider(unit)
-		if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
-			return
-		end
-		if not X.IsEnemyWard(unit) then
-			return
+		if cheapFirst then
+			-- #543 measurement: the ward name (X.IsEnemyWard asks Fu.IsValid itself) before Fu.CanBeAttacked.
+			if not X.IsEnemyWard(unit) or not Fu.CanBeAttacked(unit) then
+				return
+			end
+		else
+			if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
+				return
+			end
+			if not X.IsEnemyWard(unit) then
+				return
+			end
 		end
 		if bot:GetTeam() == unit:GetTeam() then
 			return
@@ -1040,7 +1139,7 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	end
 	-- Some builds only surface revealed wards on UNIT_LIST_ENEMIES.
 	if best == nil then
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+		for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 			consider(unit)
 		end
 	end
