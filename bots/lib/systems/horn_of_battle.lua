@@ -1,16 +1,16 @@
 -- Shared bot system: the Tormentor's Horn of Battle (#696). The rules are in bots/lib/systems/horn_rules.lua.
 --
 -- Decision (goodnight 2027-01-02, D1; the maintainer delegated it to Fable's verdict):
---   1. Diagnostic. Once a second per team: the dropped-item list for either horn and every ally's slots 0-8.
---      [SHy-ITEM] t= <hero> horn-seen where=ground|inventory name= owner= slot= dist= pitDist= sinceKill=, once per horn
---      and place. For 60 s after a rising Tormentor kill time of the team (tormentor_kill_time, set in
---      mode_assemble_with_humans_generic.lua) a window runs; when it ends with no horn seen:
---      horn-seen where=none drops=<items on the ground near a Tormentor spot>.
+--   1. Diagnostic. Once a second per team: the dropped-item list for either horn and every ally's slots.
+--      [SHy-ITEM] t= <hero> horn-seen where=ground|inventory|other-slot name= owner= slot= dist= pitDist= sinceKill=,
+--      once per horn and place. For 60 s after a rising Tormentor kill time of the team (tormentor_kill_time, set in
+--      mode_assemble_with_humans_generic.lua, also when the spot is seen empty) a window runs; at its end
+--      horn-window-end seen=yes|no drops=<items on the ground near a Tormentor spot>.
 --   2. Pickup (ground). The nearest living real bot with a free slot 0-8 walks to it in team roam (like a Roshan drop,
 --      mode_team_roam_generic.lua: PickupDesire in its desire, TryPickup in its think). A human within 1200 of the drop
 --      gets 5 s first; nobody goes while more enemy heroes than ours are within 1200 of it.
 --      [SHy-ITEM] horn-pickup hero= slot= dist= waited=; horn-pickup-skip why=bag-full|enemies|human-wait|far|failed|
---      timeout (10 s per reason).
+--      timeout (10 s per reason). A failed or timed-out round leaves the horn 60 s, the second one for the game.
 --   3. Use (the holder, slot 0-8, ready, not channelling): push (3+ of ours in a push mode in one lane), else defend
 --      (2+ enemy heroes within 1600 of our T2, T3, barracks or Ancient), else deadline (90 s after it was first seen in
 --      the bot's inventory). [SHy-ITEM] horn-cast why= name= slot= held= lane= try= fully= cd= used=yes|no, read 1 s
@@ -38,11 +38,15 @@ end
 local scanAt = -999
 local ground = {} -- GroundKey -> { name, item, location, firstAt, lastAt, logged, owner }
 local heldLogged = {} -- "<hero>|<item>" -> true while held
-local claim = nil -- { key, unit, since, startDist, tries, tryAt, logged }
+local claim = nil -- { key, unit, startDist, tries, tryAt, logged }
+local claimSince = {} -- GroundKey -> when a bot first claimed it (the timeout counts from there, whoever claims)
+local failRounds = {} -- GroundKey -> failed or timed-out pickup rounds
 local ignoreUntil = {} -- GroundKey -> time
 local skipLogAt = {} -- why -> time
 local killSeen = nil
 local windowUntil, windowHorn = nil, false
+local lastHornAt = -999 -- the last scan that saw a horn (ground or any ally's slots)
+local errorLogAt = -999
 
 local function HeroName(unit)
 	local ok, name = pcall(function()
@@ -201,27 +205,40 @@ local function UpdateClaim(now, members)
 		return
 	end
 	local unit = byId[winnerId]
-	if claim ~= nil and claim.key == pick.key and claim.unit == unit then
-		if now - claim.since > HornRules.PICKUP_TIMEOUT then
-			ignoreUntil[pick.key] = now + HornRules.IGNORE_FOR
-			SkipLog(
-				"timeout",
-				now,
-				"[SHy-ITEM] t=%.0f %s horn-pickup-skip why=timeout name=%s claimed=%.0f",
-				now,
-				HeroName(unit),
-				ShortItem(entry.name),
-				now - claim.since
-			)
-			claim = nil
-		end
+	claimSince[pick.key] = claimSince[pick.key] or now
+	if now - claimSince[pick.key] > HornRules.PICKUP_TIMEOUT then
+		Horn.FailRound(pick.key, "timeout", unit, entry.name, now)
 		return
 	end
-	claim = { key = pick.key, unit = unit, since = now, startDist = winnerDist or 0, tries = 0, tryAt = -999 }
+	if claim ~= nil and claim.key == pick.key and claim.unit == unit then
+		return
+	end
+	claim = { key = pick.key, unit = unit, startDist = winnerDist or 0, tries = 0, tryAt = -999 }
+end
+
+-- A pickup round that failed (the pick-up orders did nothing, or the claim outlasted PICKUP_TIMEOUT): the horn is left
+-- for IGNORE_FOR, and for the rest of the game after the second such round.
+function Horn.FailRound(key, why, unit, name, now)
+	failRounds[key] = (failRounds[key] or 0) + 1
+	claimSince[key] = nil
+	claim = nil
+	local givenUp = failRounds[key] >= 2
+	ignoreUntil[key] = givenUp and math.huge or now + HornRules.IGNORE_FOR
+	SkipLog(
+		why,
+		now,
+		"[SHy-ITEM] t=%.0f %s horn-pickup-skip why=%s name=%s rounds=%d left=%s",
+		now,
+		HeroName(unit),
+		why,
+		ShortItem(name),
+		failRounds[key],
+		givenUp and "game" or tostring(HornRules.IGNORE_FOR)
+	)
 end
 
 -- The team check, once a second (the first ally whose item think runs in that second does it).
-function Horn.TeamTick()
+local function TeamTick()
 	local now = DotaTime()
 	if now < scanAt then
 		return
@@ -237,7 +254,8 @@ function Horn.TeamTick()
 		killSeen = killTime
 	elseif killTime > killSeen then
 		killSeen = killTime
-		windowUntil, windowHorn = now + 60, false
+		-- A horn seen in the 30 s before the kill time rose (the rise can come late) counts for this window.
+		windowUntil, windowHorn = now + 60, now - lastHornAt <= 30
 	end
 	local moving = AnyMoving(members)
 	-- Ground.
@@ -252,11 +270,11 @@ function Horn.TeamTick()
 				ground[key] = entry
 			end
 			entry.item, entry.location, entry.lastAt, entry.owner = drop.item, drop.location, now, drop.ownerName
+			lastHornAt, windowHorn = now, true
 			-- A horn put down by our own backpack move is not a Tormentor drop.
 			local ownMove = moving ~= nil and GetUnitToLocationDistance(moving, drop.location) <= 400
 			if not entry.logged and not ownMove then
 				entry.logged = true
-				windowHorn = true
 				local nearest, nearestName = math.huge, "-"
 				for _, member in ipairs(members) do
 					if member:IsAlive() and member:IsBot() then
@@ -295,22 +313,24 @@ function Horn.TeamTick()
 		end
 	end
 	-- Inventories (humans too: the human took the horn in every game it was blown so far).
+	-- Any slot FindItemSlot gives (stash, neutral slot) is logged; only 0-8 count as held for the use rules.
 	for _, member in ipairs(members) do
-		local _, name, slot = HeldHorn(member)
 		local heroName = HeroName(member)
 		for _, hornName in ipairs({ HornRules.GREATER, HornRules.LESSER }) do
 			local key = heroName .. "|" .. hornName
-			if hornName == name then
+			local slot = member:FindItemSlot(hornName)
+			if slot ~= nil and slot >= 0 then
+				lastHornAt, windowHorn = now, true
 				if not heldLogged[key] then
 					heldLogged[key] = true
-					windowHorn = true
 					pcall(
 						print,
 						string.format(
-							"[SHy-ITEM] t=%.0f %s horn-seen where=inventory name=%s owner=%s slot=%d dist=0 pitDist=%.0f sinceKill=%s human=%s",
+							"[SHy-ITEM] t=%.0f %s horn-seen where=%s name=%s owner=%s slot=%d dist=0 pitDist=%.0f sinceKill=%s human=%s",
 							now,
 							heroName,
-							ShortItem(name),
+							slot <= 8 and "inventory" or "other-slot",
+							ShortItem(hornName),
 							heroName,
 							slot,
 							PitDist(member:GetLocation()),
@@ -324,33 +344,33 @@ function Horn.TeamTick()
 			end
 		end
 	end
-	-- The window's negative answer.
+	-- The window's answer: seen=no means no horn on the ground or in any ally's slots in the 60 s after the kill time
+	-- rose (that time also rises when the spot is seen empty), with the items on the ground near a Tormentor spot.
 	if windowUntil ~= nil and now >= windowUntil then
-		if not windowHorn then
-			local names = {}
-			for _, drop in ipairs(ForeignItems().DropList() or {}) do
-				if #names < 8 and PitDist(drop.location) <= 1500 then
-					names[#names + 1] = ShortItem(drop.name)
-				end
+		local names = {}
+		for _, drop in ipairs(ForeignItems().DropList() or {}) do
+			if #names < 8 and PitDist(drop.location) <= 1500 then
+				names[#names + 1] = ShortItem(drop.name)
 			end
-			pcall(
-				print,
-				string.format(
-					"[SHy-ITEM] t=%.0f %s horn-seen where=none sinceKill=%.0f drops=%s",
-					now,
-					HeroName(GetBot()),
-					now - killTime,
-					#names > 0 and table.concat(names, ",") or "-"
-				)
-			)
 		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s horn-window-end seen=%s sinceKill=%.0f drops=%s",
+				now,
+				HeroName(GetBot()),
+				windowHorn and "yes" or "no",
+				now - killTime,
+				#names > 0 and table.concat(names, ",") or "-"
+			)
+		)
 		windowUntil = nil
 	end
 	UpdateClaim(now, members)
 end
 
 -- Team roam's desire: this bot holds the claim on a horn that is still on the ground.
-function Horn.PickupDesire(bot)
+local function PickupDesire(bot)
 	if claim == nil or claim.unit ~= bot or not bot:IsAlive() then
 		return 0
 	end
@@ -365,8 +385,8 @@ function Horn.PickupDesire(bot)
 end
 
 -- Team roam's think: walk to the claimed horn and pick it up. True when an order was given.
-function Horn.TryPickup(bot)
-	if Horn.PickupDesire(bot) <= 0 then
+local function TryPickup(bot)
+	if PickupDesire(bot) <= 0 then
 		return false
 	end
 	local now = DotaTime()
@@ -380,17 +400,7 @@ function Horn.TryPickup(bot)
 		claim.tryAt = now
 		claim.tries = claim.tries + 1
 		if claim.tries > HornRules.PICKUP_TRIES then
-			ignoreUntil[claim.key] = now + HornRules.IGNORE_FOR
-			SkipLog(
-				"failed",
-				now,
-				"[SHy-ITEM] t=%.0f %s horn-pickup-skip why=failed name=%s tries=%d",
-				now,
-				HeroName(bot),
-				ShortItem(entry.name),
-				claim.tries - 1
-			)
-			claim = nil
+			Horn.FailRound(claim.key, "failed", bot, entry.name, now)
 			return false
 		end
 	end
@@ -612,7 +622,7 @@ end
 
 -- The holder's part, from the item think after its gates (ability_item_usage_generic.lua, Usage.HornOfBattle). True when
 -- it gave an order (the item think then gives no other one this tick).
-function Horn.HolderThink(bot)
+local function HolderThink(bot)
 	if bot == nil or not bot:IsAlive() or not bot:IsBot() then
 		return
 	end
@@ -687,7 +697,7 @@ function Horn.HolderThink(bot)
 			return
 		end
 		lane = lane or LANE_MID
-		episode = { why = why, lane = lane, tries = 0 }
+		episode = { why = why, lane = lane, tries = 0, held = held }
 		bot._hornEpisode = episode
 	end
 	local target = nil
@@ -713,7 +723,8 @@ function Horn.HolderThink(bot)
 		at = now,
 		why = why,
 		lane = lane,
-		held = held,
+		-- Held when the episode started: a retry or a cast after a move keeps the number the trigger saw.
+		held = episode.held or held,
 		try = episode.tries,
 		fully = fully,
 		cd = cd,
@@ -726,5 +737,29 @@ function Horn.HolderThink(bot)
 	end
 	return true
 end
+
+-- The entry points. An error is printed (10 s apart) instead of passing silently as "no horn", and never breaks the
+-- caller's think: [SHy-ERROR] t= <hero> horn <part>: <error>.
+local function Guarded(part, fn, fallback)
+	return function(...)
+		local ok, result = pcall(fn, ...)
+		if ok then
+			return result
+		end
+		local now = DotaTime()
+		if now >= errorLogAt then
+			errorLogAt = now + 10
+			pcall(
+				print,
+				string.format("[SHy-ERROR] t=%.0f %s horn %s: %s", now, HeroName(GetBot()), part, tostring(result))
+			)
+		end
+		return fallback
+	end
+end
+Horn.TeamTick = Guarded("team-tick", TeamTick, nil)
+Horn.PickupDesire = Guarded("pickup-desire", PickupDesire, 0)
+Horn.TryPickup = Guarded("pickup", TryPickup, false)
+Horn.HolderThink = Guarded("holder", HolderThink, false)
 
 return Horn

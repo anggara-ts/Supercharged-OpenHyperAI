@@ -120,3 +120,137 @@ T.test("horn: ground key rounds the location", function()
 	)
 	T.ok(R.GroundKey("item_horn_of_battle", 0, 0) ~= R.GroundKey("item_horn_of_battle_greater", 0, 0), "by name")
 end)
+
+-- bots/lib/systems/horn_of_battle.lua on the stub: the team check, the claim, the pickup and the holder's cast.
+local function hornSetup()
+	local bot = T.stub.reset({ time = 600 })
+	local Horn = require(GetScriptDirectory() .. "/lib/systems/horn_of_battle")
+	return bot, Horn
+end
+
+local function printedWith(word)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+local function countPrinted(word)
+	local count = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- A horn on the ground 50 from slot 1 (the stub's Radiant slot 1 stands at -4900,-4950).
+local function dropHorn()
+	local horn = T.stub.newAbility("item_horn_of_battle_greater", nil)
+	local at = T.stub.Vector(-4850, -4950, 0)
+	GetDroppedItemList = function()
+		return { { item = horn, location = at } }
+	end
+	return horn
+end
+
+-- A unit whose FindItemSlot reads its stub slots.
+local function realSlots(unit)
+	unit.FindItemSlot = function(self, name)
+		for slot = 0, 16 do
+			local item = self._items[slot]
+			if item ~= nil and item:GetName() == name then
+				return slot
+			end
+		end
+		return -1
+	end
+end
+
+T.test("horn: a horn on the ground is logged, claimed by the nearest bot and picked up", function()
+	local bot, Horn = hornSetup()
+	local horn = dropHorn()
+	Horn.TeamTick()
+	local seen = printedWith("horn-seen where=ground")
+	T.ok(seen, "the ground horn is logged")
+	T.ok(string.find(seen, "name=horn_of_battle_greater", 1, true), "with its name")
+	T.eq(Horn.PickupDesire(bot), 0.97, "slot 1 is nearest: team roam's desire")
+	T.eq(Horn.PickupDesire(T.stub.teams[bot._team][2]), 0, "the others leave it")
+	local picked = nil
+	bot.Action_PickUpItem = function(_, item)
+		picked = item
+	end
+	T.eq(Horn.TryPickup(bot), true, "an order")
+	T.eq(picked, horn, "the pick-up order names the horn")
+	T.ok(printedWith("horn-pickup hero="), "the pickup is logged")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
+
+T.test("horn: a human near the drop gets 5 s before the bots go", function()
+	local bot, Horn = hornSetup()
+	T.stub.teams[bot._team][2].IsBot = function()
+		return false
+	end
+	dropHorn()
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0, "the human's turn")
+	T.ok(printedWith("horn-pickup-skip why=human-wait"), "the wait is logged")
+	T.stub.time = T.stub.time + 5
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0.97, "then the nearest bot")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
+
+T.test("horn: a held horn is blown from the backpack at the 90 s deadline", function()
+	local bot, Horn = hornSetup()
+	realSlots(bot)
+	local horn = T.stub.newAbility("item_horn_of_battle_greater", bot)
+	bot._items[6] = horn
+	local cast = nil
+	bot.Action_UseAbility = function(_, item)
+		cast = item
+	end
+	Horn.TeamTick()
+	T.ok(printedWith("horn-seen where=inventory"), "the held horn is logged")
+	T.eq(Horn.HolderThink(bot), nil, "no push, no defence, not 90 s yet")
+	T.eq(cast, nil, "not blown")
+	T.stub.time = 690
+	T.eq(Horn.HolderThink(bot), true, "90 s held: an order")
+	T.eq(cast, horn, "the horn is blown")
+	bot._items[6] = nil
+	T.stub.time = 691.1
+	Horn.HolderThink(bot)
+	local line = printedWith("horn-cast why=deadline")
+	T.ok(line, "the cast is logged")
+	T.ok(string.find(line, "used=yes", 1, true), "it was used")
+	T.ok(string.find(line, "held=90", 1, true), "held 90 s")
+	T.ok(string.find(line, "slot=6", 1, true), "from the backpack")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
+
+T.test("horn: three backpack casts that did not take move the horn to a main slot", function()
+	local bot, Horn = hornSetup()
+	realSlots(bot)
+	local horn = T.stub.newAbility("item_horn_of_battle_greater", bot)
+	bot._items[6] = horn
+	local dropped = nil
+	bot.Action_DropItem = function(_, item)
+		dropped = item
+	end
+	Horn.HolderThink(bot)
+	T.stub.time = 690
+	for _ = 1, 3 do
+		T.eq(Horn.HolderThink(bot), true, "a cast")
+		T.stub.time = T.stub.time + 1.1
+		Horn.HolderThink(bot)
+		T.stub.time = T.stub.time + 1.1
+	end
+	T.eq(countPrinted("used=no"), 3, "three casts, none taken")
+	T.ok(string.find(printedWith("try=3"), "held=90", 1, true), "held stays the trigger's value on every try")
+	T.eq(Horn.HolderThink(bot), true, "the move gives an order")
+	T.eq(dropped, horn, "the horn is put down to be picked up into a main slot")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
