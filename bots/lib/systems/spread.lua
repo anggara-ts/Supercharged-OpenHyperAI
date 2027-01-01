@@ -38,6 +38,9 @@
 --   After a listed area spell lands with a hold-back follower (the hold on, or ended within END_RECENT; maintainer
 --   2026-12-28): AFTER_DECIDE later the follower leaves at once (bot._spreadLeaveUntil, read by mode_retreat_generic.lua)
 --   when most of the caught allies are dead or the enemy has more heroes alive, else it rejoins (SpreadRules.AfterCast).
+--   The Tormentor call (maintainer 2027-01-01): mode_assemble_with_humans_generic.lua waits while a push group of
+--   PUSH_MIN_GROUP or more is on (Spread.TormentorSkip, SpreadRules.PushCallSkip), and a human's Tormentor request
+--   leaves that group's pushers out with "Pushing <lane>" (human_orders.lua BotState, Spread.PushGroupBusy).
 --   mode_roshan_generic.lua's group fit (#87's branch): Spread.RoshanHeld names the member the Roshan hold-back would
 --   keep out, and SpreadRules.SplitHeld counts it with its spell damage only.
 -- Nothing else changes while a bot walks into a fight, hits something, or is in another mode.
@@ -847,6 +850,22 @@ TickTeam = function(state, now)
 			end
 		end
 	end
+	-- The push group the Tormentor call waits for (SpreadRules.PushCallGroup; Spread.TormentorSkip reads it).
+	local callGroup = SpreadRules.PushCallGroup(groups)
+	if callGroup ~= nil then
+		local ids, first = {}, callGroup.members[1]
+		for _, wait in ipairs(callGroup.members) do
+			ids[wait.id] = true
+		end
+		state.pushCall = {
+			at = now,
+			ids = ids,
+			n = callGroup.size,
+			lane = first ~= nil and first.lane or nil,
+			sx = first ~= nil and first.sx or nil,
+			sy = first ~= nil and first.sy or nil,
+		}
+	end
 	-- The largest group that is big enough for its kind (a push of 3 does not hide a defend wait of 3), else the largest.
 	local biggest, biggestFits = nil, false
 	for _, group in ipairs(groups) do
@@ -1453,6 +1472,89 @@ function Spread.PushHold(bot, lane, buildingLoc)
 		NoteAsk(state, id, false, "no-slot")
 	end
 	return nil
+end
+
+-- Lane names for the Tormentor skip line and the human-order state (Spread.PushGroupBusy).
+Spread.LANE_NAMES = { [LANE_TOP or 1] = "top", [LANE_MID or 2] = "mid", [LANE_BOT or 3] = "bot" }
+
+-- The enemy tower or barracks at (x, y) (a push wait's spot is the building's location), for the skip line only.
+local function BuildingAt(x, y)
+	local best, bestDist = nil, 300
+	for _, building in pairs(GetUnitList(UNIT_LIST_ENEMY_BUILDINGS) or {}) do
+		if building ~= nil and not building:IsNull() then
+			local loc = building:GetLocation()
+			local dist = math.sqrt((loc.x - x) ^ 2 + (loc.y - y) ^ 2)
+			if dist < bestDist then
+				best, bestDist = building, dist
+			end
+		end
+	end
+	if best == nil then
+		return string.format("%.0f,%.0f", x, y)
+	end
+	return (string.gsub(best:GetUnitName(), "npc_dota_", ""))
+end
+
+-- The Tormentor call waits while the team has a push group of PUSH_MIN_GROUP or more (SpreadRules.PushCallSkip;
+-- maintainer 2027-01-01 on #518). mode_assemble_with_humans_generic.lua GetDesireHelper asks it every frame before the
+-- call's scout and take: true means no Tormentor desire this frame. A table read: the team pass writes the group once
+-- a second (state.pushCall, TickTeam). callDue: the Tormentor is up by the clock or the call is on (the line prints
+-- only then). Logs once per wait per bot while the call is due:
+--   [SHy-TORMENTOR] t= <hero> skip why=push-group n= building= lane= in=yes|no (one of the pushers) state=on|off
+-- and when that wait ends: [SHy-TORMENTOR] t= <hero> skip-end why=push-group secs= state=on|off
+function Spread.TormentorSkip(bot, callDue)
+	local now = DotaTime()
+	local rec = State(GetTeam()).pushCall
+	local skip, member = SpreadRules.PushCallSkip(rec, bot:GetPlayerID(), now)
+	if not skip then
+		if bot._tormentorPushSkipAt ~= nil then
+			if bot._tormentorPushSkipLogged then
+				pcall(
+					print,
+					string.format(
+						"[SHy-TORMENTOR] t=%.0f %s skip-end why=push-group secs=%.0f state=%s",
+						now,
+						ShortName(bot),
+						now - bot._tormentorPushSkipAt,
+						bot.tormentor_state == true and "on" or "off"
+					)
+				)
+			end
+			bot._tormentorPushSkipAt, bot._tormentorPushSkipLogged = nil, nil
+		end
+		return false
+	end
+	bot._tormentorPushSkipAt = bot._tormentorPushSkipAt or now
+	if callDue and not bot._tormentorPushSkipLogged then
+		bot._tormentorPushSkipLogged = true
+		local okName, building = pcall(BuildingAt, rec.sx or 0, rec.sy or 0)
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s skip why=push-group n=%d building=%s lane=%s in=%s state=%s",
+				now,
+				ShortName(bot),
+				rec.n or 0,
+				okName and tostring(building) or "-",
+				Spread.LANE_NAMES[rec.lane or -1] or tostring(rec.lane),
+				member and "yes" or "no",
+				bot.tormentor_state == true and "on" or "off"
+			)
+		)
+	end
+	return true
+end
+
+-- A human's Tormentor request (human_orders.lua BotState): "pushgroup-<lane>" for a pusher of the group the call waits
+-- for (SpreadRules.PushGroupBusy), else nil.
+function Spread.PushGroupBusy(unit)
+	local rec = State(GetTeam()).pushCall
+	return SpreadRules.PushGroupBusy(
+		rec,
+		unit:GetPlayerID(),
+		DotaTime(),
+		rec ~= nil and Spread.LANE_NAMES[rec.lane or -1] or nil
+	)
 end
 
 -- The [SHy-DEATH] tag for a death at diedAt with the last snapshot snap ({ x =, y = }): " aoe=<spell> caught=<n>

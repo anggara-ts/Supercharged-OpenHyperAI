@@ -3486,3 +3486,34 @@ T.test("human orders: defend first counts a pushing group seen 7 s ago", functio
 	T.ok(R.DEFEND_FIRST_SEEN > 7, "a group seen 7 s ago still counts")
 	T.ok(R.DEFEND_FIRST_SEEN <= 10, "not an old sighting")
 end)
+
+-- Maintainer 2027-01-01 on #518: "a bot standing in a push group of 4 or more at an enemy building skips the Tormentor
+-- call until the push finishes or breaks". A human's Tormentor request leaves that group's pushers out and one says
+-- "Pushing <lane>"; a pusher outside such a group still goes (a Tormentor call needs the team).
+T.test("human orders: a Tormentor request skips a push group of 4+ (#518, 2027-01-01)", function()
+	local R = rules()
+	local state = R.BotState({ alive = true, hp = 0.9, pushGroup = "pushgroup-top", busy = "push-top" })
+	T.eq(state, "busy:pushgroup-top", "the push group comes before the mode's busy read")
+	T.eq(R.BotState({ alive = true, hp = 0.9, pushGroup = "pushgroup-top" }), "busy:pushgroup-top", "at push 0.28 too")
+	T.eq(R.BotState({ alive = true, hp = 0.9, retreating = true, pushGroup = "pushgroup-top" }), "retreat", "retreat")
+	T.eq(R.BotState({ alive = true, hp = 0.9, inFight = true, pushGroup = "pushgroup-top" }), state, "at the tower")
+	T.eq(R.Answer("tormentor", state), "ignore", "a Tormentor request: stays in the push")
+	T.eq(R.Answer("tormentor", "busy:push-top"), "obey", "a pusher outside such a group still goes")
+	T.eq(R.Answer("danger", state), "obey", "an X-ping still backs him off")
+	T.eq(R.IsPushGroupState(state), true, "the push-group state")
+	T.eq(R.IsPushGroupState("busy:push-top"), false, "a plain push")
+	T.eq(R.IsDefendState(state), false, "not a tower defence")
+	T.eq(R.BusyKey(state), "busy-push", "its line is the push's")
+	T.eq(R.RefuserKey(state, "ignore", "push-top"), "busy-push", "the refuser's key")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("en", R.BusyKey(state), "Leshrac", nil, { lane = "top" }), "Pushing top", "Pushing top")
+	-- Four pushers in the group and one free bot: the request gets one.
+	local cands = {}
+	for i = 1, 4 do
+		cands[i] = { id = i, dist = 9000, state = state, core = i <= 2 }
+	end
+	cands[5] = { id = 5, dist = 6000, state = "ok" }
+	local obey = R.PickResponders("tormentor", cands, R.Need("tormentor", {}), { tier = "ask" })
+	T.eq(#obey, 1, "only the free bot")
+	T.eq(obey[1], 5, "the free bot")
+end)

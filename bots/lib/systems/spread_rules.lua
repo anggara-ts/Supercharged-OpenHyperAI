@@ -131,6 +131,51 @@ function SpreadRules.PushWait(dist, follower)
 	return dist <= SpreadRules.PUSH_START + (follower and SpreadRules.HOLD_MAX + SpreadRules.PUSH_SLACK or 0)
 end
 
+-- The Tormentor call waits for a push group (maintainer 2027-01-01 on #518: "a bot standing in a push group of 4 or
+-- more at an enemy building skips the Tormentor call until the push finishes or breaks"). Headless 347 t=2025: the
+-- call took all four pushers from under Dire's top T2 (the push-hold-tick read n=4 one second before), they came back
+-- 4 s later and Echo Slam caught three. The group is the spread pass's push group (PushSpan + PushSize) of
+-- PUSH_MIN_GROUP or more. While one is on, the whole team's call waits: at most one hero is left outside a group of
+-- 4 and the call needs three (TormentorRules.GatherShort), so an outsider going alone only ends in a declined give-up
+-- and its 90 s retry (347 t=2032, Magnus). The end holds PUSH_CALL_GRACE seconds: a pusher's wait drops for a moment
+-- (347 t=2014-2016, Io push > evasive > push) and a pass reads the group short. 3 s is a choice (three passes).
+SpreadRules.PUSH_CALL_GRACE = 3
+
+-- The push group the Tormentor call waits for: the largest push group of this pass with PUSH_MIN_GROUP or more
+-- (groups: SpreadRules.Groups' answer with each group's size set), or nil.
+function SpreadRules.PushCallGroup(groups)
+	local best = nil
+	for _, group in ipairs(groups or {}) do
+		if
+			group.kind == "push"
+			and (group.size or 0) >= SpreadRules.PUSH_MIN_GROUP
+			and (best == nil or group.size > best.size)
+		then
+			best = group
+		end
+	end
+	return best
+end
+
+-- Does the Tormentor call wait now? rec: the team's last PushCallGroup read { at =, ids = { [playerId] = true } } or
+-- nil. Returns whether it waits, and whether bot `id` was one of that group's pushers.
+function SpreadRules.PushCallSkip(rec, id, now)
+	if rec == nil or rec.at == nil or now < rec.at or now - rec.at > SpreadRules.PUSH_CALL_GRACE then
+		return false, false
+	end
+	return true, rec.ids ~= nil and rec.ids[id] == true
+end
+
+-- The human-order state of a bot in that push group for a Tormentor request (human_order_rules.lua Rules.BotState):
+-- "pushgroup-<lane>" (the reply says "Pushing <lane>"), or nil when the call does not wait or the bot is not a pusher.
+function SpreadRules.PushGroupBusy(rec, id, now, laneName)
+	local skip, member = SpreadRules.PushCallSkip(rec, id, now)
+	if not skip or not member then
+		return nil
+	end
+	return "pushgroup-" .. (laneName or "lane")
+end
+
 -- The pushers that are with the push group: points { id =, d = (distance to the building) }; the follower (followerId)
 -- always, the others within PUSH_NEAR of the leading one (the smallest d without the follower). Returns the kept points
 -- and the leading d (nil: only the follower).

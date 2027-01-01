@@ -442,8 +442,19 @@ local function BusyMode(member, wantMode)
 	return name
 end
 
-local function BotState(member, wantMode)
+-- The spread pass's push group (spread.lua; lazy, read only for a Tormentor request).
+local Spread = nil
+
+-- tormentor: the state is for a Tormentor request (wantMode is the Tormentor mode, or the order's rejoin check): a bot
+-- in the push group of 4+ the bots' own Tormentor call waits for is busy with it (Spread.PushGroupBusy; maintainer
+-- 2027-01-01 on #518) and stays out with "Pushing <lane>".
+local function BotState(member, wantMode, tormentor)
 	local alive = member:IsAlive()
+	local pushGroup = nil
+	if alive and (tormentor or (wantMode ~= nil and wantMode == BOT_MODE_ASSEMBLE_WITH_HUMANS)) then
+		Spread = Spread or require(GetScriptDirectory() .. "/lib/systems/spread")
+		pushGroup = Spread.PushGroupBusy(member)
+	end
 	local inFight, losing = false, false
 	if alive then
 		inFight, losing = InFight(member)
@@ -463,6 +474,7 @@ local function BotState(member, wantMode)
 		inFight = inFight,
 		losing = losing,
 		holdingBase = holdingBase,
+		pushGroup = pushGroup,
 		busy = alive and BusyMode(member, wantMode) or nil,
 	})
 end
@@ -1636,7 +1648,7 @@ local function KeepTormentor(order, tickBot)
 			if order.tier ~= "ask" then
 				joins = Rules.ForceRejoin(entry.why, ForceFacts(member))
 			elseif entry.why ~= "retreat" or now - entry.leftAt >= Rules.TORMENTOR_RETREAT_GAP then
-				joins = Rules.Answer("tormentor", BotState(member)) == "obey"
+				joins = Rules.Answer("tormentor", BotState(member, nil, true)) == "obey"
 					and (entry.why ~= "low-hp" or Fu.GetHP(member) >= Rules.FORCE_REJOIN_HP)
 			end
 			-- Back after low HP or a retreat: the power check again, as for a new order (RejoinPower). Too weak: the

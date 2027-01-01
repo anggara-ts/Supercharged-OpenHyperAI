@@ -1554,3 +1554,85 @@ T.test("after-cast leave: no leave without a set leave time (pre-horn DotaTime i
 	)
 	T.ok(string.find(src, "_spreadLeaveUntil or -1", 1, true) == nil, "no -1 default")
 end)
+
+-- Maintainer 2027-01-01 on #518: "a bot standing in a push group of 4 or more at an enemy building skips the Tormentor
+-- call until the push finishes or breaks". Headless 347 t=2025: the call took the four pushers from under the T2.
+T.test("Tormentor call: waits for a push group of 4+, PUSH_CALL_GRACE after it ends (#518, 2027-01-01)", function()
+	local R = rules()
+	T.eq(R.PushCallGroup({ { kind = "push", size = 3 }, { kind = "defend", size = 5 } }), nil, "a push of 3: none")
+	local four = { kind = "push", size = 4 }
+	local five = { kind = "push", size = 5 }
+	T.eq(R.PushCallGroup({ four, { kind = "defend", size = 5 }, five }), five, "the largest push group of 4+")
+	T.eq(R.PushCallGroup(nil), nil, "no groups")
+	local rec = { at = 2024, ids = { [3] = true } }
+	local skip, member = R.PushCallSkip(rec, 3, 2024)
+	T.eq(skip, true, "a pusher of it: waits")
+	T.eq(member, true, "a pusher of it")
+	skip, member = R.PushCallSkip(rec, 4, 2025)
+	T.eq(skip, true, "the team's call waits, an outsider's too")
+	T.eq(member, false, "not a pusher")
+	T.eq(R.PushCallSkip(rec, 3, 2024 + R.PUSH_CALL_GRACE), true, "within the grace")
+	T.eq(R.PushCallSkip(rec, 3, 2024 + R.PUSH_CALL_GRACE + 0.1), false, "past the grace: the call may take him")
+	T.eq(R.PushCallSkip(nil, 3, 2024), false, "no push group")
+	T.eq(R.PushCallSkip(rec, 3, 2023), false, "a read from the future (a test reset): none")
+	T.eq(R.PushGroupBusy(rec, 3, 2025, "top"), "pushgroup-top", "a pusher's human-order state")
+	T.eq(R.PushGroupBusy(rec, 4, 2025, "top"), nil, "an outsider is not busy with it")
+	T.eq(R.PushGroupBusy(rec, 3, 2030, "top"), nil, "the push is over")
+end)
+
+T.test("Tormentor call: the spread pass's push group holds the call; skip and skip-end lines (#518)", function()
+	local g = pushGame({ unseen = true, pushers = 4 })
+	g.bots[5]._loc = Vector(-6000, 0, 0)
+	g.push()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.Spread.TormentorSkip(g.bots[1], false), true, "a pusher: the call waits")
+	T.eq(g.printed("[SHy-TORMENTOR]", "skip why=push-group"), 0, "no line while the Tormentor is not due")
+	T.eq(g.Spread.TormentorSkip(g.bots[1], true), true, "still waits")
+	T.eq(
+		g.printed("[SHy-TORMENTOR]", "skip why=push-group", "n=4", "lane=mid", "in=yes", "building=1500,0"),
+		1,
+		"the skip line once the call is due"
+	)
+	g.Spread.TormentorSkip(g.bots[1], true)
+	T.eq(g.printed("[SHy-TORMENTOR]", "skip why=push-group"), 1, "once per wait")
+	T.eq(g.Spread.TormentorSkip(g.bots[5], true), true, "the farmer far away: the team's call waits too")
+	T.eq(g.printed("[SHy-TORMENTOR]", "skip why=push-group", "in=no"), 1, "his line says he is not a pusher")
+	T.eq(g.Spread.PushGroupBusy(g.bots[2]), "pushgroup-mid", "a pusher's human-order state")
+	T.eq(g.Spread.PushGroupBusy(g.bots[5]), nil, "the farmer's: none")
+	-- The push breaks: the pushers leave push mode (no wait), one pass reads no group, and the grace runs out.
+	T.stub.time = T.stub.time + 2
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.Spread.TormentorSkip(g.bots[1], true), true, "2 s after the last group: still the grace")
+	T.stub.time = T.stub.time + 2
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.Spread.TormentorSkip(g.bots[1], true), false, "past the grace: the call may take him")
+	T.eq(g.printed("[SHy-TORMENTOR]", "skip-end why=push-group", "secs=4"), 1, "the end line")
+	T.eq(g.Spread.TormentorSkip(g.bots[1], true), false, "stays off")
+	T.eq(g.printed("[SHy-TORMENTOR]", "skip-end"), 1, "one end line")
+	g.restore()
+	-- A push of 3 with nobody beside them does not hold the call.
+	local three = pushGame({ unseen = true, pushers = 3 })
+	for _, unit in ipairs({ three.bots[4], three.bots[5] }) do
+		unit._loc = Vector(-6000, 0, 0)
+	end
+	three.push()
+	three.Spread.Tick(three.bots[1])
+	T.eq(three.Spread.TormentorSkip(three.bots[1], true), false, "three pushers: the call goes on")
+	three.restore()
+end)
+
+T.test("Tormentor call: the mode waits before its scout and take, the human order reads the group (#518)", function()
+	local mode = T.read("bots/mode_assemble_with_humans_generic.lua")
+	local stay = string.find(mode, "X.Rules.StayWhy(", 1, true)
+	local gate = string.find(mode, "X.Spread.TormentorSkip(", 1, true)
+	local scout = string.find(mode, '"scout_go"', 1, true)
+	T.ok(stay ~= nil and gate ~= nil and scout ~= nil, "the stay gates, the push-group gate and the scout")
+	T.ok(stay < gate and gate < scout, "after the stay gates, before the scout and the take")
+	local orders = T.read("bots/lib/systems/human_orders.lua")
+	T.ok(string.find(orders, "Spread.PushGroupBusy(member)", 1, true) ~= nil, "the request's state reads the group")
+	T.ok(
+		string.find(orders, 'Rules.Answer("tormentor", BotState(member, nil, true))', 1, true) ~= nil,
+		"the order's rejoin reads it too"
+	)
+end)
