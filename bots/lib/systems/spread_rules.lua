@@ -41,13 +41,15 @@ SpreadRules.HOLD_MIN_GROUP = 3
 -- A push group needs at least this many pushers (maintainer plan 2026-12-27 for #518: "a group of 4 or more of ours
 -- pushes a building"); a push of 3 is unchanged.
 SpreadRules.PUSH_MIN_GROUP = 4
--- A bot in push mode reports a push wait at the lane's target building from this far (maintainer 2026-12-28 on #518:
--- "i accept the defaults with fable addition"): Blink's blink_range 1200 (items.txt item_blink) + Echo Slam's
+-- A bot in push mode reports a push wait at the lane's target building from this far. First 2800 (maintainer 2026-12-28
+-- on #518: "i accept the defaults with fable addition"): Blink's blink_range 1200 (items.txt item_blink) + Echo Slam's
 -- echo_slam_damage_range 700 (npc_dota_hero_earthshaker.txt) + the 900 of HOLD_MAX, so the follower is back before the
--- pushers are in a Blink and a Slam of the building. Games 261-305: 9 of the 10 push casts with out=no came 0-2 s after
--- the hold started (then from 1600), and in game 271 the pushers were 3010 from the T2 five seconds before. Move it to
--- about 3200 if fewer than 80% of the push area-cast lines read settled=yes.
-SpreadRules.PUSH_START = 2800
+-- pushers are in a Blink and a Slam of the building (games 261-305: 9 of the 10 push casts with out=no came 0-2 s after
+-- the hold started, then from 1600; game 271: the pushers 3010 from the T2 five seconds before). The same decision set
+-- the check: move it to about 3200 if fewer than 80% of the push area-cast lines read settled=yes. Headless games
+-- 345-349: 3 of 9 read settled=yes, and 5 of the 6 settled=no came under 2 s into the hold (short= 688-1368), so 3200
+-- since then: the hold starts about 400 earlier, a bit over a second of walking.
+SpreadRules.PUSH_START = 3200
 -- The push group: a pusher further than PUSH_NEAR behind the leading pusher (by distance to the building) is not with
 -- the group (PushSpan): from PUSH_START the pushers walk up strung out along the lane.
 SpreadRules.PUSH_NEAR = 1600

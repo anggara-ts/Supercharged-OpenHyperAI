@@ -913,14 +913,15 @@ T.test("push hold-back rules: group size, centre, wait range, cast reach (#518)"
 	T.eq(R.MinGroup("push"), 4, "a push needs 4")
 	T.eq(R.MinGroup("defend"), 3, "a defend wait needs 3")
 	T.eq(R.MinGroup(nil), 3, "no kind: 3")
-	-- Maintainer 2026-12-28: from 2800 (Blink 1200 + Echo Slam 700 + 900). Game 271: the pushers 3010 from the T2 five
-	-- seconds before the slam.
-	T.eq(R.PUSH_START, 1200 + 700 + 900, "blink_range + echo_slam_damage_range + HOLD_MAX")
+	-- Maintainer 2026-12-28: from 2800 (Blink 1200 + Echo Slam 700 + 900), about 3200 if under 80% of the push casts read
+	-- settled=yes. Headless 345-349: 3 of 9, so 3200. Game 271: the pushers 3010 from the T2 five seconds before the slam.
+	T.eq(R.PUSH_START, 1200 + 700 + 900 + 400, "blink_range + echo_slam_damage_range + HOLD_MAX, 400 earlier")
 	T.ok(R.PushWait(1500, false), "a pusher 1500 from the building reports")
 	T.ok(R.PushWait(2700, false), "2700 away: a pusher walking up reports")
-	T.ok(not R.PushWait(3010, false), "game 271's 3010: not yet")
-	T.ok(R.PushWait(3900, true), "the follower behind the last pusher still reports")
-	T.ok(not R.PushWait(4100, true), "past 2800 + 900 + 300: not even the follower")
+	T.ok(R.PushWait(3010, false), "game 271's 3010: reports since 3200")
+	T.ok(not R.PushWait(3300, false), "3300 away: not yet")
+	T.ok(R.PushWait(4300, true), "the follower behind the last pusher still reports")
+	T.ok(not R.PushWait(4500, true), "past 3200 + 900 + 300: not even the follower")
 	T.ok(not R.PushWait(nil, true), "no distance: no wait")
 	-- The group: pushers within 1600 of the leading one (the follower always).
 	local span = R.PushSpan(
@@ -1070,8 +1071,8 @@ T.test("spread pass: the push-hold-tick line counts the follower's PushHold asks
 	g.push()
 	g.Spread.Tick(g.bots[1])
 	T.eq(g.printed("[SHy-SPREAD]", "push-hold-tick", "asks=1", "spots=1", "why=-", "slot=yes"), 1, "asked and got it")
-	-- Too far from the building to keep its wait: the ask returns none (why=far).
-	g.bots[5]._loc = Vector(-3000, 100, 0)
+	-- Too far from the building to keep its wait (5000, past 3200 + 900 + 300): the ask returns none (why=far).
+	g.bots[5]._loc = Vector(-3500, 100, 0)
 	T.stub.time = T.stub.time + 1
 	g.push()
 	g.Spread.Tick(g.bots[1])
@@ -1268,10 +1269,11 @@ T.test("spread pass: Reverse Polarity on a push hold: the follower is out, the h
 	g.restore()
 end)
 
-T.test("spread pass: a push walking up from 2800 holds the pos 5 behind the last pusher (#518, 2026-12-28)", function()
+T.test("spread pass: a push walking up from 3200 holds the pos 5 behind the last pusher (#518, 2026-12-28)", function()
 	local g = pushGame({ unseen = true })
-	-- Strung out along the lane, 2200-2700 from the building (1600 started no hold here).
-	g.building = Vector(3300, 0, 0)
+	-- Strung out along the lane, 2600-3100 from the building (1600 started no hold here; 2800 not all of them, headless
+	-- 345-349 moved the start to 3200).
+	g.building = Vector(3700, 0, 0)
 	for i, x in ipairs({ 1100, 900, 700, 600, 800 }) do
 		g.bots[i]._loc = Vector(x, 0, 0)
 	end
@@ -1282,14 +1284,14 @@ T.test("spread pass: a push walking up from 2800 holds the pos 5 behind the last
 	local spots = g.push()
 	-- The other four's centre is x = 825, the last of them at 600: 900 behind it, not behind the centre (-75).
 	T.near(spots[5].x, -300, 1e-6, "900 behind the last pusher")
-	-- At its spot (3600 from the building) it keeps its wait: no why=left.
+	-- At its spot (4000 from the building, within 3200 + 900 + 300) it keeps its wait: no why=left.
 	g.bots[5]._loc = Vector(spots[5].x, 0, 0)
 	for _ = 1, 4 do
 		T.stub.time = T.stub.time + 1
 		g.push()
 		g.Spread.Tick(g.bots[1])
 	end
-	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "no end at 3600 (no why=left)")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end"), 0, "no end at 4000 (no why=left)")
 	-- A slam on the line: the follower is out, and short= reads it at its distance.
 	g.Spread.OnCast({
 		spell = "earthshaker_echo_slam",
