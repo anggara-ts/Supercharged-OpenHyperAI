@@ -892,7 +892,7 @@ function X.ConsiderFrogstomp(onceShown)
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > manaThreshold
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "roshan", 1

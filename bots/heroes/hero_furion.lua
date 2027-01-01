@@ -628,7 +628,7 @@ function X.ConsiderSproutCall()
 			return BOT_ACTION_DESIRE_HIGH, bot, bot:GetLocation()
 		end
 	end
-	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and isAttacking then
+	if Fu.IsDoingRoshan(bot) and Fu.IsRoshan(botTarget) and Fu.IsHittingRoshan(bot) then
 		return BOT_ACTION_DESIRE_HIGH, bot, bot:GetLocation()
 	end
 	if Fu.IsDoingTormentor(bot) and Fu.IsTormentor(botTarget) and isAttacking then

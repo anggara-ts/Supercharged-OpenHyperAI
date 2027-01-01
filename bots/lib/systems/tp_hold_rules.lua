@@ -539,6 +539,13 @@ TpHoldRules.DIES_HOLD = 3
 function TpHoldRules.DiesHeld(now, untilAt)
 	return untilAt ~= nil and now ~= nil and now < untilAt
 end
+-- Which skips start that hold: dies, burst and (#591, headless game 308 t=2164) roshan. Techies, 194 from Roshan,
+-- got `tp-skip why=roshan ... rate=85 roshanOnBot=false`; within the same second the loss rate read 0 between two
+-- hits, FountainTpHit let the TP go (`tpscroll why=撤退:1`) and he died in the channel at t=2166.
+TpHoldRules.SKIP_HOLDS = { dies = true, burst = true, roshan = true }
+function TpHoldRules.SkipHolds(why)
+	return TpHoldRules.SKIP_HOLDS[why] == true
+end
 
 -- A laning-stage retreat TP from a single enemy hero walks to our tower instead (game 184 fix): before 10:00 six
 -- retreat TPs to the fountain (game 183: three), each 60-90s out of the lane; Sniper's at 3:07 (`tpscroll why=撤退:2

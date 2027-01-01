@@ -398,7 +398,7 @@ function X.ConsiderBreatheFire()
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and not botTarget:HasModifier("modifier_dragonknight_breathefire_reduction")
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > manaThresholdAll
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -572,7 +572,7 @@ function X.ConsiderDragonTail()
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and not botTarget:HasModifier("modifier_dragonknight_breathefire_reduction")
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > 0.4
 			and manaAfter > manaThreshold
 		then
@@ -650,7 +650,7 @@ function X.ConsiderFireball()
 			and Fu.GetHP(botTarget) > 0.4
 			and not Fu.IsDisabled(botTarget)
 			and not botTarget:HasModifier("modifier_dragonknight_breathefire_reduction")
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > 0.5
 			and manaAfter > manaThreshold
 		then
@@ -721,7 +721,7 @@ function X.ConsiderElderDragonForm()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, 600)
 			and Fu.GetHP(botTarget) > 0.4
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end

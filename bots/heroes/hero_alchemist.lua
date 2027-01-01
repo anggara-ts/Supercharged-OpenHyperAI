@@ -1214,7 +1214,7 @@ function X.ConsiderAcidSpray()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "roshan", 1
 		end
@@ -2202,7 +2202,7 @@ function X.ConsiderChemicalRage()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and (Fu.IsModeTurbo() and DotaTime() < 15 * 60 or DotaTime() < 30 * 60)
 		then
 			return BOT_ACTION_DESIRE_HIGH

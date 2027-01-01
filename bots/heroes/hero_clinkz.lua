@@ -1229,7 +1229,7 @@ function X.ConsiderStrafe()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, attackRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end
@@ -1557,7 +1557,7 @@ function X.ConsiderSearingArrows()
 	if Fu.IsDoingRoshan(bot) then
 		if Fu.IsRoshan(botTarget) and Fu.CanBeAttacked(botTarget) and Fu.IsInRange(bot, botTarget, attackRange) then
 			if manaAfter > manaThreshold + 0.15 then
-				if not isAutoCastOn and isAttacking then
+				if not isAutoCastOn and Fu.IsHittingRoshan(bot) then
 					searingArrowsAbility:ToggleAutoCast()
 				end
 				return BOT_ACTION_DESIRE_NONE
@@ -1665,7 +1665,7 @@ function X.ConsiderBurningBarrage()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

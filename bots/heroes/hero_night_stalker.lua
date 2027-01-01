@@ -282,7 +282,7 @@ function X.ConsiderVoid()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -401,7 +401,7 @@ function X.ConsiderCripplingFear()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			why = "roshan"
 		end

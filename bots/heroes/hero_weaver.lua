@@ -497,7 +497,7 @@ function X.ConsiderTheSwarm()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

@@ -352,7 +352,7 @@ function X.ConsiderPoisonAttack()
 	-- Roshan / Tormentor: within attack range + 100 (Viper's base attack range is 575, Valve datafeed hero_id 47; the
 	-- old 500 was under it, so a hit from full range read as out of range).
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and Fu.IsHittingRoshan(bot) then
 			if X.SetPoisonAutocastByMana("roshan", mpRatio) then
 				return BOT_ACTION_DESIRE_HIGH, nil
 			end
@@ -488,7 +488,7 @@ function X.ConsiderNetherToxin()
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not botTarget:IsMagicImmune()
 			and not botTarget:HasModifier("modifier_viper_nethertoxin")
 		then

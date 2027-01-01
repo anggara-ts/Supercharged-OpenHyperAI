@@ -298,7 +298,7 @@ function X.ConsiderMistCoil()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and manaAfter > 0.5
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
@@ -365,7 +365,12 @@ function X.ConsiderAphoticShield()
 				end
 			end
 			if Fu.IsDoingRoshan(bot) then
-				if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 800) and isAttacking and allyHp < 0.5 then
+				if
+					Fu.IsRoshan(botTarget)
+					and Fu.IsInRange(bot, botTarget, 800)
+					and Fu.IsHittingRoshan(bot)
+					and allyHp < 0.5
+				then
 					return BOT_ACTION_DESIRE_HIGH, allyHero
 				end
 			end

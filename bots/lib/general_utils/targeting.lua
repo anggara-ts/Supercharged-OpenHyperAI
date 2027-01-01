@@ -57,6 +57,11 @@ local function installTargeting(Fu)
 		if target ~= nil and target:GetTeam() == unit:GetTeam() and (target:IsHero() or target:IsBuilding()) then
 			target = nil
 		end
+		-- Stepped out of Roshan's hits in a take (Fu.IsSteppedOutOfRoshan, #591): no attack target while it walks out,
+		-- so the hero files' Roshan spell rules (Fu.IsRoshan(botTarget)) still see him.
+		if target == nil and unit:GetTeam() == GetBot():GetTeam() and Fu.IsSteppedOutOfRoshan(unit) then
+			target = Fu.Utils.GameStates.roshHandle
+		end
 		return target
 	end
 	function Fu.GetMostHpUnit(units)

@@ -502,7 +502,7 @@ function X.ConsiderImpale()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 			and not Fu.IsDisabled(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()

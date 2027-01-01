@@ -682,7 +682,7 @@ function X.ConsiderOpenWounds()
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.GetHP(botTarget) > 0.2
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and hpRatio < 0.5
 			and (manaAfter > manaThreshold or hpRatio < 0.2)
 		then

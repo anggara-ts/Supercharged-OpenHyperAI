@@ -756,7 +756,7 @@ function X.ConsiderFireSpirits()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.GetHP(botTarget) > 0.25
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and hpAfterCast > 0.6
 			and not botTarget:HasModifier("modifier_phoenix_fire_spirit_burn")
 		then
@@ -958,7 +958,7 @@ function X.ConsiderFireSpiritsLaunch()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.GetHP(botTarget) > 0.25
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			local travelTime = GetUnitToUnitDistance(bot, botTarget) / spiritSpeed
 			if

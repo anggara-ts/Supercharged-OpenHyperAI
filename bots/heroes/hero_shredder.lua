@@ -268,7 +268,7 @@ function X.ConsiderWhirlingDeath()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
 			and Fu.GetHP(botTarget) > 0.25
-			and Fu.IsAttacking(bot)
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end

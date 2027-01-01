@@ -261,7 +261,7 @@ function X.ConsiderQ()
 			and not Fu.IsDisabled(botTarget)
 			and not botTarget:IsDisarmed()
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH
 		end
@@ -403,7 +403,7 @@ function X.ConsiderW()
 			Fu.IsRoshan(botTarget)
 			and not Fu.IsDisabled(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not botTarget:HasModifier("modifier_axe_battle_hunger_self")
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget

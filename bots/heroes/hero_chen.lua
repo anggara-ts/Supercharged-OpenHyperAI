@@ -229,7 +229,7 @@ function X.ConsiderPenitence()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and nearbyAllies ~= nil
 			and #nearbyAllies >= 1
 			and Fu.GetHeroCountAttackingTarget(nearbyAllies, botTarget) >= 2
@@ -345,7 +345,7 @@ function X.ConsiderDivineFavor()
 		if
 			(Fu.IsRoshan(botTarget) or Fu.IsTormentor(botTarget))
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			local weakestUnit = Fu.GetAttackableWeakestUnit(bot, castRange, true, false)
 			if weakestUnit ~= nil then

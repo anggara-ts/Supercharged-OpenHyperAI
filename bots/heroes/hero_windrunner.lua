@@ -504,7 +504,7 @@ function X.ConsiderPowershot()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -572,7 +572,11 @@ function X.ConsiderWindrun()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, bot:GetAttackRange()) and isAttacking then
+		if
+			Fu.IsRoshan(botTarget)
+			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
+			and Fu.IsHittingRoshan(bot)
+		then
 			if Fu.GetHP(bot) < 0.5 then
 				return BOT_ACTION_DESIRE_HIGH
 			end

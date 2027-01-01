@@ -304,7 +304,7 @@ function X.ConsiderViscousNasalGoo()
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and manaAfter > 0.4
 			and manaAfter > manaThreshold
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -447,7 +447,7 @@ function X.ConsiderQuillSpray()
 			end
 		end
 	end
-	if Fu.IsDoingRoshan(bot) and isAttacking then
+	if Fu.IsDoingRoshan(bot) and Fu.IsHittingRoshan(bot) then
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
@@ -537,7 +537,7 @@ function X.ConsiderBristleback()
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius * 2)
 			and manaAfter > manaThreshold
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end

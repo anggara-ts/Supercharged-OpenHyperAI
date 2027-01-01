@@ -378,7 +378,7 @@ function X.ConsiderSplitEarth()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not Fu.IsDisabled(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -852,7 +852,7 @@ function X.ConsiderPulseNova()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			if pulseNovaAbility:GetToggleState() == false and mpRatio > 0.7 then
 				return BOT_ACTION_DESIRE_HIGH

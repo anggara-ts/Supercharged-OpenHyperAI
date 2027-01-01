@@ -312,7 +312,7 @@ function X.ConsiderScorchedEarth()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and Fu.GetManaAfter(scorchedEarthAbility:GetManaCost()) * bot:GetMana() > doomAbility:GetManaCost() * 2
 		then
 			return BOT_ACTION_DESIRE_HIGH
@@ -460,7 +460,7 @@ function X.ConsiderInfernalBlade()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end
@@ -812,7 +812,7 @@ function X.ConsiderDevourAbility(stolenAbility)
 				Fu.IsRoshan(botTarget)
 				and Fu.CanCastOnNonMagicImmune(botTarget)
 				and Fu.IsInRange(bot, botTarget, castRange)
-				and isAttacking
+				and Fu.IsHittingRoshan(bot)
 			then
 				return BOT_ACTION_DESIRE_HIGH, botTarget, "unit"
 			end
@@ -896,7 +896,7 @@ function X.ConsiderDevourAbility(stolenAbility)
 				Fu.IsRoshan(botTarget)
 				and Fu.CanCastOnNonMagicImmune(botTarget)
 				and Fu.IsInRange(bot, botTarget, radius)
-				and isAttacking
+				and Fu.IsHittingRoshan(bot)
 				and not Fu.IsDisabled(botTarget)
 			then
 				return BOT_ACTION_DESIRE_HIGH, nil, ""
@@ -952,7 +952,7 @@ function X.ConsiderDevourAbility(stolenAbility)
 			if
 				Fu.IsRoshan(botTarget)
 				and Fu.IsInRange(bot, botTarget, radius)
-				and isAttacking
+				and Fu.IsHittingRoshan(bot)
 				and not Fu.IsDisabled(botTarget)
 			then
 				return BOT_ACTION_DESIRE_HIGH, nil, ""

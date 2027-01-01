@@ -252,7 +252,7 @@ function X.ConsiderNaturesGrasp()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -340,7 +340,7 @@ function X.ConsiderLeechSeed()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			-- datafeed: unit-target now; seed Roshan instead of a point at Treant's feet.
 			return BOT_ACTION_DESIRE_HIGH, botTarget

@@ -620,6 +620,14 @@ T.test("tp hold: a dies skip holds 3s; a laning TP from one hero walks to the to
 	T.eq(R.DiesHeld(369, 368 + R.DIES_HOLD), true, "one second later: still held")
 	T.eq(R.DiesHeld(371.5, 368 + R.DIES_HOLD), false, "after 3s")
 	T.eq(R.DiesHeld(369, nil), false, "no skip yet")
+	-- #591, headless game 308 t=2164: Techies 194 from Roshan, not his target, losing HP: skipped, and held.
+	T.eq(R.FountainTpHit("撤退:1", 194, false, true, false), "roshan", "skipped while losing HP")
+	T.eq(R.FountainTpHit("撤退:1", 194, false, false, false), nil, "the next read at rate 0 let it go")
+	T.eq(R.SkipHolds("roshan"), true, "a Roshan skip now holds DIES_HOLD")
+	T.eq(R.SkipHolds("dies"), true, "dies holds")
+	T.eq(R.SkipHolds("burst"), true, "burst holds")
+	T.eq(R.SkipHolds("tower"), false, "a tower skip does not")
+	T.eq(R.SkipHolds("walk-tower"), false, "walk-tower does not")
 	-- 3:07 Sniper: hp 0.34, one enemy Sniper, our mid T1 near: walks.
 	T.eq(R.WalkTower({ time = 187, enemies = 1, hp = 0.34, towerDist = 900 }), true, "walks to the tower")
 	T.eq(R.WalkTower({ time = 187, enemies = 2, hp = 0.34, towerDist = 900 }), false, "two heroes: TP")
@@ -714,6 +722,7 @@ T.test(
 		local src = T.read("bots/ability_item_usage_generic.lua")
 		T.ok(string.find(src, 'dies, skipWhy = true, "reach"', 1, true) ~= nil, "the wrapper skips why=reach")
 		T.ok(string.find(src, "pcall(Usage.WatchRetreatTp)", 1, true) ~= nil, "the channel is watched")
-		T.ok(string.find(src, 'skipWhy == "dies" or skipWhy == "burst" then', 1, true) ~= nil, "reach is not held 3 s")
+		T.ok(string.find(src, "if TpHoldRules.SkipHolds(skipWhy) then", 1, true) ~= nil, "the hold goes by SkipHolds")
+		T.eq(R.SkipHolds("reach"), false, "reach is not held 3 s")
 	end
 )

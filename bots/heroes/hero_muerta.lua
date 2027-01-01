@@ -256,7 +256,7 @@ function X.ConsiderQ()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsAttacking(bot) then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end

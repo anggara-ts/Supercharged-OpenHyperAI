@@ -303,7 +303,7 @@ function X.ConsiderFlux()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -429,7 +429,11 @@ function X.ConsiderMagneticField()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) and not bot:HasModifier("modifier_arc_warden_magnetic_field") then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, bot:GetAttackRange()) and isAttacking then
+		if
+			Fu.IsRoshan(botTarget)
+			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
+			and Fu.IsHittingRoshan(bot)
+		then
 			return BOT_ACTION_DESIRE_HIGH, bot:GetLocation()
 		end
 	end
@@ -646,7 +650,7 @@ function X.ConsiderSparkWraith()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and Fu.GetHP(botTarget) > 0.2
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
@@ -747,7 +751,7 @@ function X.ConsiderTempestDouble()
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, bot:GetAttackRange())
 			and Fu.GetHP(botTarget) > 0.5
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, bot:GetLocation()
 		end

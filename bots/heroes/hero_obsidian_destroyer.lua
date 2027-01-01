@@ -421,7 +421,7 @@ function X.ConsiderArcaneOrb()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, attackRange)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
@@ -783,7 +783,7 @@ function X.ConsiderObjurgation()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanBeAttacked(botTarget)
 			and Fu.IsInRange(bot, botTarget, 800)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and hpRatio < 0.3
 		then
 			return BOT_ACTION_DESIRE_HIGH

@@ -496,7 +496,7 @@ function X.ConsiderThunderStrike()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsHittingRoshan(bot) then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end

@@ -264,7 +264,7 @@ function X.ConsiderHoofStomp()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, radius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not Fu.IsDisabled(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH
@@ -391,7 +391,7 @@ function X.ConsiderDoubleEdge()
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange * 2)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and bot:GetHealth() > damage * 1.5
 		then
 			-- Return the target: this returned only the desire, so the caller cast Double Edge on

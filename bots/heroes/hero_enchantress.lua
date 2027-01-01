@@ -240,7 +240,7 @@ function X.ConsiderImpetus()
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsAttacking(bot) then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsHittingRoshan(bot) then
 			if not impetusAbility:GetAutoCastState() then
 				impetusAbility:ToggleAutoCast()
 				return BOT_ACTION_DESIRE_HIGH

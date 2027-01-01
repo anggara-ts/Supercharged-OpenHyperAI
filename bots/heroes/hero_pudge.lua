@@ -871,7 +871,7 @@ function X.ConsiderMeatHook(meatHookAbility, rotAbility, dismemberAbility, botTa
 		if
 			Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and not Fu.IsUnitBetweenMeAndLocation(bot, botTarget, botTarget:GetLocation(), hookWidth)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -996,7 +996,7 @@ function X.ConsiderRot(rotAbility, botTarget, hpRatio, rotRadius, enemiesInRotRa
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, rotRadius)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 			and hpRatio > 0.4
 		then
 			if RotOn(rotAbility) == false and hpRatio > 0.4 then
@@ -1116,7 +1116,7 @@ function X.ConsiderDismember(dismemberAbility, botTarget, hpRatio, enemiesInRotR
 			Fu.IsRoshan(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
-			and isAttacking
+			and Fu.IsHittingRoshan(bot)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
