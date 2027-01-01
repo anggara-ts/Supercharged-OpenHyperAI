@@ -87,6 +87,11 @@
 --     lane axis's turn since the latch, degrees) n= (pushers in the follower's group) spot= (x,y of the spot used; -).
 --   [SHy-SPREAD] t= push-hold-reanchor follower= why=moved advance= (the rear's move along the latched axis) holdAge= :
 --     the push hold's spot moved with the pushers (SpreadRules.PUSH_REANCHOR or more along the lane).
+--   [SHy-SPREAD] t= push-hold-left follower= to= (the mode it is in now, else the mode number) desire= action=
+--     tormentor= (yes: its tormentor_state is set, the Tormentor call) nWas= n= (pushers in its group the pass before
+--     and now) holdAge= toSpot= hp= : once, on the pass the follower's push think stops asking for its spot (asks= from
+--     above 0 to 0). A diagnostic (headless 347 t=2025-2029: a Tormentor call took the four pushers and Techies out of
+--     the push mode at the Dire T2, n=4 -> 0, and Echo Slam caught three of them 4 s later with Techies not out).
 --   [SHy-SPREAD] t= <follower> after-cast act= (leave | join | none: the follower is dead) why= (caught-dead |
 --     outnumbered | even | dead) caught= (our heroes the spell caught, the follower left out) caughtDead= ours= theirs=
 --     (heroes alive on each side) spell= kind= hold= : the one decision, AFTER_DECIDE after the area-cast line.
@@ -197,6 +202,38 @@ local function ModeName(mode)
 		}
 	end
 	return modeNames[mode]
+end
+
+-- Every mode's name for the push-hold-left line (ModeName above names only the modes with a wait: it gates the pack
+-- line). A constant the API lacks is left out (the line prints the number).
+local modeLabels = nil
+local function ModeLabel(mode)
+	if modeLabels == nil then
+		modeLabels = {}
+		local function add(value, name)
+			if value ~= nil then
+				modeLabels[value] = name
+			end
+		end
+		add(BOT_MODE_NONE, "none")
+		add(BOT_MODE_LANING, "laning")
+		add(BOT_MODE_ATTACK, "attack")
+		add(BOT_MODE_ROAM, "roam")
+		add(BOT_MODE_RETREAT, "retreat")
+		add(BOT_MODE_SECRET_SHOP, "secret_shop")
+		add(BOT_MODE_SIDE_SHOP, "side_shop")
+		add(BOT_MODE_RUNE, "rune")
+		add(BOT_MODE_ASSEMBLE, "assemble")
+		-- mode_assemble_with_humans_generic.lua is our Tormentor mode (the line's tormentor= field).
+		add(BOT_MODE_ASSEMBLE_WITH_HUMANS, "assemble_with_humans")
+		add(BOT_MODE_FARM, "farm")
+		add(BOT_MODE_DEFEND_ALLY, "defend_ally")
+		add(BOT_MODE_EVASIVE_MANEUVERS, "evasive_maneuvers")
+		add(BOT_MODE_ROSHAN, "roshan")
+		add(BOT_MODE_ITEM, "item")
+		add(BOT_MODE_WARD, "ward")
+	end
+	return ModeName(mode) or modeLabels[mode] or tostring(mode)
 end
 
 -- A wait at `spot` this think (push: "glyph"): returns the bot's hold-back spot once the team pass made it the
@@ -700,6 +737,27 @@ local function LogPushHoldTick(state, now, hold, byId, slots, groups)
 			spot
 		)
 	)
+	-- push-hold-left (headless 347 t=2025-2029): the follower's push think stopped asking for its spot (asks >0, now 0):
+	-- which mode took it, and whether the other pushers went with it (nWas= -> n=).
+	if ask.asks == 0 and (hold.lastAsks or 0) > 0 then
+		print(
+			string.format(
+				"[SHy-SPREAD] t=%.0f push-hold-left follower=%s to=%s desire=%.2f action=%s tormentor=%s nWas=%d n=%d holdAge=%.1f toSpot=%d hp=%.2f",
+				now,
+				ShortName(unit),
+				okMode and ModeLabel(mode) or "?",
+				okMode and tonumber(desire) or -1,
+				okAction and tostring(action) or "?",
+				unit.tormentor_state == true and "yes" or "no",
+				hold.lastN or 0,
+				nPoints,
+				now - (hold.since or now),
+				math.floor(toSpot),
+				member.unit:GetHealth() / math.max(1, member.unit:GetMaxHealth())
+			)
+		)
+	end
+	hold.lastAsks, hold.lastN = ask.asks, nPoints
 end
 
 function Spread.Tick(bot)

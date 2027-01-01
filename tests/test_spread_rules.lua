@@ -1081,6 +1081,45 @@ T.test("spread pass: the push-hold-tick line counts the follower's PushHold asks
 	g.restore()
 end)
 
+-- #518 (headless 347 t=2025-2029): a Tormentor call took the four pushers and the follower out of the push mode at the
+-- building; the group's waits ran out (n=4 -> 0) and the follower had no spot until Echo Slam. push-hold-left names the
+-- mode that took it, once on the change.
+T.test(
+	"spread pass: push-hold-left names the mode that took the follower out of its push (#518, headless 347)",
+	function()
+		local g = pushGame({ unseen = true })
+		g.push()
+		g.Spread.Tick(g.bots[1])
+		T.stub.time = T.stub.time + 1
+		g.push()
+		g.Spread.Tick(g.bots[1])
+		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-left"), 0, "still asking: no line")
+		local tormentorMode = BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
+		for _, unit in ipairs(g.bots) do
+			unit.GetActiveMode = function()
+				return tormentorMode
+			end
+		end
+		g.bots[5].tormentor_state = true
+		-- Nobody's push think runs now (no PushHold ask).
+		T.stub.time = T.stub.time + 1
+		g.Spread.Tick(g.bots[1])
+		local to = BOT_MODE_ASSEMBLE_WITH_HUMANS ~= nil and "to=assemble_with_humans" or "to=15"
+		T.eq(
+			g.printed("[SHy-SPREAD]", "push-hold-left", "follower=lion", to, "tormentor=yes", "nWas=5"),
+			1,
+			"the line on the change"
+		)
+		T.stub.time = T.stub.time + 1
+		g.Spread.Tick(g.bots[1])
+		T.eq(g.printed("[SHy-SPREAD]", "push-hold-left"), 1, "once: not again while it stays out")
+		T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "still no error line")
+		g.bots[5].tormentor_state = nil
+		g.restore()
+	end
+)
+
 -- #518 item 27 (game 330 t=1332-1337): Techies closed toSpot 1041 -> 1090 -> 623 -> 319, then at holdAge 4.0 the pass
 -- measured a spot about 1450 to the side (toSpot=1765 with back 638 -> 569) and Echo Slam caught it settled=no.
 T.test(
