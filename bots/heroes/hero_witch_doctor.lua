@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastProbe = require(GetScriptDirectory() .. "/lib/systems/cast_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -170,13 +171,21 @@ function X.SkillsComplement()
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
-	switcherooDesire = X.ConsiderAS()
+	X.LogSwitcherooCheck()
+	local switcherooWhy
+	switcherooDesire, switcherooWhy = X.ConsiderAS()
 	if
 		switcherooDesire > 0
 		and voodooSwitcherooAbility ~= nil
 		and not voodooSwitcherooAbility:IsHidden()
 		and voodooSwitcherooAbility:IsFullyCastable()
 	then
+		CastProbe.Cast(
+			bot,
+			"WITCHDOCTOR",
+			"switcheroo",
+			string.format("why=%s hp=%.2f enemies=%d", tostring(switcherooWhy), hpRatio or -1, #(nearbyEnemies or {}))
+		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbility(voodooSwitcherooAbility)
 		return
@@ -640,6 +649,44 @@ function X.ConsiderR()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Voodoo Switcheroo (Shard, #47 round 4: game 409 bought the Shard at 26:28 and no cast was counted). 7052 game files,
+-- npc_dota_hero_witch_doctor.txt witch_doctor_voodoo_switcheroo: NO_TARGET | HIDDEN, IsGrantedByShard 1, MaxLevel 1,
+-- cast point 0.1, cooldown 50, mana 200, duration 2.5. The IsHidden gate stays: it is not what held it back in
+-- general, because the sweep's games 383 and 385 counted 5 and 3 casts after the Shard (their [SHy-CASTS] lines), so
+-- IsHidden() did turn false there. The check line shows what game 409's handle said.
+-- [SHy-WITCHDOCTOR] t= witch_doctor switcheroo-check hidden= trained= castable= level= shard=modifier|item (once when
+-- the Shard is in a slot, once more when its buff is on; read every 10 s until then) and switcheroo-cast why= hp=
+-- enemies= (CastProbe, every 3 s at most).
+function X.LogSwitcherooCheck()
+	local now = DotaTime()
+	if bot._switcherooCheckDone or now < (bot._switcherooCheckAt or -999) then
+		return
+	end
+	bot._switcherooCheckAt = now + 10
+	local shard = nil
+	if bot:HasModifier("modifier_item_aghanims_shard") then
+		shard = "modifier"
+		bot._switcherooCheckDone = true
+	elseif not bot._switcherooItemLogged and bot:FindItemSlot("item_aghanims_shard") >= 0 then
+		shard = "item"
+		bot._switcherooItemLogged = true
+	end
+	if shard == nil then
+		return
+	end
+	local ability = bot:GetAbilityByName("witch_doctor_voodoo_switcheroo")
+	print(
+		string.format(
+			"[SHy-WITCHDOCTOR] t=%.0f witch_doctor switcheroo-check hidden=%s trained=%s castable=%s level=%d shard=%s",
+			now,
+			ability ~= nil and tostring(ability:IsHidden()) or "nil",
+			ability ~= nil and tostring(ability:IsTrained()) or "nil",
+			ability ~= nil and tostring(ability:IsFullyCastable()) or "nil",
+			ability ~= nil and ability:GetLevel() or -1,
+			shard
+		)
+	)
+end
 function X.ConsiderAS()
 	-- Voodoo Switcheroo is shard-locked and hidden until then (invalid order 60 if cast early).
 	if
@@ -655,7 +702,7 @@ function X.ConsiderAS()
 	local manaCost = voodooSwitcherooAbility:GetManaCost()
 	local enemiesNearby = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
 	if #enemiesNearby >= 1 and Fu.IsStunProjectileIncoming(bot, 600) then
-		return BOT_ACTION_DESIRE_HIGH, "AS-躲眩晕弹道"
+		return BOT_ACTION_DESIRE_HIGH, "stun-projectile"
 	end
 	if Fu.IsRetreating(bot) and #enemiesNearby == 1 then
 		local enemyHero = enemiesNearby[1]
@@ -665,7 +712,7 @@ function X.ConsiderAS()
 			and enemyHero:GetAttackTarget() == bot
 			and Fu.IsInRange(bot, enemyHero, enemyHero:GetAttackRange() + 100)
 		then
-			return BOT_ACTION_DESIRE_HIGH, "AS-撤退隐藏"
+			return BOT_ACTION_DESIRE_HIGH, "retreat"
 		end
 	end
 	if deathWardAbility:IsFullyCastable() then
@@ -674,7 +721,7 @@ function X.ConsiderAS()
 	if Fu.IsInTeamFight(bot, 900) then
 		local enemiesInRadius = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 		if #enemiesInRadius >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, "AS-团战"
+			return BOT_ACTION_DESIRE_HIGH, "teamfight"
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
@@ -685,7 +732,7 @@ function X.ConsiderAS()
 			and botTarget:GetAttackTarget() == bot
 			and hpRatio < 0.5
 		then
-			return BOT_ACTION_DESIRE_HIGH, "AS-攻击"
+			return BOT_ACTION_DESIRE_HIGH, "attacked"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
