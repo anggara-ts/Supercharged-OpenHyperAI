@@ -1237,15 +1237,26 @@ function LaneTowerRules.GlyphEscapeCandidates(ax, ay, points, ex, ey, away, floo
 	return out
 end
 -- A short step of the escape pick ("<way>-step300" / "-step200", GlyphLeave.LaneWalk) is a lane point at least `step`
--- along the lane from the bot's spot on it (along) and never nearer the tower than the bot (fromTower against botDist;
--- #297 item 30, game 369 t=1920: Kunkka stood about 440 off the lane, 591 from the Dire bot T2, and the 200 step from
--- his spot on the lane was 542 from the tower; he walked there and fell 133 toward it, refallWhy=walk). botDist nil:
--- only the step length counts.
-function LaneTowerRules.GlyphStepOk(along, step, fromTower, botDist)
+-- along the lane from the bot's spot on it (along), never nearer the tower than the bot (fromTower against botDist),
+-- and its straight walk comes at most GLYPH_STEP_DIP nearer the tower than the bot (minDist: the walk's closest point,
+-- GlyphWalkExit). #297 item 30, game 369 t=1920: Kunkka stood about 440 off the lane, 591 from the Dire bot T2; the
+-- 200 step from his spot on the lane was 542 from the tower, its walk came to about 505, and he fell 133 toward the
+-- tower (refallWhy=walk: his real walk ran about 50 inside the straight line). The first lane point 591 out still has
+-- a walk that dips about 63, so the step is the first one whose walk dips no more than a dip (GLYPH_DIP, 25): for
+-- Kunkka about 720 up the lane. The longer picks ("-out", "-far") keep GLYPH_ESCAPE_DIP. botDist nil: only the step
+-- length counts.
+LaneTowerRules.GLYPH_STEP_DIP = 25
+function LaneTowerRules.GlyphStepOk(along, step, fromTower, minDist, botDist)
 	if type(along) ~= "number" or type(step) ~= "number" or along < step then
 		return false
 	end
-	return type(botDist) ~= "number" or (type(fromTower) == "number" and fromTower >= botDist)
+	if type(botDist) ~= "number" then
+		return true
+	end
+	return type(fromTower) == "number"
+		and fromTower >= botDist
+		and type(minDist) == "number"
+		and minDist >= botDist - LaneTowerRules.GLYPH_STEP_DIP
 end
 -- escOut= on glyph-leave-end (#297 item 33): yes when the bot got past the reach after its first escape pick
 -- (farthest: the farthest dist from that pick on, or the dist at it); else dead (the hold ended in a death: the

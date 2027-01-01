@@ -14756,7 +14756,9 @@ function GlyphLeave.LaneWalk(tower, radius, inside)
 	local function Dist(a, b)
 		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 	end
-	local botDist = Dist(bot:GetLocation(), towerLoc)
+	local botLoc = bot:GetLocation()
+	local botDist = Dist(botLoc, towerLoc)
+	local bx, by = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
 	local points = {}
 	local function Add(point, kind, forward)
 		if point ~= nil then
@@ -14772,8 +14774,14 @@ function GlyphLeave.LaneWalk(tower, radius, inside)
 			end
 			local point = GetLocationAlongLane(lane, at)
 			local along, fromTower = Dist(point, base), Dist(point, towerLoc)
-			step200 = step200 or (LaneTowerRules.GlyphStepOk(along, 200, fromTower, botDist) and point or nil)
-			step300 = step300 or (LaneTowerRules.GlyphStepOk(along, 300, fromTower, botDist) and point or nil)
+			if (step200 == nil or step300 == nil) and along >= 200 and fromTower >= botDist then
+				-- The straight walk's closest point to the tower (item 30: a step whose walk dips is no step).
+				local _, minDist = LaneTowerRules.GlyphWalkExit(bx, by, point.x - towerLoc.x, point.y - towerLoc.y, nil)
+				step200 = step200
+					or (LaneTowerRules.GlyphStepOk(along, 200, fromTower, minDist, botDist) and point or nil)
+				step300 = step300
+					or (LaneTowerRules.GlyphStepOk(along, 300, fromTower, minDist, botDist) and point or nil)
+			end
 			out = out or (fromTower >= radius and point or nil)
 			if out ~= nil and fromTower >= radius + 300 then
 				far = point
@@ -14785,7 +14793,11 @@ function GlyphLeave.LaneWalk(tower, radius, inside)
 		Add(out, name .. "-out", forward)
 		Add(far, name .. "-far", forward)
 		Add(step300, name .. "-step300", forward)
-		Add(step200, name .. "-step200", forward)
+		-- Off the lane both steps can land on one lane point: one walk, not two names for it (a stalled walk would be
+		-- sent again as the other kind).
+		if step200 ~= step300 then
+			Add(step200, name .. "-step200", forward)
+		end
 	end
 	Walk(dir, way, way == "forward" and inside == true)
 	Walk(-dir, way == "back" and "forward" or "back", false)
@@ -14827,6 +14839,7 @@ end
 -- back inside) | forward (the bot is past the tower: the forward walk first). Line: [SHy-AGGRO] glyph-leave-switch why=
 -- pick= walk=clear|trees|level|blocked way=back|forward|none from= n= tried= cands= same=0|1
 -- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= goalGain= (the goal's tower distance minus the bot's)
+-- planDip= (how much nearer the tower the straight walk comes than the bot) step=yes|no (a short lane step)
 -- walks=<kind>:<walk>,... (each candidate the pick read, in order) (one per pick; picks run at the start, on a repath, at
 -- most once per second, and on an arrival).
 function GlyphLeave.Escape(hold, tower, reach, dist, why)
@@ -14897,7 +14910,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	esc.n = esc.n + 1
 	esc.last = pick.kind
 	local goal = Vector(towerLoc.x + pick.x, towerLoc.y + pick.y, botLoc.z)
-	local exitLen = LaneTowerRules.GlyphWalkExit(ax, ay, pick.x, pick.y, reach)
+	local exitLen, walkMin = LaneTowerRules.GlyphWalkExit(ax, ay, pick.x, pick.y, reach)
 	GlyphLeave.goalPick = "esc-" .. pick.kind
 	GlyphLeave.goalForward = pick.forward == true
 	GlyphLeave.goalKind = "escape"
@@ -14907,7 +14920,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d goalGain=%d walks=%s",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d goalGain=%d planDip=%d step=%s walks=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why or "-",
@@ -14932,6 +14945,10 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			treeCount,
 			-- goalGain=: the goal's distance from the tower minus the bot's (item 30: under 0 is a walk toward it).
 			math.floor(math.sqrt(pick.x * pick.x + pick.y * pick.y) - math.sqrt(ax * ax + ay * ay) + 0.5),
+			-- planDip=: how much nearer the tower than the bot the straight walk comes (its closest point); step=yes
+			-- for a short lane step (item 30: at most GLYPH_STEP_DIP).
+			math.floor(math.sqrt(ax * ax + ay * ay) - (walkMin or math.sqrt(ax * ax + ay * ay)) + 0.5),
+			string.find(pick.kind or "", "-step", 1, true) ~= nil and "yes" or "no",
 			#walks > 0 and table.concat(walks, ",") or "-"
 		)
 	)

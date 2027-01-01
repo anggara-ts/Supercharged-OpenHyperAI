@@ -464,8 +464,10 @@ T.test("glyph walk-out smoke: off the lane, a short step never ends nearer the t
 		T.stub.time = t0 + 0.5 + (i - 1) * 1.1
 		Usage.LeaveGlyphedTower()
 	end
-	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step200"), 1, "the short step is reached")
-	local switches, worst = 0, nil
+	-- 500 off the lane both steps land on the first lane point whose walk dips 25 or less: one walk, step300.
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step300"), 1, "the short step is reached")
+	T.eq(countPrinted("pick=esc-forward-step200"), 0, "no second name for the same lane point")
+	local switches, worst, goals = 0, nil, {}
 	for _, line in ipairs(T.stub.printed) do
 		if string.find(line, "glyph-leave-switch", 1, true) then
 			switches = switches + 1
@@ -475,8 +477,18 @@ T.test("glyph walk-out smoke: off the lane, a short step never ends nearer the t
 			if gain ~= nil and (worst == nil or gain < worst) then
 				worst = gain
 			end
+			if string.find(line, "step=yes", 1, true) then
+				local dip = tonumber(string.match(line, "planDip=(%-?%d+)"))
+				T.ok(dip ~= nil and dip <= 25, "a step's walk dips 25 or less: " .. tostring(dip))
+			end
+			if string.find(line, "cycle=no", 1, true) then
+				local gx, gy = string.match(line, "gx=(%-?%d+) gy=(%-?%d+)")
+				local goal = gx ~= nil and (gx .. "," .. gy) or nil
+				T.ok(goal ~= nil and goals[goal] == nil, "every pick before the cycle is another goal")
+				goals[goal or "-"] = true
+			end
 		end
 	end
-	T.ok(switches >= 4, "out, far, step300, step200")
+	T.ok(switches >= 3, "out, far, step300")
 	T.ok(worst ~= nil and worst >= 0, "no goal nearer the tower than the bot: " .. tostring(worst))
 end)

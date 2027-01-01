@@ -184,17 +184,24 @@ T.test("glyph escape: past the reach a lane walk must stay past it (the 12-28 ru
 	T.eq(list[1].forward, true, "a forward walk stays marked")
 end)
 
-T.test("glyph escape: a short lane step never ends nearer the tower than the bot (#297 item 30)", function()
+T.test("glyph escape: a short lane step never ends nearer the tower and its walk barely dips (#297 item 30)", function()
 	local R = rules()
-	-- Game 369 t=1920: Kunkka 591 from the Dire bot T2 (offset -512, 295), about 440 off the lane; the 200 step from
-	-- his spot on the lane was (-71, 537), 542 from the tower, and the walk there fell 133 toward it.
-	local botDist = math.sqrt(512 * 512 + 295 * 295)
-	local stepDist = math.sqrt(71 * 71 + 537 * 537)
-	T.ok(not R.GlyphStepOk(200, 200, stepDist, botDist), "a 200 step that ends 49 nearer the tower: not a step")
-	T.ok(R.GlyphStepOk(260, 200, botDist + 1, botDist), "a lane point farther along, past the bot's distance: the step")
-	T.ok(not R.GlyphStepOk(150, 200, 900, botDist), "too short along the lane")
-	T.ok(R.GlyphStepOk(200, 200, 100, nil), "no bot distance: only the length counts")
-	T.ok(not R.GlyphStepOk(nil, 200, 900, botDist), "no amount along: no step")
+	-- Game 369 t=1920: Kunkka 591 from the Dire bot T2 (offset -512, 295), about 440 off the lane (x about -70); the 200
+	-- step from his spot on the lane was (-71, 537), 542 from the tower; its walk came to about 505 and he fell 133.
+	local ax, ay = -512, 295
+	local botDist = math.sqrt(ax * ax + ay * ay)
+	local function stepOk(along, step, gx, gy)
+		local _, minDist = R.GlyphWalkExit(ax, ay, gx, gy, nil)
+		return R.GlyphStepOk(along, step, math.sqrt(gx * gx + gy * gy), minDist, botDist)
+	end
+	T.ok(not stepOk(200, 200, -71, 537), "the game's 200 step ends 49 nearer the tower: not a step")
+	T.ok(not stepOk(250, 200, -70, 590), "the first lane point as far out as him: its walk still dips about 63")
+	T.ok(stepOk(380, 200, -70, 720), "farther up the lane: the walk dips about 23, within GLYPH_STEP_DIP")
+	T.ok(stepOk(380, 300, -70, 720), "the same point is the 300 step too")
+	T.ok(not stepOk(150, 200, -70, 900), "too short along the lane")
+	T.ok(R.GlyphStepOk(200, 200, 100, 50, nil), "no bot distance: only the length counts")
+	T.ok(not R.GlyphStepOk(nil, 200, 900, 900, botDist), "no amount along: no step")
+	T.ok(not R.GlyphStepOk(300, 200, 900, nil, botDist), "no walk read: no step")
 end)
 
 T.test("glyph escape: escOut names why a walk-out did not get out (#297 item 33)", function()
