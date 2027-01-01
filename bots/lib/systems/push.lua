@@ -1191,6 +1191,12 @@ function Push.AdvantageActive(team)
 	local advantage = advantageByTeam[team or GetTeam()]
 	return advantage ~= nil and advantage.desire ~= nil and DotaTime() - (advantage.at or -999) <= 2
 end
+-- The team's last advantage-window end (DotaTime), nil before the first one. For farm's after-safe free (#87 D2,
+-- FarmMode.AfterSafeFreeTick): a window end after the safe stop's own one ends it.
+function Push.WindowEndAt(team)
+	local advantage = advantageByTeam[team or GetTeam()]
+	return advantage ~= nil and advantage.windowEndAt or nil
+end
 -- The running advantage window's why and the seconds until its first dead enemy respawns (for the heal-trip hold in
 -- ability_item_usage_generic.lua, PushRules.HealTripHold), else nil. Third and fourth: the enemy heroes dead now, and
 -- whether the window's target is a T4 or the Ancient (game 103 t=1927: the why read dead2 with three dead).

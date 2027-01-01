@@ -882,6 +882,94 @@ function FarmMode.LogAfterSafeWithdraw(why, to)
 		)
 	)
 end
+-- After a safe stop, `behind` and `fewer-alive` start no walk home while FarmRules.AfterSafeFreeStep holds (#87 D2,
+-- goodnight 2027-01-02): armed by the safe stop in EnemyHalfWithdrawWhy (bot._farmSafeFree, its own state: the
+-- diagnostic's bot._farmSafeStop lapses after 25 s, this one only when a read fails). Read at most once a second, from
+-- the top of GetDesireHelper so no early return there skips a failing read. The unaccounted count is the window-end
+-- tick's own while it is fresh (the same window end, read within 1 s), else this bot's five last-seen reads
+-- (Push.WindowEndUnaccounted), only while the state is on. The alive counts are the ones the withdraw reads
+-- (Fu.GetNumOfAliveHeroes). Line (once, when it ends): [SHy-FARM] after-safe-free-end why=unaccounted|deficit|new-window
+-- since= unaccounted= alive=ours/theirs (since: seconds from the safe stop). Returns free.
+function FarmMode.AfterSafeFreeTick()
+	local free = bot._farmSafeFree
+	if free == nil or free.ended then
+		return false
+	end
+	local now = DotaTime()
+	if now - (free.readAt or -999) < 1 then
+		return free.on == true
+	end
+	free.readAt = now
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local windowEnd = bot._windowEndWithdraw
+	local unaccounted
+	if
+		windowEnd ~= nil
+		and windowEnd.unaccountedEnd == free.endAt
+		and type(windowEnd.unaccounted) == "number"
+		and now - (windowEnd.unaccountedAt or -999) <= 1
+	then
+		unaccounted = windowEnd.unaccounted
+	else
+		unaccounted = Push.WindowEndUnaccounted()
+	end
+	local ours, theirs = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
+	local newWindow = Push.AdvantageActive(GetTeam()) or Push.WindowEndAt(GetTeam()) ~= free.endAt
+	local on, endWhy = FarmRules.AfterSafeFreeStep({
+		ended = false,
+		newWindow = newWindow,
+		alliesAlive = ours,
+		enemiesAlive = theirs,
+		unaccounted = unaccounted,
+	})
+	free.on, free.unaccounted, free.ours, free.theirs = on, unaccounted, ours, theirs
+	if not on then
+		free.ended = true
+		if not Fu.IsMeepoClone(bot) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s after-safe-free-end why=%s since=%.1f unaccounted=%d alive=%d/%d",
+					now,
+					ShortName(bot),
+					tostring(endWhy),
+					now - free.at,
+					type(unaccounted) == "number" and unaccounted or -1,
+					ours,
+					theirs
+				)
+			)
+		end
+	end
+	return on
+end
+-- A withdraw reason the after-safe free held off (#87 D2). Line (once per safe stop and reason): [SHy-FARM]
+-- after-safe-free why=behind|fewer-alive unaccounted= alive=ours/theirs since= lane= (lane: the behind lane, -).
+function FarmMode.LogAfterSafeFree(why, lane)
+	local free = bot._farmSafeFree
+	if free == nil or Fu.IsMeepoClone(bot) then
+		return
+	end
+	free.logged = free.logged or {}
+	if free.logged[why] then
+		return
+	end
+	free.logged[why] = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s after-safe-free why=%s unaccounted=%d alive=%d/%d since=%.1f lane=%s",
+			DotaTime(),
+			ShortName(bot),
+			tostring(why),
+			free.unaccounted or -1,
+			free.ours or -1,
+			free.theirs or -1,
+			DotaTime() - free.at,
+			tostring(lane or "-")
+		)
+	)
+end
 local function EnemyHalfWithdrawWhy()
 	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
 	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
@@ -901,6 +989,9 @@ local function EnemyHalfWithdrawWhy()
 			-- For FarmMode.LogAfterSafeWithdraw (#87 item 342 diagnostic).
 			if windowEnd.why == "safe" then
 				bot._farmSafeStop = { at = DotaTime(), endAt = windowEnd.endAt }
+				-- The after-safe free (#87 D2): armed and read on this think, before the reasons below.
+				bot._farmSafeFree = { at = DotaTime(), endAt = windowEnd.endAt }
+				FarmMode.AfterSafeFreeTick()
 			end
 		end
 	end
@@ -920,6 +1011,12 @@ local function EnemyHalfWithdrawWhy()
 		why = "behind"
 	elseif aliveEnemies > aliveAllies then
 		why = "fewer-alive"
+	end
+	-- After a safe stop these two start no walk while the free holds (#87 D2): on to the outnumbered read below, which
+	-- reads where their heroes are (no withdraw-skip, no return here).
+	if FarmRules.AfterSafeFreeSuppresses(why) and FarmMode.AfterSafeFreeTick() then
+		FarmMode.LogAfterSafeFree(why, behindLane)
+		why = nil
 	end
 	if why ~= nil then
 		bot._farmWithdrawRead = { lane = behindLane }
@@ -2067,6 +2164,8 @@ function GetDesireHelper()
 	Fu.Site.SurveyCamps(bot)
 	-- A walk home the strength push's close-out stopped leaves no goal for this pick (FarmMode.StrengthGoClear).
 	FarmMode.StrengthGoClear()
+	-- The after-safe free's once-a-second read (#87 D2), ahead of the early returns below.
+	FarmMode.AfterSafeFreeTick()
 	-- Not while the enemy-half withdraw walks or a window-end walk is about to start (#12 game 132): the withdraw below
 	-- dropped that pick again every think.
 	if

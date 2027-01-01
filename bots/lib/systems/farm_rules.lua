@@ -530,6 +530,50 @@ function FarmRules.WindowEndWalkStops(why)
 	return why ~= nil and FarmRules.WINDOW_END_WALK_STOPS[why] == true
 end
 
+-- After a safe stop (#87 D2, goodnight 2027-01-02; the maintainer delegated Q-W / tracker item 342 to Fable's verdict):
+-- the general own-half withdraw's `behind` (a lane flag, push.lua's enemyHalfOff) and `fewer-alive` (a team count) do
+-- not start the walk home while all three hold, read once a second (mode_farm_generic.lua FarmMode.AfterSafeFreeTick):
+--   1. fewer than PushRules.WINDOW_END_UNACCOUNTED_MIN (3) of their living heroes unaccounted for (D1 of 2026-12-30:
+--      "what comes next follows enemy positions");
+--   2. ours alive AFTER_SAFE_FREE_MIN_ALIVE (3) or more and at most AFTER_SAFE_FREE_MAX_DOWN (1) fewer than theirs
+--      (4v5, 3v4, 5v5 stay; 3v5, 2v3, 1v5 walk home as before: with 2 of theirs alive "under 3 unaccounted" is always
+--      true, and two down is a lost fight on contact);
+--   3. no new window end and no advantage window running since the stop.
+-- The first read that fails ends it for that safe stop (no re-arming when the reads come back). The `outnumbered`
+-- reason (their heroes seen near the bot) is never freed: a freed reason falls through to it. Games 330-389: 379
+-- `after-safe-withdraw` lines after 1021 safe stops, fewer-alive 193 (142 of them 4v5 / 3v4), outnumbered 157,
+-- behind 29. Choices of that verdict, not game data.
+FarmRules.AFTER_SAFE_FREE_WHY = { behind = true, ["fewer-alive"] = true }
+FarmRules.AFTER_SAFE_FREE_MIN_ALIVE = 3
+FarmRules.AFTER_SAFE_FREE_MAX_DOWN = 1
+function FarmRules.AfterSafeFreeSuppresses(why)
+	return why ~= nil and FarmRules.AFTER_SAFE_FREE_WHY[why] == true
+end
+-- s: ended (the latch: an earlier read failed), newWindow, alliesAlive, enemiesAlive, unaccounted (nil: no read).
+-- Returns free, endWhy (new-window / deficit / unaccounted on the read that ends it; nil while free or already ended).
+function FarmRules.AfterSafeFreeStep(s)
+	if s.ended then
+		return false, nil
+	end
+	if s.newWindow then
+		return false, "new-window"
+	end
+	local ours, theirs = s.alliesAlive, s.enemiesAlive
+	if
+		type(ours) ~= "number"
+		or type(theirs) ~= "number"
+		or ours < FarmRules.AFTER_SAFE_FREE_MIN_ALIVE
+		or theirs - ours > FarmRules.AFTER_SAFE_FREE_MAX_DOWN
+	then
+		return false, "deficit"
+	end
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	if type(s.unaccounted) ~= "number" or s.unaccounted >= PushRules.WINDOW_END_UNACCOUNTED_MIN then
+		return false, "unaccounted"
+	end
+	return true, nil
+end
+
 -- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
 -- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only
 -- from level 8: a level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him),
