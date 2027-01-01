@@ -16010,6 +16010,7 @@ function ItemUsageThink()
 	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
 	PerfParts.Lap("trackers")
 	local _perfT0 = nil
+	PerfParts.Step("iu.blink-sample")
 	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
 	pcall(Usage.BlinkSampleWantOut)
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
@@ -16020,6 +16021,7 @@ function ItemUsageThink()
 			MatchTrace.PerfSample("ItemUsageThink", RealTime() - _perfT0)
 		end
 	end
+	PerfParts.Step("iu.trace-swap")
 	MatchTrace.Tick(bot)
 	-- The item swap probe (#218, off unless Customize.Swap_Probe): it owns this bot's slots while it runs.
 	local okProbe, probeOwns = pcall(require(GetScriptDirectory() .. "/lib/systems/swap_probe").Tick, bot)
@@ -16027,20 +16029,28 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Step("iu.mute-cyclone")
 	pcall(MuteCloneChat)
 	pcall(TrackCyclone)
+	PerfParts.Step("iu.charges")
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.
 	pcall(ChargeTracker.Tick, bot)
+	PerfParts.Step("iu.aeon")
 	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
 	pcall(AeonHold.Track, bot)
 	local tWatch = PartStart()
+	PerfParts.Step("iu.tp-jump")
 	pcall(Usage.TrackTeleportJump)
+	PerfParts.Step("iu.still-hit")
 	pcall(Usage.WatchStillUnderHit)
+	PerfParts.Step("iu.arrivals-dump")
 	pcall(Usage.WatchArrivals)
 	pcall(Usage.DumpBotApi)
+	PerfParts.Step("iu.human-probe")
 	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
 	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
+	PerfParts.Step("iu.dumps-tp-curse")
 	pcall(Usage.DumpHeroAbilities)
 	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
 	pcall(Usage.WatchFightTp)
@@ -16049,26 +16059,32 @@ function ItemUsageThink()
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
+	PerfParts.Step("iu.home-walk-poke")
 	pcall(Usage.LogHomeWalk)
 	-- Hold-and-poke (#380): the [SHy-POKE] result 2s after a poke (at once when the bot died) and the release of a
 	-- channelled poke when an enemy hero closes in (bots/lib/systems/hold_poke.lua). Every frame, dead or alive.
 	pcall(function()
 		return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Watch(bot)
 	end)
+	PerfParts.Step("iu.watcher-native")
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	PerfParts.Step("iu.objective-native")
 	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	PerfParts.Step("iu.tp-cover")
 	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
+	PerfParts.Step("iu.hold-still")
 	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
 		return
 	end
+	PerfParts.Step("iu.outpost-native")
 	-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial; nothing while it is off): [SHy-OUTPOST]
 	-- native-* logs and the stalled-visit rescue. No item order while the bot channels a capture.
 	local okOutpost, outpostHold = pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_native").Observe, bot)
@@ -16077,12 +16093,14 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Step("iu.dodge-results")
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
 	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
 	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
 	do
+		PerfParts.Step("iu.last-will")
 		local okWill, willCast = pcall(require(GetScriptDirectory() .. "/lib/systems/last_will").Think, bot)
 		if not okWill and not bot._lastWillErr then
 			-- Once per bot: a broken hook would silently drop every last-will cast.
@@ -16097,6 +16115,7 @@ function ItemUsageThink()
 		end
 	end
 	PerfParts.Lap("holds")
+	PerfParts.Step("iu.deflect-walk")
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
@@ -16113,10 +16132,12 @@ function ItemUsageThink()
 			return
 		end
 	end
+	PerfParts.Step("iu.stuck-queue")
 	local okQ, cleared = pcall(Usage.WatchStuckQueue)
 	if okQ and cleared then
 		return
 	end
+	PerfParts.Step("iu.rune-cast-hold")
 	-- Rune mode just ordered a rune pick-up: no item or spell order this frame, it would replace
 	-- the pick-up. The river horn gold stopped being taken from build 043 on, the build that fixed
 	-- a crash in this think (before it, this think issued no orders at all for most bots); the
@@ -16136,6 +16157,7 @@ function ItemUsageThink()
 		return
 	end
 	PerfParts.Lap("self-items")
+	PerfParts.Step("iu.drop-forage-dust")
 	do
 		local okX, dropped = pcall(Usage.DropForeignItems)
 		if okX and dropped then
@@ -16152,11 +16174,13 @@ function ItemUsageThink()
 			_perfDone()
 			return
 		end
+		PerfParts.Step("iu.snakes")
 		local okS, walking = pcall(Usage.WalkOutOfSnakes)
 		if okS and walking then
 			_perfDone()
 			return
 		end
+		PerfParts.Step("iu.tower-hold-walk")
 		-- Retreat's tower hold (#12, game 120): Valve's retreat path must not lead through the hold tower's reach; the
 		-- bot walks out first (bots/lib/systems/tower_hold_walk.lua). Items and spells still run after it.
 		local okH, holdErr = pcall(function()
@@ -16175,6 +16199,7 @@ function ItemUsageThink()
 				)
 			)
 		end
+		PerfParts.Step("iu.maze")
 		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
 		local okM, mazeStep = pcall(function()
 			return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
@@ -16193,6 +16218,7 @@ function ItemUsageThink()
 	end
 	-- glyph: Techies' M.A.D. hold and the Glyphed-tower walk-out.
 	PerfParts.Lap("glyph")
+	PerfParts.Step(nil)
 	-- A hero script holding for a cast it just ordered (Techies' M.A.D. plant): no item order
 	-- that would replace it.
 	if BotBuild ~= nil and BotBuild.MadHoldActive ~= nil then
@@ -16285,6 +16311,7 @@ function ItemUsageThink()
 		return
 	end
 	PerfParts.Lap("roam-hits")
+	PerfParts.Step("iu.last-hit-overlay")
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
 	-- still replace the order, as they could while team roam ran as a mode.
 	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
@@ -16295,6 +16322,7 @@ function ItemUsageThink()
 	end
 	-- A passing hit while a walk mode moves the bot (#392): attack, walk on from the attack point, attack again. No
 	-- return, as the overlay above.
+	PerfParts.Step("iu.walk-hit")
 	do
 		local okWH, errWH = pcall(function()
 			return require(GetScriptDirectory() .. "/lib/systems/walk_hit").Think(bot, okLH and errLH == true)
@@ -16306,10 +16334,12 @@ function ItemUsageThink()
 		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
+	PerfParts.Step("iu.throttle")
 	if Usage.NoteHeavyThink(bot, ShouldThrottleHeavyThink()) then
 		_perfDone()
 		return
 	end
+	PerfParts.Step(nil)
 	-- Hold-and-poke (#380): holding behind our tower against a bigger pushing group, a long-range area spell at the
 	-- group from where the bot stands (bots/lib/systems/hold_poke.lua). A poke is this frame's one order: no item or
 	-- hero spell after it.
