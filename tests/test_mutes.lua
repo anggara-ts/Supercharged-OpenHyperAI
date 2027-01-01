@@ -57,6 +57,8 @@ local KEPT = {
 	"[SHy-HOLDSTILL] t=1210 dazzle why=rupture act=move reason=danger left=6.0 enemies=2 hp=0.40 cost=150 threat=500 walk=150 walkHp=0.10 mode=retreat grave=-1.0",
 	-- #375 (PR #662 item 1): the walk under Shallow Grave is not proven yet, so it prints (only reason=ending is muted).
 	"[SHy-HOLDSTILL] t=1210 dazzle why=rupture act=move reason=grave left=6.0 enemies=2 hp=0.30 cost=600 threat=900 walk=600 walkHp=0.80 mode=retreat grave=3.5",
+	-- A jump priced in the end-of-debuff move window still prints (headless game 347: the Jaunt line, #674).
+	"[SHy-HOLDSTILL] t=2681 puck cast-skip why=jump-cost spell=puck_ethereal_jaunt cost=291 threat=0 hp=700 dist=529 rule=walk alt=100 share=0.55 act=move reason=ending",
 	"[SHy-HOLDSTILL] t=1214 dazzle why=rupture act=stand reason=no-escape left=2.0 enemies=2 hp=0.30 cost=600 threat=900 walk=600 walkHp=0.80 mode=retreat grave=0.4",
 }
 

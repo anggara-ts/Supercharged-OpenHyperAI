@@ -13,8 +13,9 @@ local OHA_MUTED = {
 	-- line stays: it carries acted= and died=, and tests/test_hold_still_rules.lua reads it. Maintainer, 2026-12-31
 	-- (#674, "agree to all defaults"): only the end-of-debuff move is muted (138 of 338 move lines in games 230-249);
 	-- the tower, zone, danger, fight, cap and grave (#375) moves print, so the log says why a stand let go (live game
-	-- a1bff8d, 45:13: Puck's Blink under Rupture came after a move whose reason was muted).
-	"^%[SHy%-HOLDSTILL%].-act=move reason=ending",
+	-- a1bff8d, 45:13: Puck's Blink under Rupture came after a move whose reason was muted). Anchored to the move line
+	-- itself: a jump's cast-skip / cast-go / cast-free line in the same window also ends in act=move reason=ending and prints.
+	"^%[SHy%-HOLDSTILL%] t=%S+ %S+ why=%S+ act=move reason=ending",
 	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
 	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
