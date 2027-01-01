@@ -1023,7 +1023,7 @@ function EscapeRules.FogChaseJaunt(c)
 	if closing and not c.ending and orbToSpot > land * 0.5 then
 		return false, "closing"
 	end
-	if c.fight == nil then
+	if not c.fight then
 		return false, "fight-off"
 	end
 	if c.outnumbered then

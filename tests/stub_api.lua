@@ -145,6 +145,9 @@ local CONSTANTS = {
 	BARRACKS_BOT_RANGED = 5,
 	DOTA_ABILITY_BEHAVIOR_NO_TARGET = 4,
 	DOTA_ABILITY_BEHAVIOR_UNIT_TARGET = 8,
+	-- The game's value (docs/BOT_API_RUNTIME.md, the [SHy-API] dump). A fabricated number could carry the PASSIVE bit
+	-- (2), and the passive-proc filter (DodgeRules.PassiveProc, #621) then dropped a unit-target test projectile.
+	ABILITY_BEHAVIOR_UNIT_TARGET = 8,
 	DOTA_ABILITY_BEHAVIOR_POINT = 16,
 	DOTA_ABILITY_BEHAVIOR_AOE = 32,
 	DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE = 64,

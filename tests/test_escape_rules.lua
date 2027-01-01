@@ -748,10 +748,10 @@ T.test("escape rules: the chase Jaunt into the fog (game 236, 14:00, Keeper of t
 	T.eq(select(2, R.FogChaseJaunt(with({ outnumbered = true }))), "outnumbered", "a group where she lands")
 	T.eq(select(2, R.FogChaseJaunt(with({ tower = true }))), "tower", "an enemy tower where she lands")
 	-- The fight must still be on (game 344 fix): no fight read gives fight-off, after the Orb's pass checks.
-	T.eq(select(2, R.FogChaseJaunt(with({ fight = nil }))), "fight-off", "nobody on the fight")
-	T.eq(select(2, R.FogChaseJaunt(with({ fight = nil, orbToSpot = 700, prevOrbToSpot = 750 }))), "far", "pass first")
+	T.eq(select(2, R.FogChaseJaunt(with({ fight = false }))), "fight-off", "nobody on the fight")
+	T.eq(select(2, R.FogChaseJaunt(with({ fight = false, orbToSpot = 700, prevOrbToSpot = 750 }))), "far", "pass first")
 	T.eq(
-		select(2, R.FogChaseJaunt(with({ fight = nil, orbToSpot = 500, prevOrbToSpot = 600 }))),
+		select(2, R.FogChaseJaunt(with({ fight = false, orbToSpot = 500, prevOrbToSpot = 600 }))),
 		"closing",
 		"closing first"
 	)
