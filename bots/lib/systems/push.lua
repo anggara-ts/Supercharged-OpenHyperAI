@@ -4190,7 +4190,7 @@ local function GlyphWaitEnd(bot, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s yields=%d",
+			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s",
 			DotaTime(),
 			ShortHeroName(bot),
 			why,
@@ -4210,8 +4210,7 @@ local function GlyphWaitEnd(bot, why)
 			wait.repaths or 0,
 			wait.edgeSlot or 0,
 			wait.gaps or 0,
-			Push.GlyphOffText(wait, DotaTime()),
-			wait.yields or 0
+			Push.GlyphOffText(wait, DotaTime())
 		)
 	)
 end
@@ -4257,6 +4256,46 @@ local function GlyphBotSlot(bot)
 		end
 	end
 	return 3
+end
+-- The item think's walk-out (Usage.LeaveGlyphedTower, kept in push by LaneTowerRules.GlyphHoldKeepInPush) moved the
+-- bot on this think: the Glyph wait gives no move, or this one replaces it (headless 345 t=2512-2516,
+-- PushRules.GlyphWaitYield). GlyphWaitThink calls it before its holdMaxDist sample and before every order it gives: the
+-- distance on a yield think is the walk-out's, not the wait's hold (a walk-out goal can lie past the wait's cap:
+-- headless 345 goal=1449). Returns true on a yield think; GlyphWaitThink then returns true, so the rest of PushThink
+-- gives no order either. The exit walk starts over when the wait acts again (no stall read across the yield). Line,
+-- once per yield episode (a yield think prints no glyph-wait line): [SHy-PUSH] glyph-wait-yield why=walk-out; its n=
+-- counts the episodes (wait.yields).
+function Push.GlyphWaitYieldThink(bot, wait, mode, distance, reach, now)
+	local leaveHold = bot._glyphLeaveHold
+	local yieldWhy = type(leaveHold) == "table" and PushRules.GlyphWaitYield(leaveHold.moveAt, now) or nil
+	if yieldWhy == nil then
+		return false
+	end
+	wait.goal = nil
+	wait.exit = nil
+	if PushRules.GlyphYieldNewEpisode(wait.yieldAt, now) then
+		wait.yields = (wait.yields or 0) + 1
+		if not Fu.IsMeepoClone(bot) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s glyph-wait-yield why=%s tower=%s hold=%s mode=%s n=%d dist=%d reach=%d hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					yieldWhy,
+					wait.name,
+					tostring(leaveHold.towerName),
+					tostring(mode),
+					wait.yields,
+					math.floor(distance),
+					math.floor(reach),
+					Fu.GetHP(bot)
+				)
+			)
+		end
+	end
+	wait.yieldAt = now
+	return true
 end
 local function GlyphEdgeDirection(tower, lane, bot)
 	local towerLocation = tower:GetLocation()
@@ -4496,11 +4535,11 @@ local function GlyphWaitThink(bot, lane)
 	if wait.regain and distance <= reach + GLYPH_BACK_MAX then
 		wait.regain = nil
 	end
-	-- The item think's walk-out moved the bot on this think (the yield below): its distance is the walk-out's, not the
-	-- wait's hold, so holdMaxDist is not sampled (a walk-out goal can lie past the wait's cap: headless 345 goal=1449).
-	local leaveHold = bot._glyphLeaveHold
-	local yieldWhy = type(leaveHold) == "table" and PushRules.GlyphWaitYield(leaveHold.moveAt, now) or nil
-	if not wait.regain and mode ~= "back" and now - wait.start >= 2 and yieldWhy == nil then
+	-- The item think's walk-out moved the bot on this think (Push.GlyphWaitYieldThink): no holdMaxDist sample, no order.
+	if Push.GlyphWaitYieldThink(bot, wait, mode, distance, reach, now) then
+		return true
+	end
+	if not wait.regain and mode ~= "back" and now - wait.start >= 2 then
 		wait.holdMaxDist = math.max(wait.holdMaxDist, distance)
 	end
 	if (mode ~= wait.mode or why ~= wait.why) and now >= (wait.logAt or -999) then
@@ -4530,38 +4569,6 @@ local function GlyphWaitThink(bot, lane)
 				)
 			)
 		end
-	end
-	-- The item think's walk-out (Usage.LeaveGlyphedTower, kept in push by LaneTowerRules.GlyphHoldKeepInPush) moved the
-	-- bot on this think: no move here, or this one replaces it (headless 345 t=2512-2516, PushRules.GlyphWaitYield).
-	-- Returns true so the rest of PushThink gives no order either. The exit walk starts over when the wait acts again
-	-- (no stall read across the yield). Line, once per yield episode: [SHy-PUSH] glyph-wait-yield why=walk-out; the
-	-- episodes count as yields= on glyph-end.
-	if yieldWhy ~= nil then
-		wait.goal = nil
-		wait.exit = nil
-		if PushRules.GlyphYieldNewEpisode(wait.yieldAt, now) then
-			wait.yields = (wait.yields or 0) + 1
-			if not Fu.IsMeepoClone(bot) then
-				pcall(
-					print,
-					string.format(
-						"[SHy-PUSH] t=%.0f %s glyph-wait-yield why=%s tower=%s hold=%s mode=%s n=%d dist=%d reach=%d hp=%.2f",
-						now,
-						ShortHeroName(bot),
-						yieldWhy,
-						wait.name,
-						tostring(leaveHold.towerName),
-						tostring(mode),
-						wait.yields,
-						math.floor(distance),
-						math.floor(reach),
-						Fu.GetHP(bot)
-					)
-				)
-			end
-		end
-		wait.yieldAt = now
-		return true
 	end
 	if fightTarget ~= nil then
 		wait.goal = nil

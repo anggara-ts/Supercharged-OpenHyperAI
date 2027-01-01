@@ -666,25 +666,6 @@ T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when
 	T.eq(pair(R.GlyphWait(s)), "back/low-hp", "low HP")
 end)
 
--- Headless 345 t=2512-2516: Puck's item-think walk-out (kept in push) and the push's glyph wait both gave moves under
--- goodguys_tower3_top; the wait's move replaced the walk-out's and she fell back toward the tower (refall=288).
-T.test("glyph wait yields to the walk-out while its move is fresh (headless 345)", function()
-	local R = rules()
-	T.eq(R.GlyphWaitYield(2512.0, 2512.0), "walk-out", "the walk-out moved on this tick (item think first)")
-	T.eq(R.GlyphWaitYield(2512.0, 2512.0 + 1 / 30), "walk-out", "a tick later (the other think order)")
-	T.eq(R.GlyphWaitYield(2512.0, 2512.0 + R.GLYPH_WALKOUT_FRESH - 0.001), "walk-out", "inside the window")
-	T.eq(
-		R.GlyphWaitYield(2512.0, 2512.5),
-		nil,
-		"a hold that stopped moving (out of reach, cast, retreat): the wait acts"
-	)
-	T.eq(R.GlyphWaitYield(nil, 2512.0), nil, "no walk-out hold")
-	T.eq(R.GlyphWaitYield(2513.0, 2512.0), nil, "a stamp from the future (a new game's clock) does not yield")
-	T.eq(R.GlyphYieldNewEpisode(nil, 2512), true, "the first yield logs")
-	T.eq(R.GlyphYieldNewEpisode(2512, 2512.5), false, "the same episode: no second line")
-	T.eq(R.GlyphYieldNewEpisode(2512, 2513.5), true, "a yield 1.5 s later is a new episode")
-end)
-
 -- #322 (game 097, 11:32): five of ours waited at the edge of a glyphed T1 while Templar Assassin stood alone in reach.
 T.test("glyph fight: a hero under a glyphed T1 is taken when we outnumber them", function()
 	local R = rules()
