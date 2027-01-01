@@ -277,3 +277,67 @@ T.test("chain frost check: the outpost mode asks it before it reads any projecti
 	local _, count = string.gsub(src, "ChainFrostNear%(%)", "")
 	T.eq(count, 1, "one definition and no other caller of the projectile scan")
 end)
+
+T.test("chain frost cast: the callback's cast is read, printed and remembered for sinceCast (#543)", function()
+	local Reads = loadGame(PLAIN_ALLIES, PLAIN_ENEMIES)
+	local ours, theirs = GetTeam(), GetOpposingTeam()
+	local cast = {
+		spell = "lich_chain_frost",
+		team = theirs,
+		heroName = "npc_dota_hero_lich",
+		location = { x = 100.7, y = -200.2 },
+	}
+	local found = Reads.ChainFrostCastOf(cast, ours)
+	T.eq(found.caster, "lich")
+	T.eq(found.x, 100.7)
+	T.eq(found.y, -200.2)
+	T.eq(Reads.ChainFrostCastOf({ spell = "lich_chain_frost", team = ours }, ours), nil, "our own Lich's cast")
+	T.eq(Reads.ChainFrostCastOf({ spell = "lich_frost_nova", team = theirs }, ours), nil, "another spell")
+	T.eq(Reads.ChainFrostCastOf({ spell = "lich_chain_frost" }, ours), nil, "the caster's team is not known")
+	T.eq(Reads.ChainFrostCastOf(nil, ours), nil)
+	local bare = Reads.ChainFrostCastOf({ spell = "lich_chain_frost", team = theirs }, ours)
+	T.eq(bare.x, nil, "a cast without a location")
+	T.eq(bare.caster, "?")
+	T.eq(
+		Reads.FormatChainFrostCast(12.34, "dire", found, "lina", 80),
+		"[SHy-PROJ] t=12.3 dire chain-frost-cast caster=lich loc=100,-201 nearest=lina dist=80"
+	)
+	T.eq(
+		Reads.FormatChainFrostCast(12, "radiant", bare, nil, nil),
+		"[SHy-PROJ] t=12.0 radiant chain-frost-cast caster=? loc=- nearest=- dist=-1"
+	)
+
+	-- The listener: added once, silent for other casts, one line and a time stamp for a Chain Frost.
+	local listener, added = nil, 0
+	package.loaded[GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker"] = {
+		AddCastListener = function(fn)
+			added = added + 1
+			listener = fn
+		end,
+	}
+	T.eq(Reads.ChainFrostSinceCast(DotaTime()), nil, "no cast yet")
+	Reads.ChainFrostListen()
+	Reads.ChainFrostListen()
+	T.eq(added, 1, "one listener per Lua state")
+	listener({ spell = "lich_frost_nova", team = theirs })
+	T.eq(#lines("chain-frost-cast"), 0)
+	T.eq(Reads.ChainFrostSinceCast(DotaTime()), nil)
+	listener(cast)
+	T.eq(#lines("chain-frost-cast"), 1)
+	T.ok(string.find(lines("chain-frost-cast")[1], "caster=lich loc=100,-201", 1, true) ~= nil)
+	T.eq(Reads.ChainFrostSinceCast(DotaTime()), 0)
+	T.stub.time = T.stub.time + 2.5
+	T.near(Reads.ChainFrostSinceCast(DotaTime()), 2.5, 0.001)
+	T.stub.time = T.stub.time + 30
+	T.eq(Reads.ChainFrostSinceCast(DotaTime()), nil, "an old cast is forgotten")
+end)
+
+T.test("chain frost cast: the outpost mode's spread line carries sinceCast= and slowed= (#543)", function()
+	local src = T.read("bots/mode_outpost_generic.lua")
+	T.ok(string.find(src, "Reads.ChainFrostListen()", 1, true) ~= nil, "the listener is added from the outpost mode")
+	T.ok(
+		string.find(src, "chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d", 1, true) ~= nil,
+		"the spread line prints both"
+	)
+	T.ok(string.find(src, 'HasModifier("modifier_lich_chainfrost_slow")', 1, true) ~= nil)
+end)

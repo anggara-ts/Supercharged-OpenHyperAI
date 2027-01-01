@@ -132,6 +132,9 @@ local function ConsiderChainFrostSpread()
 	if not require(GetScriptDirectory() .. "/lib/systems/projectile_reads").ChainFrostPossible() then
 		return false
 	end
+	-- Log only (#543): the cast callback's view of the same Chain Frost, for sinceCast= below.
+	local Reads = require(GetScriptDirectory() .. "/lib/systems/projectile_reads")
+	Reads.ChainFrostListen()
 	local ok, frostTarget = pcall(ChainFrostNear)
 	if not ok or frostTarget == nil then
 		return false
@@ -147,17 +150,34 @@ local function ConsiderChainFrostSpread()
 		return false
 	end
 	-- [SHy-OUTPOST] t= <hero> chain-frost-spread target=<the hero it flies at> allies=<other allied heroes within
-	-- 650>: the bot steps away from a Chain Frost in flight. At most once per 2 s per bot.
+	-- 650> sinceCast=<seconds since the cast callback reported a Chain Frost, - when it did not> slowed=<allied heroes
+	-- within 700, this bot included, that carry the Chain Frost slow: 0 means the modifier could not have warned yet>:
+	-- the bot steps away from a Chain Frost in flight. At most once per 2 s per bot.
 	if DotaTime() - (bot._chainFrostSpreadLogAt or -100) >= 2 then
 		bot._chainFrostSpreadLogAt = DotaTime()
 		pcall(function()
+			local slowed = 0
+			for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+				if
+					ally ~= nil
+					and not ally:IsNull()
+					and ally:IsAlive()
+					and (ally == bot or GetUnitToUnitDistance(bot, ally) <= 700)
+					and ally:HasModifier("modifier_lich_chainfrost_slow")
+				then
+					slowed = slowed + 1
+				end
+			end
+			local sinceCast = Reads.ChainFrostSinceCast(DotaTime())
 			print(
 				string.format(
-					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d",
+					"[SHy-OUTPOST] t=%.0f %s chain-frost-spread target=%s allies=%d sinceCast=%s slowed=%d",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					(string.gsub(frostTarget:GetUnitName(), "npc_dota_hero_", "")),
-					near
+					near,
+					sinceCast ~= nil and string.format("%.1f", sinceCast) or "-",
+					slowed
 				)
 			)
 		end)

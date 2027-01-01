@@ -35,6 +35,8 @@
 --   [SHy-PROJ] t= <hero> chain-frost-check=on|off team= players= hero=<lich|rubick|morphling|->
 --     once per team, when the hero names of both teams are known: whether the outpost mode's Chain Frost check (the
 --     second largest source of returned entries in game 343) runs in this game. See ChainFrostPossible below.
+--   [SHy-PROJ] t= <radiant|dire> chain-frost-cast caster= loc=<x,y|-> nearest=<our hero nearest to loc> dist=
+--     the cast callback reported a Chain Frost of the other team (log only, see ChainFrostListen below).
 -- Install prints nothing: a line printed while the scripts load does not reach the console (game 343: neither this
 -- module's install line nor unit_read_guard's was in the log). The first counts line shows the wrapper runs.
 local ProjectileReads = {}
@@ -367,6 +369,115 @@ function ProjectileReads.ChainFrostPossible()
 		print(ProjectileReads.FormatChainFrost(DotaTime(), HeroName(), OurTeam(), players, possible, found))
 	end
 	return possible
+end
+
+-- What the cast callback knows of a Chain Frost (#543; maintainer, 2027-01-01: "can we instead detect if enemy is
+-- casting chain frost whichever the target"). Log only for now: it answers whether the callback comes before every
+-- Chain Frost the projectile read finds, how long before, and whether its location is the target's spot. The outpost
+-- mode's chain-frost-spread line prints sinceCast= from it. If it does, the leaking projectile read can be replaced
+-- by the callback and the two modifiers a hit leaves (modifier_lich_chainfrost_slow, and
+-- modifier_lich_chainfrost_frostbound on the last unit hit; resource/localization/abilities_english.txt of the
+-- extraction of 2026-12-11).
+ProjectileReads.CHAIN_FROST_SPELL = "lich_chain_frost"
+ProjectileReads.CHAIN_FROST_CAST_KEPT = 30 -- seconds a cast is remembered for sinceCast=
+
+local chainFrostCastAt = nil
+local chainFrostListening = false
+
+-- Pure: tests read it. `cast` is what EnemySpells.AddCastListener hands over. Returns { x, y, caster } for a Chain
+-- Frost cast by the other team (x and y nil when the callback gave no location), nil for anything else.
+function ProjectileReads.ChainFrostCastOf(cast, ourTeam)
+	if type(cast) ~= "table" or cast.spell ~= ProjectileReads.CHAIN_FROST_SPELL then
+		return nil
+	end
+	if cast.team == nil or cast.team == ourTeam then
+		return nil
+	end
+	local x, y = nil, nil
+	local location = cast.location
+	if location ~= nil then
+		local ok = pcall(function()
+			x, y = location.x, location.y
+		end)
+		if not ok or type(x) ~= "number" or type(y) ~= "number" then
+			x, y = nil, nil
+		end
+	end
+	local caster = "?"
+	if type(cast.heroName) == "string" then
+		caster = (string.gsub(cast.heroName, "npc_dota_hero_", ""))
+	end
+	return { x = x, y = y, caster = caster }
+end
+
+-- Pure: tests read it.
+function ProjectileReads.FormatChainFrostCast(now, teamName, found, nearest, nearestDist)
+	return string.format(
+		"[SHy-PROJ] t=%.1f %s chain-frost-cast caster=%s loc=%s nearest=%s dist=%d",
+		now,
+		teamName,
+		found.caster,
+		found.x ~= nil and string.format("%d,%d", math.floor(found.x), math.floor(found.y)) or "-",
+		nearest or "-",
+		nearestDist or -1
+	)
+end
+
+local function OnChainFrostCast(cast)
+	local team = OurTeam()
+	local found = ProjectileReads.ChainFrostCastOf(cast, team)
+	if found == nil then
+		return
+	end
+	local now = DotaTime()
+	chainFrostCastAt = now
+	if not logOn then
+		return
+	end
+	local nearest, nearestDist = nil, nil
+	if found.x ~= nil then
+		pcall(function()
+			local spot = Vector(found.x, found.y, 0)
+			for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+				if ally ~= nil and not ally:IsNull() and ally:IsAlive() then
+					local dist = GetUnitToLocationDistance(ally, spot)
+					if nearestDist == nil or dist < nearestDist then
+						nearest, nearestDist = (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")), math.floor(dist)
+					end
+				end
+			end
+		end)
+	end
+	print(
+		ProjectileReads.FormatChainFrostCast(
+			now,
+			team == TEAM_RADIANT and "radiant" or "dire",
+			found,
+			nearest,
+			nearestDist
+		)
+	)
+end
+
+-- Adds the listener once per team's Lua state (the shared cast callback of enemy_spell_tracker.lua). Called from the
+-- outpost mode once its Chain Frost check is known to run in this game.
+function ProjectileReads.ChainFrostListen()
+	if chainFrostListening then
+		return
+	end
+	chainFrostListening = true
+	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	if ok and type(EnemySpells) == "table" and EnemySpells.AddCastListener ~= nil then
+		pcall(EnemySpells.AddCastListener, OnChainFrostCast)
+	end
+end
+
+-- Seconds since the last Chain Frost the callback reported, nil when there was none in CHAIN_FROST_CAST_KEPT seconds.
+function ProjectileReads.ChainFrostSinceCast(now)
+	if chainFrostCastAt == nil or now - chainFrostCastAt > ProjectileReads.CHAIN_FROST_CAST_KEPT then
+		return nil
+	end
+	return now - chainFrostCastAt
 end
 
 return ProjectileReads
