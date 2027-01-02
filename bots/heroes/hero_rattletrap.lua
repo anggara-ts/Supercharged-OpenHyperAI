@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastProbe = require(GetScriptDirectory() .. "/lib/systems/cast_probe")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -186,6 +187,8 @@ function X.SkillsComplement()
 	end
 	jetpackDesire = X.ConsiderJetpack()
 	if jetpackDesire > 0 then
+		-- #47 sweep (games 376, 384): no Jetpack cast was seen with the Shard owned.
+		CastProbe.Cast(bot, "RATTLETRAP", "jetpack", string.format("hp=%.2f", Fu.GetHP(bot)))
 		bot:Action_UseAbility(jetpackAbility)
 		return
 	end
@@ -577,6 +580,7 @@ function X.ConsiderJetpack()
 	if not Fu.CanCastAbility(jetpackAbility) then
 		return BOT_ACTION_DESIRE_NONE
 	end
+	CastProbe.Ready(bot, "RATTLETRAP", "jetpack", jetpackAbility)
 	if isRetreating and bot:GetActiveModeDesire() > 0.5 then
 		local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
 		for _, enemyHero in pairs(nearbyEnemies) do

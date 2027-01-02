@@ -397,6 +397,9 @@ local function levelLich(api, refuseBefore, dropFirstOrderAt, noPoint, freeTalen
 		if level > 1 and not noPoint[level] then
 			points = points + 1
 		end
+		if api.atLevel ~= nil then
+			api.atLevel(level, unit, byName)
+		end
 		for _ = 1, 12 do
 			Stub.time = Stub.time + 2
 			think()
@@ -437,6 +440,27 @@ T.test("level-up: talents at 10 / 15 / 20 / 25 and 27-30 when the engine API ans
 	T.ok(string.find(printed, "ranks-18 level=18 points=0", 1, true), "the ranks line at level 18:\n" .. printed)
 	local _, learnedLines = string.gsub(printed, "%[SHy%-TALENT%] t=%d+ lich learned=", "")
 	T.eq(learnedLines, 8, "[SHy-TALENT] learned= lines")
+end)
+
+T.test("level-up: an entry that waits for a hero level lets a later entry take the point (#47)", function()
+	-- Sweep game 380: Eldwurm's Edda raised Winter Wyvern's Splinter Blast to 4/5 at hero level 5, and the list's
+	-- 4th point in it waited for level 9 with the points unspent. Here an extra Frost Nova rank (max 5) at level 3.
+	local nova
+	local learnedAt, printed, points = levelLich({
+		atLevel = function(level, unit, byName)
+			if level == 3 then
+				nova = unit:GetAbilityByName("lich_frost_nova")
+				byName.lich_frost_nova.maxLevel = 5
+				nova._maxLevel = 5
+				nova._learned = (nova._learned or 0) + 1
+			end
+		end,
+	})
+	T.eq(points, 0, "unspent points at level 30")
+	T.eq(nova._learned, 5, "Frost Nova: 4 points and the extra rank")
+	T.ok(string.find(printed, "level-wait-skip wait=lich_frost_nova", 1, true), "the skip line:\n" .. printed)
+	T.ok(not string.find(printed, "%[SHy%-SKILL%] t=%d+ lich waiting"), "no entry held the list back:\n" .. printed)
+	T.ok(string.find(table.concat(learnedAt, ","), "lich_sinister_gaze@3", 1, true), "level 3 took the next entry")
 end)
 
 T.test("level-up: a talent does not wait for GetHeroLevelRequiredToUpgrade / CanAbilityBeUpgraded", function()

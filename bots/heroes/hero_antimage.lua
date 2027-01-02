@@ -143,6 +143,10 @@ local counterspellAbility =
 local manaVoidAbility = SafeAbility(bot:GetAbilityByName("antimage_mana_void"), "antimage_mana_void", "antimage")
 local blinkDesire, blinkLocation
 local counterspellDesire
+-- Counterspell Ally (#47; a Shard upgrade is unverified, see X.ConsiderCounterspellAlly): not on the hero's slots at
+-- load (the [SHy-API] abilities line of the sweep games has no slot 3), so the handle is read again each think.
+local counterspellAllyAbility
+local counterspellAllyDesire, counterspellAllyTarget
 local manaVoidDesire, manaVoidTarget
 local blinkVoidDesire, blinkVoidLocation, blinkVoidTarget
 local botTarget
@@ -172,6 +176,11 @@ function X.SkillsComplement()
 	if counterspellDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbility(counterspellAbility)
+		return
+	end
+	counterspellAllyDesire, counterspellAllyTarget = X.ConsiderCounterspellAlly()
+	if counterspellAllyDesire > 0 then
+		bot:Action_UseAbilityOnEntity(counterspellAllyAbility, counterspellAllyTarget)
 		return
 	end
 	blinkDesire, blinkLocation = X.ConsiderBlink()
@@ -357,6 +366,103 @@ function X.ConsiderCounterSpell()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Counterspell Ally (Shard, #47, static check 2027-01-01: never cast). 7052 game files,
+-- npc_dota_hero_antimage.txt antimage_counterspell_ally: unit target, friendly hero, immediate, AbilityCastRange 600,
+-- AbilityCastPoint 0, AbilityCooldown 3, AbilityManaCost 50, duration 1.2 (abilities_english.txt: "an anti-magic shell
+-- around an allied hero that blocks and reflects any targeted spells"). Cast on an ally when a targeted spell is about
+-- to land, read the way Lotus Orb reads it (ability_item_usage_generic.lua item_lotus_orb): a tracking spell
+-- projectile (Fu.FindUnitTargetProjectileIncoming) due within COUNTERSPELL_ALLY_TTI seconds, or an enemy hero in the
+-- cast point of a unit-target spell, facing the ally (Fu.FindWillBeCastUnitTargetSpell). The enemy-spell tracker
+-- (bots/lib/systems/enemy_spell_tracker.lua) records casts after the fact and has no cast-point read, so it is not
+-- used here. The shell lasts 1.2 s: a projectile more than 1.0 s away waits (the time to impact is
+-- Fu.TrackingProjectileWindow's, from the projectile's closing speed).
+-- The Counterspell modifier is modifier_antimage_counterspell (abilities_english.txt); the ally spell's own modifier
+-- name is not in the game files (unverified), so only that one, Lotus Orb's and Linken's are checked.
+-- UNVERIFIED that any item grants the spell in 7.42: both of its Shard markers are commented out in the 7052 file
+-- (antimage_counterspell's AbilityDraftExtraAbilities, the ally spell's IsGrantedByShard), and abilities_english.txt
+-- gives Counterspell's Shard another effect ("Creates a blinked fragment of Anti-Mage next to the enemy caster").
+-- In the sweep (games 379, 385: Shard bought at 19:50 and 27:33) no log named the spell. The once-per-game
+-- shard-check line settles it; with the Shard owned and no spell, the handle is no longer read.
+-- [SHy-ANTIMAGE] t= antimage shard-check ally-spell=found|none (once, with the Shard), ally-shield-cast ally=
+-- why=projectile|will-cast spell= from= tti= (at most every 3 s).
+X.COUNTERSPELL_ALLY_TTI = 1.0
+function X.LogCounterspellAllyShardCheck(found)
+	if bot._counterspellAllyChecked or not Fu.HasAghanimsShard(bot) then
+		return
+	end
+	bot._counterspellAllyChecked = true
+	bot._counterspellAllyMissing = not found
+	print(
+		string.format(
+			"[SHy-ANTIMAGE] t=%.0f antimage shard-check ally-spell=%s",
+			DotaTime(),
+			found and "found" or "none"
+		)
+	)
+end
+function X.CounterspellAllyThreat(ally)
+	local projectile = Fu.FindUnitTargetProjectileIncoming(ally, 2000, function(candidate)
+		local _, tti = Fu.TrackingProjectileWindow(ally, candidate, 0)
+		return tti ~= nil and tti <= X.COUNTERSPELL_ALLY_TTI
+	end)
+	if projectile ~= nil then
+		local _, tti = Fu.TrackingProjectileWindow(ally, projectile, 0)
+		local spell = projectile.ability ~= nil and projectile.ability:GetName() or "?"
+		local from = projectile.caster ~= nil and projectile.caster:GetUnitName() or "?"
+		return "projectile", spell, from, tti
+	end
+	local caster, spellHandle = Fu.FindWillBeCastUnitTargetSpell(ally, 1200)
+	if caster ~= nil then
+		return "will-cast", spellHandle ~= nil and spellHandle:GetName() or "?", caster:GetUnitName(), nil
+	end
+	return nil
+end
+function X.ConsiderCounterspellAlly()
+	if bot._counterspellAllyMissing then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	counterspellAllyAbility = bot:GetAbilityByName("antimage_counterspell_ally")
+	X.LogCounterspellAllyShardCheck(counterspellAllyAbility ~= nil)
+	if counterspellAllyAbility == nil or not Fu.CanCastAbility(counterspellAllyAbility) then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- Keep the mana for his own Blink (his escape): the ally shell has a 3 s cooldown and could drain him.
+	if bot:GetMana() - counterspellAllyAbility:GetManaCost() < blinkAbility:GetManaCost() then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	local castRange = counterspellAllyAbility:GetCastRange() + 100
+	for _, ally in pairs(Fu.GetNearbyHeroes(bot, math.min(castRange, 1600), false, BOT_MODE_NONE)) do
+		if
+			Fu.IsValidHero(ally)
+			and ally ~= bot
+			and not ally:IsIllusion()
+			and not ally:IsInvulnerable()
+			and not ally:HasModifier("modifier_antimage_counterspell")
+			and not ally:HasModifier("modifier_item_lotus_orb_active")
+			and not ally:HasModifier("modifier_item_sphere_target")
+		then
+			local why, spell, from, tti = X.CounterspellAllyThreat(ally)
+			if why ~= nil then
+				if DotaTime() >= (bot._counterspellAllyLogAt or -99) then
+					bot._counterspellAllyLogAt = DotaTime() + 3
+					print(
+						string.format(
+							"[SHy-ANTIMAGE] t=%.0f antimage ally-shield-cast ally=%s why=%s spell=%s from=%s tti=%s",
+							DotaTime(),
+							(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+							why,
+							tostring(spell),
+							(string.gsub(tostring(from), "npc_dota_hero_", "")),
+							tti ~= nil and string.format("%.2f", tti) or "-"
+						)
+					)
+				end
+				return BOT_ACTION_DESIRE_HIGH, ally
+			end
+		end
+	end
+	return BOT_ACTION_DESIRE_NONE, nil
 end
 function X.ConsiderManaVoid()
 	if not manaVoidAbility:IsFullyCastable() then

@@ -805,6 +805,40 @@ local function LevelUpAbilities()
 				LogTalent(fallback)
 			end
 		else
+			-- (#47, sweep game 380) The entry waits for a hero level: spend the point on the next entry that can be
+			-- learned now, and keep the waiting one first. Winter Wyvern's Eldwurm's Edda raised Splinter Blast from
+			-- 3/4 to 4/5 at hero level 5 (t=583 edda-result), so the list's 4th Splinter Blast point asked for rank 5
+			-- at level 7; the engine wants level 9 for it (`[SHy-SKILL] waiting ... rank=4 required=9`), and two points
+			-- sat unspent until then. Talents keep their own path above.
+			if
+				not ability:IsHidden()
+				and not ability:IsTalent()
+				and level < ability:GetHeroLevelRequiredToUpgrade()
+			then
+				for index = 2, #abilityLevelUpList do
+					local laterName = abilityLevelUpList[index]
+					local later = laterName ~= nil and laterName ~= abilityName and bot:GetAbilityByName(laterName)
+						or nil
+					if later ~= nil and not later:IsTalent() and CanLearn(later) then
+						table.remove(abilityLevelUpList, index)
+						bot:ActionImmediate_LevelAbility(laterName)
+						print(
+							string.format(
+								"[SHy-SKILL] t=%.0f %s level-wait-skip wait=%s required=%d took=%s from=%d level=%d points=%d",
+								DotaTime(),
+								(string.gsub(botName, "npc_dota_hero_", "")),
+								abilityName,
+								ability:GetHeroLevelRequiredToUpgrade(),
+								laterName,
+								index,
+								level,
+								bot:GetAbilityPoints()
+							)
+						)
+						return
+					end
+				end
+			end
 			log("[WARN] Skipped to level up ability %s for %s for this time because it may fail.", abilityName, botName)
 			if level > 25 then
 				log("[WARN] Ignore ability %s for %s because it may always fail.", abilityName, botName)
@@ -10924,21 +10958,84 @@ Usage.ConsiderItemDesire["item_new"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Soul Ring (#47, sweep games 372-389: 13 of 26 holders never used it). The rules and the game data are in
+-- bots/lib/systems/soul_ring_rules.lua: farm / lane as before, and now also a fight or a push right before a spell the
+-- hero cannot afford without the ring. [SHy-ITEM] soul-ring why=fight|push spell= cost= mana= hpAfter= (each use;
+-- the ring's cooldown is 30 s).
+Usage.SoulRingRules = require(GetScriptDirectory() .. "/lib/systems/soul_ring_rules")
+-- The cheapest learned, ready, non-passive spell the hero cannot afford now: its cost and name, or nil.
+function Usage.SoulRingShortSpell()
+	local mana = bot:GetMana()
+	local bestCost, bestName = nil, nil
+	for slot = 0, 9 do
+		local ability = bot:GetAbilityInSlot(slot)
+		if
+			ability ~= nil
+			and not ability:IsNull()
+			and not ability:IsTalent()
+			and not ability:IsHidden()
+			and not ability:IsPassive()
+			and ability:GetLevel() > 0
+			and ability:IsCooldownReady()
+		then
+			local cost = ability:GetManaCost()
+			if cost ~= nil and cost > mana and (bestCost == nil or cost < bestCost) then
+				bestCost, bestName = cost, ability:GetName()
+			end
+		end
+	end
+	return bestCost, bestName
+end
 Usage.ConsiderItemDesire["item_soul_ring"] = function(item)
 	local castType = "none"
 	local hEffectTarget = bot
 	local castReason = nil
 	local activeMode = bot:GetActiveMode()
-	local mpRatio = Fu.GetMP(bot)
-	local hpRatio = bot:OriginalGetHealth() / bot:OriginalGetMaxHealth()
 	-- Techies uses it in his own script, only right before a Blast Off he cannot afford.
 	if botName == "npc_dota_hero_techies" then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	if (activeMode == BOT_MODE_FARM or activeMode == BOT_MODE_LANING) and hpRatio > 0.5 and mpRatio < 0.5 then
-		return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+	local state = {
+		hp = bot:OriginalGetHealth(),
+		maxHp = bot:OriginalGetMaxHealth(),
+		mana = bot:GetMana(),
+		maxMana = bot:GetMaxMana(),
+	}
+	if activeMode == BOT_MODE_FARM then
+		state.mode = "farm"
+	elseif activeMode == BOT_MODE_LANING then
+		state.mode = "laning"
+	elseif Fu.IsGoingOnSomeone(bot) or Fu.IsInTeamFight(bot, 1200) then
+		state.mode = "fight"
+	elseif Fu.IsPushing(bot) then
+		state.mode = "push"
+		state.foes = #Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) > 0
+			or #(bot:GetNearbyLaneCreeps(800, true) or {}) > 0
 	end
-	return BOT_ACTION_DESIRE_NONE
+	local spellName = nil
+	if state.mode == "fight" or (state.mode == "push" and state.foes) then
+		state.spellCost, spellName = Usage.SoulRingShortSpell()
+	end
+	local why = Usage.SoulRingRules.Why(state)
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if why ~= "farm" and DotaTime() >= (bot._soulRingLogAt or -99) then
+		bot._soulRingLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s soul-ring why=%s spell=%s cost=%.0f mana=%.0f hpAfter=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				tostring(spellName),
+				state.spellCost or 0,
+				state.mana,
+				(state.hp - Usage.SoulRingRules.HP_COST) / state.maxHp
+			)
+		)
+	end
+	return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 end
 Usage.ConsiderItemDesire["item_pavise"] = function(item)
 	local castRange = 1000 + castRangeBonus

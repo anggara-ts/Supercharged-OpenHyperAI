@@ -2144,6 +2144,9 @@ function ItemPurchaseThink()
 	-- No Blood Grenade rebuys: the one in the starting build (bought before the horn) is all a
 	-- hero needs. Rebuys landed in full bags (Lina, Earthshaker in the backpack).
 	if not bot.hasBuyShard and GetItemStockCount("item_aghanims_shard") > 0 and gold >= 1400 then
+		-- #47: the Shard read (bots/lib/systems/shard_read.lua) latches from this order, since the bot API does not
+		-- show the Shard buff and a Shard bought at the fountain is consumed before it shows in a slot.
+		bot.ohaShardOrderAt = DotaTime()
 		bot.hasBuyShard = true
 		bot:ActionImmediate_PurchaseItem("item_aghanims_shard")
 	end

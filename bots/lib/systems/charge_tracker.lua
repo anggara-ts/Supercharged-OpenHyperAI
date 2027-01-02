@@ -123,8 +123,10 @@ local function TalentLearned(bot, name)
 	return okT and trained == true
 end
 
+-- The shared Shard read (#47): the bot API does not show the Shard buff (bots/lib/systems/shard_read.lua).
+local ShardRead = require(GetScriptDirectory() .. "/lib/systems/shard_read")
 local function HasShard(bot)
-	local ok, result = pcall(bot.HasModifier, bot, "modifier_item_aghanims_shard")
+	local ok, result = pcall(ShardRead.Has, bot)
 	return ok and result == true
 end
 
