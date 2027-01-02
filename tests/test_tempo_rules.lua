@@ -96,6 +96,12 @@ T.test("tempo: Roshan respawn phases and the peek interval", function()
 	T.eq(due({ siege = "advantage" })[2], "siege-advantage", "nor in an advantage window")
 	T.eq(due({ siege = "their-hg" })[2], "siege-their-hg", "nor with the team on their high ground")
 	T.eq(due({ siege = "strength", phase = "dead" })[2], "phase-dead", "the phase is read first")
+	-- Game 251 39:46: Io went to look while nobody was on the bottom high ground with eight creeps on it.
+	T.eq(due({ siege = R.PeekHomeWhy("open") })[2], "siege-our-base", "an open base entrance comes first")
+	T.eq(R.PeekHomeWhy("heroes"), "our-base", "enemy heroes at one of our base entrances")
+	T.eq(R.PeekHomeWhy("covered"), nil, "a defender is on it: the look goes on")
+	T.eq(R.PeekHomeWhy("no-rim"), nil, "nothing threatens our base")
+	T.eq(due({ siege = R.PeekHomeWhy(nil) })[1], true, "no read: as before")
 end)
 
 T.test("tempo: the peeker is the nearest healthy support, else the nearest healthy bot", function()

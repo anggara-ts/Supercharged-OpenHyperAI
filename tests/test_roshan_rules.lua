@@ -465,3 +465,9 @@ T.test("rosh peek: not alone into enemies unseen for 10s (game 106 fix A.6, 30:1
 	T.ok(not R.PeekUnseenBlocks(2, false), "two unseen: goes")
 	T.eq(R.PEEK_UNSEEN_SECONDS, 10, "unseen for 10s")
 end)
+
+T.test("roshan spells: the block read never asks Roshan's cooldown (the engine refuses it, live game 236)", function()
+	local src = T.read("bots/lib/systems/roshan_spells.lua")
+	T.ok(src:find('GetAbilityByName("roshan_spell_block")', 1, true) == nil, "no handle to Roshan's ability")
+	T.ok(src:find("return roshan:HasModifier(SPELL_BLOCK_MODIFIER) == true, nil", 1, true) ~= nil)
+end)

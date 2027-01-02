@@ -16,7 +16,6 @@ local ALLOWED = {
 	lone_druid_savage_roar_bear = "Spirit Bear Ability3 (npc_units.txt)",
 	templar_assassin_self_trap = "Psionic Trap unit Ability1 (npc_units.txt)",
 	courier_burst = "courier Ability4 (npc_units.txt)",
-	roshan_spell_block = "npc_dota_roshan Ability6 (npc_units.txt); roshan_spells.lua reads its cooldown",
 	-- Gone in 7.42, looked up on purpose: the code checks for nil and logs it.
 	brewmaster_void_astral_pull = "the Void brewling's Ability1 is generic_hidden (npc_units.txt has the name only in a"
 		.. " comment); primal_split.lua guards the nil handle (#120)",

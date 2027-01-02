@@ -156,21 +156,13 @@ function RoshanSpells.SpellDps(unit)
 	return dps
 end
 
--- The block's reads: the modifier, and Roshan's ability cooldown left (nil when his ability handle or its cooldown does
--- not read). Game 104 read -1.0 in all 16 reads, before and after pops: a negative cooldown is no read (nil).
+-- The block's reads: the modifier, and Roshan's ability cooldown left (always nil now). Game 104 read the cooldown
+-- -1.0 in all 16 reads, before and after pops, and the engine refuses the call: Roshan is not a teammate (live game 236,
+-- t=2258: "'CDOTABaseAbility_BotScript::GetCooldownTimeRemaining' called on an ability that is not a teammate!" every
+-- think of every bot at the pit, next to `spellblock-read abilityCd=n/a`). So only the modifier is read; the second
+-- value stays for the callers (NoteRead, BlockUp, the log lines' abilityCd=n/a).
 local function ReadBlock(roshan)
-	local mod = roshan:HasModifier(SPELL_BLOCK_MODIFIER) == true
-	local okCd, cd = pcall(function()
-		local ability = roshan:GetAbilityByName("roshan_spell_block")
-		if ability == nil then
-			return nil
-		end
-		return ability:GetCooldownTimeRemaining()
-	end)
-	if not okCd or type(cd) ~= "number" or cd < 0 then
-		cd = nil
-	end
-	return mod, cd
+	return roshan:HasModifier(SPELL_BLOCK_MODIFIER) == true, nil
 end
 
 -- Per team: { at, roshan, ready, popper, popperId, electAt, popAt, backAt, popBot, popMana, popCost, popHero, popId,

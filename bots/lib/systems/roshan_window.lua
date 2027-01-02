@@ -149,9 +149,15 @@ end
 -- Why the team is busy at the enemy base, else nil (#12, game 087 35:27: the peek picked Ringmaster, pos 1, during
 -- the strength push on the Radiant base): a strength push runs (bots/lib/systems/strength_push.lua), an advantage
 -- window runs (bots/lib/systems/push.lua), or 2+ of ours are within 1600 of one of their T3s, T4s or their Ancient.
+-- Also "our-base": one of our own base entrances needs someone (TempoRules.PeekHomeWhy, #388 game 251).
 local THEIR_HG_RADIUS = 1600
 local THEIR_HG_TOWERS = { TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3, TOWER_BASE_1, TOWER_BASE_2 }
 local function SiegeWhy(team)
+	local DefendSplit = require(GetScriptDirectory() .. "/lib/systems/defend_split")
+	local home = Rules.PeekHomeWhy(DefendSplit.TeamRead(team).baseWhy)
+	if home ~= nil then
+		return home
+	end
 	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
 	if StrengthPush.State(team).active == true then
 		return "strength"
@@ -555,6 +561,31 @@ function RoshanWindow.NoteTeamDrop(team, why, who, holdSeconds)
 	state.dropHoldUntil = untilAt
 	state.dropHoldWhy = why
 end
+-- Our heroes (other than `bot`) within `range` of `location` that stepped out of Roshan's hits
+-- (RoshanRules.SteppedOut: their step-out or a rotation; #12 game 132 fix). `skipNear`: leave out those within that
+-- distance of `location` (already counted by the caller). Returns the count.
+function RoshanWindow.SteppedOutNear(bot, location, range, skipNear)
+	local count, now = 0, DotaTime()
+	if location == nil then
+		return count
+	end
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member ~= bot
+			and not member:IsNull()
+			and member:IsAlive()
+			and RoshanRules.SteppedOut(member._roshStepOutUntil, member._roshRotateUntil, now)
+		then
+			local distance = GetUnitToLocationDistance(member, location)
+			if distance <= range and (skipNear == nil or distance > skipNear) then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 -- Seconds left on the team's drop hold (0 when none) and the drop that set it.
 function RoshanWindow.TeamDropLeft(team)
 	local state = TeamState(team or GetTeam())
@@ -602,13 +633,108 @@ function RoshanWindow.TakeLocation(bot)
 	if bot ~= nil and bot._roshCommitPit ~= nil and now < (bot._roshCommitUntil or -999) then
 		commitPit = bot._roshCommitPit
 	end
-	return RoshanRules.TakeLocation(
+	local loc, src = RoshanRules.TakeLocation(
 		seen ~= nil and seen.loc or nil,
 		seen ~= nil and now - seen.at or nil,
 		commitPit,
-		Fu.GetCurrentRoshanLocation()
+		Fu.GetCurrentRoshanLocation(),
+		{ Utils.RadiantRoshanLoc, Utils.DireRoshanLoc }
 	)
+	-- #404 game 189: a commit made at a spot on Roshan's walk between the lairs follows him to the clock pit.
+	if src == "follow-lair" and bot ~= nil and now >= (bot._roshFollowLairLogAt or -999) then
+		bot._roshFollowLairLogAt = now + 5
+		RoshLog(
+			"%s follow-lair from=%d,%d to=%d,%d",
+			ShortName(bot),
+			math.floor(commitPit.x),
+			math.floor(commitPit.y),
+			math.floor(loc.x),
+			math.floor(loc.y)
+		)
+	end
+	return loc, src
 end
 RoshanWindow._Tick = Tick
+
+-- The take's strength leaves out heroes too hurt for Roshan (RoshanRules.TooHurtForTake, #87, maintainer 2026-12-28).
+-- Roshan's 3 s damage on each ally (his GetEstimatedDamageToTarget while seen, else the team's last learned rate, else
+-- RoshanRules.FALLBACK_DPS), the Slam on it (its magic resistance, wherever it stands: RoshanRules.StepOutSlam, Q20 of
+-- 2026-12-29) are read at most once a second per ally and shared by the team (LOW_READ_SECONDS); each count then costs
+-- one GetHealth per hero in a list the caller already has. Returns the number of allies in list that count and the
+-- short names of the others ("-": none).
+-- A hero that is too hurt only because the Slam is counted out of his reach (the old rule counted him in the take's
+-- strength) prints once per LOW_SLAM_LOG_SECONDS per hero: [SHy-ROSH] low-slam-far dist= hp= need= slam= roshDmg3s=.
+-- dist: to Roshan from the once-a-second read; with Roshan unseen no line (the old rule counted the Slam then too).
+local LOW_READ_SECONDS = 1
+local LOW_SLAM_LOG_SECONDS = 5
+local lowReads = {}
+local function RoshanReadOn(ally, roshan, now)
+	local id = ally:GetPlayerID()
+	local read = lowReads[id]
+	if read ~= nil and now >= read.at and now - read.at < LOW_READ_SECONDS then
+		return read.dmg, read.slam, read
+	end
+	local dmg = nil
+	local seen = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen()
+	if seen then
+		local ok, estimate = pcall(function()
+			return roshan:GetEstimatedDamageToTarget(true, ally, 3.0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		if ok and type(estimate) == "number" and estimate > 0 then
+			dmg = estimate
+		end
+	end
+	if dmg == nil then
+		dmg = 3 * (Fu.Utils.GameStates.roshDpsSeen or RoshanRules.FALLBACK_DPS)
+	end
+	-- The distance is only for the low-slam-far line below; the Slam is counted at any distance (Q20).
+	local dist = seen and GetUnitToUnitDistance(ally, roshan) or nil
+	local slam = RoshanRules.StepOutSlam(now / 60, ally:GetMagicResist())
+	read = read or {}
+	read.at, read.dmg, read.slam, read.dist = now, dmg, slam, dist
+	lowReads[id] = read
+	return dmg, slam, read
+end
+local function LogLowSlamFar(ally, read, hp, need, now)
+	local reach = RoshanRules.SLAM_RADIUS + RoshanRules.SLAM_REACH_MARGIN
+	if read.dist == nil or read.dist <= reach or hp <= need - read.slam then
+		return
+	end
+	if now < (read.slamLogAt or -math.huge) + LOW_SLAM_LOG_SECONDS and now >= (read.slamLogAt or -math.huge) then
+		return
+	end
+	read.slamLogAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s low-slam-far dist=%d hp=%d need=%d slam=%d roshDmg3s=%d",
+			now,
+			ShortName(ally),
+			math.floor(read.dist),
+			math.floor(hp),
+			math.floor(need),
+			math.floor(read.slam),
+			math.floor(read.dmg)
+		)
+	)
+end
+function RoshanWindow.TakeStrengthCount(list, roshan)
+	local now = DotaTime()
+	local n, low = 0, nil
+	for _, ally in ipairs(list or {}) do
+		if Fu.Utils.IsValidUnit(ally) and ally:IsAlive() then
+			local dmg, slam, read = RoshanReadOn(ally, roshan, now)
+			local hp = ally:GetHealth()
+			local tooHurt, need = RoshanRules.TooHurtForTake(hp, dmg, slam)
+			if tooHurt then
+				LogLowSlamFar(ally, read, hp, need, now)
+				low = (low ~= nil and (low .. ",") or "") .. ShortName(ally)
+			else
+				n = n + 1
+			end
+		end
+	end
+	return n, low or "-"
+end
 
 return RoshanWindow
