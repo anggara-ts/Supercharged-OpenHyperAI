@@ -58,7 +58,21 @@ R.STEP_CAP = 500000
 -- Game seconds after a hold's restart whose ticks are reported as the catching up.
 R.CATCH_SECS = 30
 
--- What one engine call allocates: the name, and the call. Read with the collector stopped, so nothing is freed
+-- The shared helpers, for the probe (loaded long before the first probe runs).
+local function Helpers()
+	return require(GetScriptDirectory() .. "/lib/func_utils")
+end
+
+local enemyId = nil
+local function EnemyId()
+	if enemyId == nil then
+		enemyId = GetTeamPlayers(GetOpposingTeam())[1]
+	end
+	return enemyId
+end
+
+-- What one engine call allocates: the name, and the call (it gets the bot and the bot's location, read once).
+-- The Fu.* entries are shared helpers that hand back a new list: what a caller pays on top of the engine's list. Read with the collector stopped, so nothing is freed
 -- between the two memory readings. The two projectile lists are left out on purpose: the tracking one leaks in the
 -- engine (docs/TICK_AND_PERFORMANCE.md), and a probe must not add to it.
 R.PROBES = {
@@ -202,6 +216,48 @@ R.PROBES = {
 		"GetUnitList.enemies",
 		function()
 			return GetUnitList(UNIT_LIST_ENEMIES)
+		end,
+	},
+	{
+		"GetHeroLastSeenInfo",
+		function()
+			return GetHeroLastSeenInfo(EnemyId())
+		end,
+	},
+	{
+		"GetTower",
+		function()
+			return GetTower(GetTeam(), TOWER_MID_1)
+		end,
+	},
+	{
+		"Vector",
+		function()
+			return Vector(0, 0, 0)
+		end,
+	},
+	{
+		"Fu.GetNearbyHeroes.enemy",
+		function(bot)
+			return Helpers().GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
+		end,
+	},
+	{
+		"Fu.GetAlliesNearLoc",
+		function(_, spot)
+			return Helpers().GetAlliesNearLoc(spot, 1600)
+		end,
+	},
+	{
+		"Fu.GetEnemiesNearLoc",
+		function(_, spot)
+			return Helpers().GetEnemiesNearLoc(spot, 1600)
+		end,
+	},
+	{
+		"Fu.GetLastSeenEnemiesNearLoc",
+		function(_, spot)
+			return Helpers().GetLastSeenEnemiesNearLoc(spot, 1600)
 		end,
 	},
 	{
@@ -497,15 +553,16 @@ end
 -- The engine calls, PROBE_CALLS times each, with the memory read before and after.
 local function Probe()
 	local bot = GetBot()
+	local spot = bot:GetLocation()
 	local found = {}
 	for _, probe in ipairs(R.PROBES) do
 		local name, call = probe[1], probe[2]
-		local okFirst, answer = pcall(call, bot)
+		local okFirst, answer = pcall(call, bot, spot)
 		local text = "err"
 		if okFirst then
 			local before = Kb()
 			for _ = 1, R.PROBE_CALLS do
-				call(bot)
+				call(bot, spot)
 			end
 			local bytes = (Kb() - before) * 1024 / R.PROBE_CALLS
 			text = string.format("%.0f/%s", bytes, type(answer) == "table" and tostring(#answer) or "-")
