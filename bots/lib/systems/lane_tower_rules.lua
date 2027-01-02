@@ -1405,8 +1405,9 @@ function LaneTowerRules.GlyphStraightPoint(ax, ay, reach)
 end
 -- Whether to take the straight step (D10b). laneWalk: the escape pick's walk; tried: the straight walk stalled from
 -- this spot already (GlyphEscapeTried, kind "straight"); fountainOk: it does not end nearer the enemy fountain (the
--- 2026-12-12 rule still holds; a forward bot past the tower passes true); straightWalk: its walk ("clear" | "trees" |
--- "level" | "blocked"), or a function that reads it (called last, only when everything else holds). Returns true,
+-- 2026-12-12 rule still holds, for a forward bot past the tower too: the 12-29 forward exception is for a lane walk);
+-- straightWalk: its walk ("clear" | "trees" | "level" | "blocked"), or a function that reads it (called last, only
+-- when everything else holds). Returns true,
 -- "taken" or false and why: nil (not the case: a lane walk that is not blocked, or past the reach), "far" (the edge is
 -- more than GLYPH_STRAIGHT_EDGE away), "tried", "fountain", "unclear" (the straight walk is not clear).
 function LaneTowerRules.GlyphStraightOut(laneWalk, dist, reach, tried, fountainOk, straightWalk)

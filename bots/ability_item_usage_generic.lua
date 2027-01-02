@@ -14914,14 +14914,16 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 		edgeGap = math.floor(reach - dist)
 		local sx, sy = LaneTowerRules.GlyphStraightPoint(ax, ay, reach)
 		if sx ~= nil then
-			local straight = { x = sx, y = sy, kind = "straight", forward = way == "forward" }
+			-- The fountain rule holds for every bot here, a forward one past the tower too: the decision bends the lane
+			-- rule only, and the 12-29 forward exception was made for a lane walk.
+			local straight = { x = sx, y = sy, kind = "straight", forward = false }
 			local take
 			take, outWhy = LaneTowerRules.GlyphStraightOut(
 				walk,
 				dist,
 				reach,
 				LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, sx, sy, "straight"),
-				straight.forward or LaneTowerRules.GlyphFountainOk(ax, ay, sx, sy, ex, ey),
+				LaneTowerRules.GlyphFountainOk(ax, ay, sx, sy, ex, ey),
 				function()
 					return WalkOf(straight)
 				end
