@@ -319,6 +319,12 @@ function GetDesireHelper()
 		roamWhy = "rosh-drop"
 		return dropDesire
 	end
+	-- #696: the Tormentor's horn on the ground, carried like a Roshan drop (bots/lib/systems/horn_of_battle.lua).
+	local hornDesire = require(GetScriptDirectory() .. "/lib/systems/horn_of_battle").PickupDesire(bot)
+	if hornDesire > 0 then
+		roamWhy = "horn-drop"
+		return hornDesire
+	end
 	if Fu.IsInLaningPhase() then
 		if DotaTime() < towerAvoidUntil and towerAvoidLocation ~= nil then
 			isAvoidingTower = true
@@ -1105,6 +1111,11 @@ function Think()
 	end
 	if isAvoidingTower and towerAvoidLocation ~= nil then
 		bot:Action_MoveToLocation(towerAvoidLocation + RandomVector(50))
+		return
+	end
+	-- #696: the horn on the ground, after the Roshan drop and the tower avoid (placed here so it sits apart from the
+	-- Roshan drop guard of #119).
+	if require(GetScriptDirectory() .. "/lib/systems/horn_of_battle").TryPickup(bot) then
 		return
 	end
 	if bot._bearFollowHero then

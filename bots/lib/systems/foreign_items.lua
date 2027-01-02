@@ -27,6 +27,9 @@ ForeignItems.SHAREABLE = {
 	item_gem = true,
 	item_great_famango = true,
 	item_greater_famango = true,
+	-- The Tormentor's horns (#696): ITEM_FULLY_SHAREABLE in the client 7052 items.txt.
+	item_horn_of_battle = true,
+	item_horn_of_battle_greater = true,
 	item_madstone_bundle = true,
 	item_rapier = true,
 	item_refresher_shard = true,

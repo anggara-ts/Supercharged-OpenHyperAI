@@ -355,6 +355,9 @@ Item["sCanNotSwitchItems"] = {
 	"item_famango",
 	"item_great_famango",
 	"item_greater_famango",
+	-- The Tormentor's horns (#696) cost 0: never the "cheapest item" moved or dropped to make room.
+	"item_horn_of_battle",
+	"item_horn_of_battle_greater",
 	-- A branch is a wand component. Parking it and pulling it back starts the backpack cooldown.
 	"item_branches",
 	-- Thrown from the main inventory only. Do not park it to make room for something else.
