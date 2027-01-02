@@ -138,7 +138,8 @@ local function EnemyLevel(pid, slot)
 	return nil, "none"
 end
 
--- Returns seconds, known (the API answered), source text for the log.
+-- Returns seconds, known (the API answered), source text for the log, and the level the estimate read (nil when the
+-- API answered or no level was found).
 local function RespawnOf(pid, slot)
 	local hero = FindEnemy(pid)
 	if hero ~= nil and hero.GetRespawnTime ~= nil then
@@ -154,9 +155,10 @@ local function RespawnOf(pid, slot)
 	if source == "learned" then
 		return seconds,
 			false,
-			string.format("learned(lvl=%s/%s from=%s)", tostring(level), levelFrom, tostring(usedLevel))
+			string.format("learned(lvl=%s/%s from=%s)", tostring(level), levelFrom, tostring(usedLevel)),
+			level
 	end
-	return seconds, false, string.format("default(lvl=%s/%s)", tostring(level), levelFrom)
+	return seconds, false, string.format("default(lvl=%s/%s)", tostring(level), levelFrom), level
 end
 
 local function OwnHero(pid)
@@ -346,10 +348,13 @@ local function TickRaw()
 			end
 			if slot.alive and not alive then
 				local seen = LastSeen(pid)
-				local respawnFor, known, source = RespawnOf(pid, slot)
+				local respawnFor, known, source, level = RespawnOf(pid, slot)
 				slot.alive = false
 				slot.deathAt = now
 				slot.respawnFor = respawnFor
+				-- The Roshan wait's clock (FirstBack): a learned respawn at or just below his level when it is shorter.
+				local low = not known and PushRules.RespawnLowerBound(learned, level) or nil
+				slot.respawnLow = low ~= nil and low < respawnFor and low or nil
 				-- API value only: an estimate that runs long would read the real respawn as a buyback (push down 20s).
 				slot.respawnKnown = known
 				slot.deathLoc = seen and seen.location or nil
@@ -468,16 +473,23 @@ function KillWindow.DeadCounts()
 	return dead, deadLong, minLeft, table.concat(names, ",")
 end
 -- Every dead enemy of this team, also one within 5s of his respawn (DeadCounts leaves those out): the count, the
--- shortest respawn left (0 for one past his estimate; nil when none is dead) and `name:left` per hero, shortest first.
+-- shortest respawn left (0 for one past his estimate; nil when none is dead), `name:left` per hero, shortest first,
+-- the list itself ({ name =, rest = } shortest first) and how many clocks came from the lower bound.
 -- The Roshan wait's clock (push.lua Push.RoshanWaitsForBaseTargetRaw, #87 game 316 t=2214): with Magnus 2s from his
--- respawn and Techies 26s, DeadCounts read dead=1 respawnLeft=26, and the wait held the push for a 13s take.
+-- respawn and Techies 26s, DeadCounts read dead=1 respawnLeft=26, and the wait held the push for a 13s take. An
+-- estimated respawn reads its lower bound when there is one (PushRules.RespawnLowerBound, #87 game 433 t=3064).
 function KillWindow.FirstBack()
 	local now = Now()
 	local enemyTeam = GetOpposingTeam()
 	local rests = {}
+	local lows = 0
 	for _, slot in pairs(enemies) do
 		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil then
-			local rest = math.max(0, slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now)
+			if slot.respawnLow ~= nil then
+				lows = lows + 1
+			end
+			local clock = slot.respawnLow or slot.respawnFor or DEFAULT_RESPAWN
+			local rest = math.max(0, slot.deathAt + clock - now)
 			rests[#rests + 1] = { name = slot.name or "?", rest = rest }
 		end
 	end
@@ -488,7 +500,21 @@ function KillWindow.FirstBack()
 	for i, entry in ipairs(rests) do
 		parts[i] = string.format("%s:%.0f", entry.name, entry.rest)
 	end
-	return #rests, rests[1] ~= nil and rests[1].rest or nil, #parts > 0 and table.concat(parts, ",") or "-"
+	return #rests, rests[1] ~= nil and rests[1].rest or nil, #parts > 0 and table.concat(parts, ",") or "-", rests, lows
+end
+-- The last respawn of this team's enemy `name` (for the Roshan wait's back line, push.lua Push.RoshanWaitBackCheck):
+-- seconds since he came back, how long that death lasted, and the clock FirstBack read for it (the lower bound or the
+-- estimate). nil while he is dead or has not come back since a death.
+function KillWindow.LastBack(name)
+	local enemyTeam = GetOpposingTeam()
+	for _, slot in pairs(enemies) do
+		if slot.team == enemyTeam and slot.name == name and slot.alive and slot.backAt ~= nil then
+			return Now() - slot.backAt,
+				slot.deathAt ~= nil and slot.backAt - slot.deathAt or nil,
+				slot.respawnLow or slot.respawnFor or DEFAULT_RESPAWN
+		end
+	end
+	return nil, nil, nil
 end
 -- Seconds until fewer than `n` enemies are dead (the n-th longest respawn left, counting those with more than 5s left
 -- as DeadCounts does), or nil when fewer than `n` are dead. A dead window's time (push.lua Push.DeadHgRead, game 122

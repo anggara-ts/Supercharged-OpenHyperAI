@@ -1087,8 +1087,49 @@ end
 -- reads it). Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH]
 -- <hero> wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window= left=;
 -- when the wait ends: winner=roshan why=far|short|no-window|no-target. left=: each dead enemy's respawn left
--- (name:seconds, shortest first), dead=: all of them.
+-- (name:seconds, shortest first), dead=: all of them, low=: how many of those clocks are the lower bound of an estimated
+-- respawn (PushRules.RespawnLowerBound, #87 game 433 t=3064: Sand King's 65 s estimate, back in 54 s).
+-- An enemy of left= who comes back within take= of a winner=push line (Push.RoshanWaitBackCheck) prints, once per
+-- enemy: [SHy-PUSH] <hero> wipe-vs-roshan-back team= enemy= target= since= take= deadFor= clock= rate=. rate= is
+-- deadFor / clock: a buyback or an Aegis comes back well under the clock (game 335 t=3917: Bloodseeker after 2 s), a
+-- clock that ran long reads near 1 (game 433: 54 / 65 = 0.83).
 Push.roshanWait = {}
+-- The enemies of the last winner=push line still being watched: state.watch = { at =, untilAt =, target =, take =,
+-- names = { [name] = true }, said = { [name] = true } }. Read once a second with the wait.
+function Push.RoshanWaitBackCheck(bot, state, now, team)
+	local watch = state.watch
+	if watch == nil then
+		return
+	end
+	if now > watch.untilAt or now < watch.at then
+		state.watch = nil
+		return
+	end
+	for name in pairs(watch.names) do
+		if not watch.said[name] then
+			local backAgo, deadFor, clock = KillWindow.LastBack(name)
+			if backAgo ~= nil and now - backAgo >= watch.at - 1 then
+				watch.said[name] = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s wipe-vs-roshan-back team=%s enemy=%s target=%s since=%.0f take=%.0f deadFor=%s clock=%.0f rate=%s",
+						now,
+						ShortHeroName(bot),
+						team == TEAM_DIRE and "dire" or "radiant",
+						name,
+						watch.target,
+						now - backAgo - watch.at,
+						watch.take,
+						deadFor ~= nil and string.format("%.0f", deadFor) or "-",
+						clock or 0,
+						deadFor ~= nil and clock ~= nil and clock > 0 and string.format("%.2f", deadFor / clock) or "-"
+					)
+				)
+			end
+		end
+	end
+end
 function Push.RoshanWaitsForBaseTarget(bot)
 	local ok, wait = pcall(Push.RoshanWaitsForBaseTargetRaw, bot)
 	if not ok then
@@ -1113,7 +1154,9 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 	end
 	state.at = now
 	local adv = advantageByTeam[team]
-	local dead, minLeft, leftText = KillWindow.FirstBack()
+	local dead, minLeft, leftText, rests, lows = KillWindow.FirstBack()
+	-- Its own pcall: an error here must not turn the wait off (the caller's pcall answers false).
+	pcall(Push.RoshanWaitBackCheck, bot, state, now, team)
 	local group = Push.DeadHgGroup()
 	local enemyTeam = GetOpposingTeam()
 	local buildings = {}
@@ -1162,13 +1205,25 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 	local wasOn = state.on
 	state.on, state.target = on, on and best or nil
 	local targetName = best ~= nil and (string.gsub(best:GetUnitName(), "npc_dota_", "")) or "-"
+	-- Watch the dead of this winner=push read for the take's seconds (the back line above).
+	if on and take ~= nil then
+		local watch = state.watch
+		if watch == nil or watch.target ~= targetName then
+			watch = { at = now, target = targetName, names = {}, said = {} }
+			state.watch = watch
+		end
+		watch.untilAt, watch.take = now + take, take
+		for _, entry in ipairs(rests or {}) do
+			watch.names[entry.name] = true
+		end
+	end
 	local key = tostring(on) .. "|" .. targetName
 	if (on and (key ~= state.logKey or now >= state.logAt)) or (wasOn and not on) then
 		state.logKey, state.logAt = key, now + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s left=%s",
+				"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s winner=%s why=%s target=%s dist=%s take=%s respawnLeft=%s dead=%d window=%s left=%s low=%d",
 				now,
 				ShortHeroName(bot),
 				team == TEAM_DIRE and "dire" or "radiant",
@@ -1180,7 +1235,8 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 				Push.WipeRoshText(minLeft, "%.0f"),
 				dead or 0,
 				adv ~= nil and adv.desire ~= nil and tostring(adv.why) or "-",
-				tostring(leftText or "-")
+				tostring(leftText or "-"),
+				lows or 0
 			)
 		)
 	end

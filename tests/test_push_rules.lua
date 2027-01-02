@@ -172,6 +172,70 @@ T.test("respawn estimate: nearest learned level, else the default", function()
 	T.eq(level, 25, "level used")
 end)
 
+-- #87 game 433 t=3064: Sand King died at level 17 (t=3017) with 16 (52 s) and 18 (65 s) learned; RespawnEstimate's
+-- tie went up to 65 s and he was back in 54 s, so the Roshan wait read 19 s left against an 11 s take.
+T.test("respawn lower bound: a learned level at or just below his, else nil (game 433 t=3064)", function()
+	local R = rules()
+	local learned = { [16] = 52, [18] = 65 }
+	T.eq(R.RespawnEstimate(learned, 17, 30), 65, "the estimate's tie goes up")
+	local seconds, level = R.RespawnLowerBound(learned, 17)
+	T.eq(seconds, 52, "level 16's 52 s")
+	T.eq(level, 16)
+	T.eq(R.RespawnLowerBound({ [17] = 54, [16] = 52 }, 17), 54, "his own level first")
+	T.eq(R.RespawnLowerBound({ [18] = 65 }, 17), nil, "only higher levels: no lower bound")
+	T.eq(R.RespawnLowerBound({ [14] = 48 }, 17), nil, "3 levels below is too far")
+	T.eq(R.RespawnLowerBound({ [15] = 50 }, 17), 50, "2 levels below")
+	T.eq(R.RespawnLowerBound(learned, nil), nil, "no level")
+	T.eq(R.RespawnLowerBound(nil, 17), nil, "nothing learned")
+	-- The t=3064 read with the lower bound: 3017 + 52 - 3064 = 5 s left against the 11 s take ends the wait.
+	local wait, why = R.RoshanWaitsForTarget({ dist = 900, respawnLeft = 3017 + 52 - 3064, take = 11 })
+	T.eq(tostring(wait) .. "/" .. why, "false/short")
+end)
+
+T.test("kill window: the Roshan wait's clock reads the lower bound, the window keeps the estimate", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 2300 })
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	KillWindow.Tick()
+	-- Our slot 2 dies at level 16 (52 s), slot 3 at level 18 (65 s).
+	local function ownDeath(slot, level, seconds, time)
+		local ally = GetTeamMember(slot)
+		ally._level = level
+		ally.GetRespawnTime = function()
+			return seconds
+		end
+		ally._alive = false
+		T.stub.time = time
+		KillWindow.Tick()
+	end
+	ownDeath(2, 16, 52, 2309)
+	ownDeath(3, 18, 65, 2400)
+	-- Sand King dies at level 17 at t=3017 (no API answer on enemies).
+	local enemy = T.stub.teams[GetOpposingTeam()][1]
+	enemy._level = 17
+	enemy._alive = false
+	T.stub.time = 3017
+	KillWindow.Tick()
+	T.stub.time = 3064
+	local dead, _, minLeft = KillWindow.DeadCounts()
+	T.eq(dead, 1)
+	T.near(minLeft, 3017 + 65 - 3064, 0.01, "the window keeps the 65 s estimate")
+	local all, first, _, rests, lows = KillWindow.FirstBack()
+	T.eq(all, 1)
+	T.near(first, 3017 + 52 - 3064, 0.01, "the wait's clock: 52 s")
+	T.eq(#rests, 1)
+	T.eq(lows, 1, "one clock from the lower bound")
+	T.eq((KillWindow.LastBack(rests[1].name)), nil, "still dead")
+	-- He is back at 3071 (54 s): LastBack names the death's length and the clock it read.
+	enemy._alive = true
+	T.stub.time = 3071
+	KillWindow.Tick()
+	T.stub.time = 3072
+	local backAgo, deadFor, clock = KillWindow.LastBack(rests[1].name)
+	T.near(backAgo, 1, 0.01)
+	T.near(deadFor, 54, 0.01)
+	T.eq(clock, 52)
+end)
+
 T.test("kill window: an enemy death uses the respawn time our own death at that level showed", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1800 })
 	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")

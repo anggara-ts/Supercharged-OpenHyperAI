@@ -32,6 +32,39 @@ function PushRules.RespawnEstimate(learned, level, default)
 	return learned[bestLevel], "learned", bestLevel
 end
 
+-- The Roshan wait's clock for an enemy whose respawn is an estimate (push.lua Push.RoshanWaitsForBaseTargetRaw, #87
+-- game 433 t=3064): a respawn learned at his level or up to RESPAWN_LOW_GAP levels below, the nearest one; nil when
+-- there is none (the wait then reads RespawnEstimate's answer). RespawnEstimate takes the nearest level either way
+-- and a tie goes up, so it can run long: Sand King died at level 17 with 16 and 18 learned, the estimate read 65 s
+-- (level 18) and he was back in 54 s, while the wait still held the push for an 11 s take with 19 s on its clock.
+-- A respawn does not get shorter as the level rises (own deaths' GetRespawnTime by level, games 314 and 402: 12:44,
+-- 13:46, 14:48, 15:50, 16:52, 17:54, 19:70, 20:75), so a sample at or below his level does not run long; a respawn
+-- talent or an extra-time debuff on him is not read (unverified). The window's count keeps RespawnEstimate.
+PushRules.RESPAWN_LOW_GAP = 2
+function PushRules.RespawnLowerBound(learned, level, maxGap)
+	if type(learned) ~= "table" or type(level) ~= "number" or level < 1 then
+		return nil, nil
+	end
+	local gap = maxGap or PushRules.RESPAWN_LOW_GAP
+	local bestLevel = nil
+	for knownLevel, seconds in pairs(learned) do
+		if
+			type(knownLevel) == "number"
+			and type(seconds) == "number"
+			and seconds > 0
+			and knownLevel <= level
+			and level - knownLevel <= gap
+			and (bestLevel == nil or knownLevel > bestLevel)
+		then
+			bestLevel = knownLevel
+		end
+	end
+	if bestLevel == nil then
+		return nil, nil
+	end
+	return learned[bestLevel], bestLevel
+end
+
 -- Advantage window (#12, maintainer 2026-11-21: "when a team picks aegis, raise the push desire as long as our base
 -- is not being pushed" and "5 enemies death also should affect push desire"). One rule:
 --   s.aegis        our team holds the Aegis
