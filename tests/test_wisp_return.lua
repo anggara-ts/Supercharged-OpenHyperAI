@@ -45,6 +45,7 @@ local function scene(o)
 	bot.HasModifier = function(_, name)
 		return (s.tethered and name == "modifier_wisp_tether")
 			or (s.capeOn == true and name == "modifier_item_glimmer_cape_fade")
+			or (s.dust == true and name == "modifier_item_dustofappearance")
 	end
 	bot.IsInvisible = function()
 		return s.invisible == true
@@ -128,7 +129,10 @@ T.test("io: Glimmer Cape on herself just before the return when an enemy waits t
 	s.run(s.returnAt)
 	s.bot._loc = Vector(0, 0, 0)
 	s.run(s.returnAt + 2)
-	T.ok(printedLine("relocate%-back .* glimmer=true invisible=true$"), "the line after the return")
+	T.ok(
+		printedLine("relocate%-back .* glimmer=true invisible=true hidden=true reveal=%- towerDist=%-1$"),
+		"the line after the return"
+	)
 	T.eq(printedLine("relocate%-after"), nil, "too early to say whether she lived")
 	s.run(s.returnAt + 8)
 	T.ok(printedLine("relocate%-after died=false glimmer=true enemies=1 hp=0%.15$"), "she lived")
@@ -225,10 +229,13 @@ T.test("io: move orders only from the Cape until the line after the return reads
 	T.eq(printedLine("glimmer%-hold end"), nil, "not over yet")
 	s.run(s.returnAt + 2)
 	T.ok(
-		printedLine("glimmer%-hold end why=landed secs=2%.%d moves=%d+ attacks=0 atReturn=true invisible=true$"),
+		printedLine(
+			"glimmer%-hold end why=landed secs=2%.%d moves=%d+ attacks=0 atReturn=true invisible=true hidden=true"
+				.. " reveal=%- towerDist=%-1$"
+		),
 		"the end line"
 	)
-	T.ok(printedLine("relocate%-back .* glimmer=true invisible=true$"), "the line after the return")
+	T.ok(printedLine("relocate%-back .* glimmer=true invisible=true hidden=true "), "the line after the return")
 	T.eq(s.bot._castHoldUntil, nil, "the hold is let go")
 	T.ok(not OhaCastGuard(s.bot), "the mode Thinks run again")
 end)
@@ -242,7 +249,10 @@ T.test("io: the glimmer hold lets go when the Cape does not hide her, or its ord
 	s.run(s.returnAt - 0.75)
 	T.eq(printedLine("glimmer%-hold end"), nil, "the fade time")
 	s.run(s.returnAt - 0.5)
-	T.ok(printedLine("glimmer%-hold end why=gone .* atReturn=%- invisible=false$"), "let go")
+	T.ok(
+		printedLine("glimmer%-hold end why=gone .* atReturn=%- invisible=false hidden=false reveal=%- towerDist=%-1$"),
+		"let go, and no reveal to name"
+	)
 	T.eq(s.bot._castHoldUntil, nil)
 
 	-- The order never went out: the hold ends with the last try.
@@ -283,7 +293,7 @@ T.test("io: one glimmer-lost line when the Cape's invisibility goes during the h
 		end
 		return n
 	end
-	-- Hidden at the return, then seen half a second later with the Cape's modifier still on.
+	-- Hidden at the return, then seen half a second later by an enemy Dust, the Cape's modifier still on.
 	local s = scene()
 	s.run(s.returnAt - 1.5)
 	T.eq(s.sent[1], CAPE)
@@ -292,17 +302,22 @@ T.test("io: one glimmer-lost line when the Cape's invisibility goes during the h
 	s.invisible = true
 	s.run(s.returnAt + 0.5)
 	T.eq(lostLines(), 0, "not while she is hidden")
-	s.invisible = false
+	s.invisible, s.dust = false, true
 	s.run(s.returnAt + 0.75)
 	T.ok(
 		printedLine(
-			"glimmer%-lost after=hidden sinceReturn=0%.%d cape=true truesight=false dust=false action=0 ability=%- "
+			"glimmer%-lost after=hidden sinceReturn=0%.%d cape=true truesight=false dust=true towerDist=%-1 action=0"
+				.. " ability=%- "
 		),
 		"the line"
 	)
 	s.run(s.returnAt + 2)
 	T.eq(lostLines(), 1, "once per Relocate")
-	T.ok(printedLine("glimmer%-hold end why=landed .* invisible=false$"), "the end line as before")
+	T.ok(
+		printedLine("glimmer%-hold end why=landed .* invisible=false hidden=revealed reveal=dust towerDist=%-1$"),
+		"the end line names the reveal (game 439 t=3860)"
+	)
+	T.ok(printedLine("relocate%-back .* glimmer=true invisible=false hidden=revealed reveal=dust "), "and the last")
 
 	-- Never hidden: the line comes at the return.
 	s = scene()
@@ -322,6 +337,29 @@ T.test("io: one glimmer-lost line when the Cape's invisibility goes during the h
 	s.run(s.returnAt - 1)
 	s.invisible = true
 	s.run(s.returnAt + 2)
-	T.ok(printedLine("glimmer%-hold end why=landed .* invisible=true$"), "held to the end")
+	T.ok(printedLine("glimmer%-hold end why=landed .* invisible=true hidden=true "), "held to the end")
 	T.eq(lostLines(), 0, "no line")
+
+	-- Game 439 t=2877: the Cape came back from its cooldown just before the return. No "never" line while it still
+	-- fades at the landing; once the fade can be over, "never"; and a later loss gets its own line.
+	s = scene()
+	s.capeCd = 5
+	s.run(s.returnAt - 0.5)
+	T.eq(#s.sent, 0, "on cooldown")
+	s.capeCd = 0
+	s.run(s.returnAt - 0.375)
+	T.eq(s.sent[1], CAPE, "ordered once it is back")
+	s.capeCd, s.capeOn = 15, true
+	s.run(s.returnAt + 0.25)
+	T.eq(lostLines(), 0, "still fading at the landing")
+	s.run(s.returnAt + 0.75)
+	T.ok(printedLine("glimmer%-lost after=never sinceReturn=0%.%d cape=true"), "the fade could be over")
+	s.invisible = true
+	s.run(s.returnAt + 1)
+	s.invisible = false
+	s.run(s.returnAt + 1.25)
+	T.ok(printedLine("glimmer%-lost after=hidden "), "the loss after it")
+	s.run(s.returnAt + 2)
+	T.eq(lostLines(), 2, "one of each kind")
+	T.ok(printedLine("glimmer%-hold end why=landed .* hidden=false reveal=%- "), "no reveal read: ours to find")
 end)
