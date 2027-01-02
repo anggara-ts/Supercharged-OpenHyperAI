@@ -840,9 +840,9 @@ function api.GetHeroKills(pid)
 	checkPlayer(pid, "GetHeroKills")
 	return 0
 end
+-- unit._deaths: the hero's death count (0 when unset).
 function api.GetHeroDeaths(pid)
-	checkPlayer(pid, "GetHeroDeaths")
-	return 0
+	return checkPlayer(pid, "GetHeroDeaths")._deaths or 0
 end
 function api.GetHeroAssists(pid)
 	checkPlayer(pid, "GetHeroAssists")
