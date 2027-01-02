@@ -654,9 +654,9 @@ end
 -- cast point 0.1, cooldown 50, mana 200, duration 2.5. The IsHidden gate stays: it is not what held it back in
 -- general, because the sweep's games 383 and 385 counted 5 and 3 casts after the Shard (their [SHy-CASTS] lines), so
 -- IsHidden() did turn false there. The check line shows what game 409's handle said.
--- [SHy-WITCHDOCTOR] t= witch_doctor switcheroo-check hidden= trained= castable= level= shard=modifier|item (once when
--- the Shard is in a slot, once more when its buff is on; read every 10 s until then) and switcheroo-cast why= hp=
--- enemies= (CastProbe, every 3 s at most).
+-- [SHy-WITCHDOCTOR] t= witch_doctor switcheroo-check hidden= trained= castable= level= shard=item|read (once when
+-- the Shard is in a slot, once more when the shared Shard read, Fu.HasAghanimsShard, says he has it; read every 10 s
+-- until then) and switcheroo-cast why= hp= enemies= (CastProbe, every 3 s at most).
 function X.LogSwitcherooCheck()
 	local now = DotaTime()
 	if bot._switcherooCheckDone or now < (bot._switcherooCheckAt or -999) then
@@ -664,8 +664,8 @@ function X.LogSwitcherooCheck()
 	end
 	bot._switcherooCheckAt = now + 10
 	local shard = nil
-	if bot:HasModifier("modifier_item_aghanims_shard") then
-		shard = "modifier"
+	if Fu.HasAghanimsShard(bot) then
+		shard = "read"
 		bot._switcherooCheckDone = true
 	elseif not bot._switcherooItemLogged and bot:FindItemSlot("item_aghanims_shard") >= 0 then
 		shard = "item"

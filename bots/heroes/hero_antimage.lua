@@ -388,7 +388,7 @@ end
 -- why=projectile|will-cast spell= from= tti= (at most every 3 s).
 X.COUNTERSPELL_ALLY_TTI = 1.0
 function X.LogCounterspellAllyShardCheck(found)
-	if bot._counterspellAllyChecked or not bot:HasModifier("modifier_item_aghanims_shard") then
+	if bot._counterspellAllyChecked or not Fu.HasAghanimsShard(bot) then
 		return
 	end
 	bot._counterspellAllyChecked = true

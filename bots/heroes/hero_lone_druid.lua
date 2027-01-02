@@ -205,7 +205,7 @@ function X.ConsiderSavageRoar()
 	-- Roshan / Tormentor: the ability data sets only_affects_player_units 1, which suggests Roshan and
 	-- the Tormentor are not feared, so without Shard the cast likely did nothing. With Shard the roar
 	-- grants allies attack speed (datafeed shard text, shard_attack_speed 40).
-	local hasShard = bot:HasModifier("modifier_item_aghanims_shard")
+	local hasShard = Fu.HasAghanimsShard(bot)
 	if Fu.IsDoingRoshan(bot) and hasShard then
 		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsAttacking(bot) then
 			return BOT_ACTION_DESIRE_HIGH

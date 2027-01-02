@@ -1,6 +1,7 @@
 -- Shared helper: item ability.
 local RefresherRules = require(GetScriptDirectory() .. "/lib/systems/refresher_rules")
 local ManaRules = require(GetScriptDirectory() .. "/lib/systems/mana_rules")
+local ShardRead = require(GetScriptDirectory() .. "/lib/systems/shard_read")
 local function installItemAbility(Fu)
 	local isDebugLogEnabled = 1 == 10
 	local spamManaThreshold = 0.39
@@ -626,8 +627,10 @@ local function installItemAbility(Fu)
 	function Fu.AllowedToSpam(bot, manaCost)
 		return (bot:GetMana() - manaCost) / bot:GetMaxMana() >= 1.0 - bot:GetLevel() / (2 * maxLevel)
 	end
+	-- (#47, headless game 420) The bot API does not show the Shard buff, so this was always false: the shared read in
+	-- bots/lib/systems/shard_read.lua adds the "ordered or held, now consumed" latch. nil-safe.
 	function Fu.HasAghanimsShard(unit)
-		return unit:HasModifier("modifier_item_aghanims_shard")
+		return ShardRead.Has(unit)
 	end
 	function Fu.CanCastAbilitySoon(ability, seconds)
 		if

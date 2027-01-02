@@ -166,8 +166,7 @@ local rhapsody = {
 	lastSituation = nil,
 }
 -- X.ReadShard's last reading (hasShard= on the croak-cast line).
-local shardRead =
-	{ has = false, mod = false, kv = 0, item = "none", seenItem = false, latched = false, at = nil, logged = nil }
+local shardRead = { has = false, shared = false, kv = 0, at = nil, logged = nil }
 
 -- [SHy-LARGO] lines, at most one per `key` every `interval` seconds.
 local logAt = {}
@@ -998,67 +997,32 @@ function X.SpellKitCount(hero)
 end
 
 -- Does Largo have the Shard (#198 item 15)? Game 074: Shard bought at t=5002, but croak-cast why=self-upkeep (Shard
--- false) went on to t=6392. Fu.HasAghanimsShard reads modifier_item_aghanims_shard, and the bot API does not seem to
--- see that modifier: game 078, the human Leshrac's Shard left his stash at t=1684 (consumed), and the modifier list
--- ([SHy-HUMAN] mods add=, NumModifiers / GetModifierName) never showed it; game 017, Techies had the Shard barrel
--- and HasAghanimsShard stayed false. The API has HasScepter but no Shard call ([SHy-API] dump). Two more reads:
+-- false) went on to t=6392: the bot API does not show modifier_item_aghanims_shard (games 017, 074, 078). Two reads:
+--   shared:  Fu.HasAghanimsShard (bots/lib/systems/shard_read.lua, #47): the buff, or the latch "the Shard was seen in
+--            his slots or bought by our purchase code, and is now in no slot and not on the courier" (this file's
+--            latch, moved there for every hero);
 --   kv:      the Encore's repeat_buff, which the Shard turns from 0 to 1 (datafeed hero_id=155), the way Doom reads
 --            can_target_ancient (whether the API applies the Shard to it is not proven: no Largo had a Scepter in
---            games 071-079 to show it for double_song);
---   latched: the Shard item was seen in one of his slots (a Shard bought away from the shop waits in the stash) and
---            is now in none of them and not on the courier, so it was consumed.
+--            games 071-079 to show it for double_song).
 -- Read every 0.5s; the shard-read line says which source answered whenever the reading changes.
-local SHARD_ITEM = "item_aghanims_shard"
-function X.CourierHasShard()
-	local courier = bot.theCourier
-	if courier == nil then
-		return false
-	end
-	local ok, found = pcall(function()
-		for slot = 0, 8 do
-			local item = courier:GetItemInSlot(slot)
-			if item ~= nil and item:GetName() == SHARD_ITEM then
-				return true
-			end
-		end
-		return false
-	end)
-	return ok and found
-end
 function X.ReadShard(now)
 	if shardRead.at ~= nil and now - shardRead.at < 0.5 then
 		return shardRead.has
 	end
 	shardRead.at = now
-	shardRead.mod = Fu.HasAghanimsShard(bot)
+	shardRead.shared = Fu.HasAghanimsShard(bot)
 	shardRead.kv = encoreAbility:GetSpecialValueInt("repeat_buff") or 0
-	local slot = bot:FindItemSlot(SHARD_ITEM)
-	shardRead.item = (slot ~= nil and slot >= 0) and ("slot" .. slot) or "none"
-	if shardRead.item ~= "none" then
-		shardRead.seenItem = true
-	elseif shardRead.seenItem and not shardRead.latched and not X.CourierHasShard() then
-		shardRead.latched = true
-	end
-	shardRead.has = shardRead.mod or shardRead.kv > 0 or shardRead.latched
-	local key = string.format(
-		"%s/%s/%d/%s/%s",
-		Bool(shardRead.has),
-		Bool(shardRead.mod),
-		shardRead.kv,
-		shardRead.item,
-		Bool(shardRead.latched)
-	)
+	shardRead.has = shardRead.shared or shardRead.kv > 0
+	local key = string.format("%s/%s/%d", Bool(shardRead.has), Bool(shardRead.shared), shardRead.kv)
 	if key ~= shardRead.logged then
 		shardRead.logged = key
 		LogLargo(
 			"shard-read",
 			0,
-			"shard-read hasShard=%s mod=%s repeatBuff=%d item=%s latched=%s",
+			"shard-read hasShard=%s shared=%s repeatBuff=%d",
 			Bool(shardRead.has),
-			Bool(shardRead.mod),
-			shardRead.kv,
-			shardRead.item,
-			Bool(shardRead.latched)
+			Bool(shardRead.shared),
+			shardRead.kv
 		)
 	end
 	return shardRead.has
