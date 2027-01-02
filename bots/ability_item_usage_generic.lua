@@ -15659,6 +15659,37 @@ function GlyphLeave.MarkSkip(why)
 		bot._glyphLeaveHold.skipWhy = why
 	end
 end
+-- [SHy-AGGRO] glyph-leave-skip why=taunted by=winters_curse|berserkers_call|duel dist= reach= hp= mode=: a walk-out
+-- held while the bot is made to attack (LaneTowerRules.GlyphTauntBy, #297 item 28). Once per hold and taunt (a new
+-- by=, or 3 s after the last taunted think).
+function GlyphLeave.LogTaunted(hold, tauntBy)
+	local now = DotaTime()
+	local fresh = hold.tauntBy ~= tauntBy or now - (hold.tauntAt or -99) >= 3
+	hold.tauntBy = tauntBy
+	hold.tauntAt = now
+	if not fresh then
+		return
+	end
+	local tower = hold.tower
+	local dist = hold.lastDist or 0
+	if tower ~= nil and not tower:IsNull() then
+		dist = GetUnitToUnitDistance(bot, tower)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-skip why=taunted by=%s dist=%d reach=%d hp=%.2f mode=%s tower=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			tauntBy,
+			math.floor(dist),
+			math.floor(hold.reach or 0),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode()),
+			tostring(hold.towerName)
+		)
+	)
+end
 -- The reason the walk-out at this tower (short name, "badguys_tower2_mid") lets another decision have the bot, or nil
 -- (LaneTowerRules.GlyphWalkoutYield): a tower dive there (bot._towerDive, tower_dive.lua; its Settle in the retreat
 -- mode's think ends a stale one), or Io's Tether. Asked only with a walk-out held or about to start. tower / reach: the
@@ -15773,6 +15804,11 @@ function GlyphLeave.Yield(why, towerName, dist, reach, tower)
 		bot._glyphLeaveHold.yieldAt = now
 		GlyphLeave.MarkSkip(why)
 	end
+	-- The closest this bot came to the tower on the watched yield's thinks (minDist= / diedIn= on walkout-yield-result).
+	local watching = bot._glyphYieldWatch
+	if watching ~= nil and watching.why == why and type(dist) == "number" then
+		watching.minDist = math.min(watching.minDist or dist, dist)
+	end
 	local last = bot._glyphYieldLast
 	if last ~= nil and last.why == why and now - last.at < 3 then
 		last.at = now
@@ -15799,6 +15835,8 @@ function GlyphLeave.Yield(why, towerName, dist, reach, tower)
 			withId = withId,
 			deaths = GlyphLeave.DeathsOf(bot:GetPlayerID()),
 			withDeaths = GlyphLeave.DeathsOf(withId),
+			minDist = type(dist) == "number" and dist or nil,
+			reach = reach,
 		}
 	end
 	pcall(
@@ -15821,7 +15859,9 @@ function GlyphLeave.Yield(why, towerName, dist, reach, tower)
 end
 -- [SHy-GLYPH] walkout-yield-result why= at= (the yield's time) tower= died=yes|no (this bot: the diver, or Io)
 -- with= withDied=yes|no|- (the dive's target: the kill; the tethered ally: the save) late= (seconds past the 10 s: the
--- item think does not run while the bot is dead, so the deaths are counted, not read alive). Once per watch.
+-- item think does not run while the bot is dead, so the deaths are counted, not read alive). minDist= the closest this
+-- bot came to the tower on the yield's thinks (-1: none, e.g. a tether-stop watch), reach=, diedIn=yes|no|- (a death
+-- after a yield think inside the reach, LaneTowerRules.GlyphYieldDiedIn; #297 item 53). Once per watch.
 function GlyphLeave.YieldResult()
 	local watch = bot._glyphYieldWatch
 	if watch == nil or DotaTime() - watch.at < 10 then
@@ -15835,19 +15875,23 @@ function GlyphLeave.YieldResult()
 		end
 		return count > before and "yes" or "no"
 	end
+	local died = Died(watch.deaths, bot:GetPlayerID())
 	pcall(
 		print,
 		string.format(
-			"[SHy-GLYPH] t=%.0f %s walkout-yield-result why=%s at=%.0f tower=%s died=%s with=%s withDied=%s late=%.1f",
+			"[SHy-GLYPH] t=%.0f %s walkout-yield-result why=%s at=%.0f tower=%s died=%s with=%s withDied=%s late=%.1f minDist=%d reach=%d diedIn=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			watch.why,
 			watch.at,
 			tostring(watch.tower),
-			Died(watch.deaths, bot:GetPlayerID()),
+			died,
 			watch.with,
 			Died(watch.withDeaths, watch.withId),
-			DotaTime() - watch.at - 10
+			DotaTime() - watch.at - 10,
+			math.floor(watch.minDist or -1),
+			math.floor(watch.reach or 0),
+			LaneTowerRules.GlyphYieldDiedIn(died, watch.minDist, watch.reach)
 		)
 	)
 end
@@ -16168,6 +16212,23 @@ function Usage.LeaveGlyphedTower()
 	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() or bot:IsChanneling() then
 		GlyphLeave.MarkSkip("disabled")
 		return false
+	end
+	-- A forced attack (Winter's Curse on an ally, Berserker's Call, Duel) during a walk-out: the bot does not obey a move,
+	-- so none is given, and the fall it makes names itself refallWhy=taunted (#297 item 28, headless 423 t=4555-4561:
+	-- Underlord pulled from 939 to 630 to hit the cursed Naga Siren, counted as the walk-out's own walk). Read only
+	-- with a walk-out held: three modifier reads on those thinks.
+	if bot._glyphLeaveHold ~= nil then
+		local tauntBy = LaneTowerRules.GlyphTauntBy(function(name)
+			return bot:HasModifier(name)
+		end)
+		if tauntBy ~= nil then
+			-- The stall window starts over: standing under the taunt is not a stalled walk (no re-pick on the first
+			-- think after it).
+			bot._glyphLeaveHold.progress = nil
+			GlyphLeave.MarkSkip("taunted")
+			GlyphLeave.LogTaunted(bot._glyphLeaveHold, tauntBy)
+			return false
+		end
 	end
 	-- A walk-out that started holds for the Glyph's duration in every mode (LaneTowerRules.GlyphLeaveHold, game 100
 	-- t=703-706: farm withdraw and evasive mode walked Sniper back in): inside, the same stand-off spot; outside, the

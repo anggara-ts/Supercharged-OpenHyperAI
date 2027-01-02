@@ -947,7 +947,7 @@ end
 -- 61 / 45 / 144 on latch=yes ends, while the bot stayed 44 to 300 outside the reach). The [SHy-AGGRO]
 -- glyph-leave-refall line prints it once a fall from the latch's peak passes GLYPH_REFALL_LOG.
 --   skipWhy  set by Usage.LeaveGlyphedTower's own early returns since the last hold think (stunned, glyph-fight,
---            invulnerable): that return had the bot
+--            invulnerable, taunted: a forced attack, GlyphTauntBy): that return had the bot
 --   gap      seconds since the last hold think: over GLYPH_REFALL_GAP, another item-think step returned first
 --            ("skipped")
 --   rose     dist has been above the latch's first dist (the dip that latched it): false means the bot is still
@@ -1054,6 +1054,45 @@ function LaneTowerRules.GlyphRefallUpdate(oldWhy, nowWhy, skipped)
 		return nowWhy
 	end
 	return oldWhy
+end
+-- Forced-attack modifiers: while one is on the bot its orders are not obeyed (it attacks the caster, the duelist or
+-- the cursed ally). Headless game 423 t=4555-4561: Winter's Curse on Naga Siren pulled Underlord from 939 to 630 from
+-- the Dire bot T3 (reach 868) to hit her for 6 s (duration 2 + 1.5 per hero, max 6, npc_dota_hero_winter_wyvern.txt),
+-- and the walk-out counted it as its own walk (refallWhy=walk, latchGap=-238). Names from the game's
+-- abilities_english.txt tooltips: modifier_winter_wyvern_winters_curse "Cannot tell friend from foe." (the allies made
+-- to attack; the cursed target has _aura and is stunned), modifier_axe_berserkers_call "You are forced to attack Axe",
+-- modifier_legion_commander_duel.
+LaneTowerRules.GLYPH_TAUNT_MODIFIERS = {
+	{ "modifier_winter_wyvern_winters_curse", "winters_curse" },
+	{ "modifier_axe_berserkers_call", "berserkers_call" },
+	{ "modifier_legion_commander_duel", "duel" },
+}
+-- The forced attack on the bot (#297 item 28), or nil. hasModifier(name) -> true when the bot has it. Returns the
+-- short name (by= on [SHy-AGGRO] glyph-leave-skip why=taunted).
+function LaneTowerRules.GlyphTauntBy(hasModifier)
+	if type(hasModifier) ~= "function" then
+		return nil
+	end
+	for _, entry in ipairs(LaneTowerRules.GLYPH_TAUNT_MODIFIERS) do
+		if hasModifier(entry[1]) == true then
+			return entry[2]
+		end
+	end
+	return nil
+end
+-- walkout-yield-result diedIn= (#297 item 53): did the bot die after being inside the tower's reach during the yield?
+-- died: "yes" / "no" / "-", minDist: the closest dist to the tower on the yield's thinks (nil: unknown), reach.
+-- "yes" only for a death after a yield think inside the reach (the yield may have held it there); a death with the
+-- bot past the reach on every yield think is another fight's (game 327 t=991-994: Io yielded at 949 from the Dire bot
+-- T2, reach 868, and died at about 990 from it to four heroes). "-" when died or minDist is unknown.
+function LaneTowerRules.GlyphYieldDiedIn(died, minDist, reach)
+	if died == "no" then
+		return "no"
+	end
+	if died ~= "yes" or type(minDist) ~= "number" then
+		return "-"
+	end
+	return minDist <= (type(reach) == "number" and reach or 0) and "yes" or "no"
 end
 -- An escape re-pick that found nothing counts on escMissed= (glyph-leave-end, #297 Q52) only inside the reach (game
 -- 327 t=2144: Largo's dip repath at 987, past the 868 reach, held his spot and counted a miss; past the reach a

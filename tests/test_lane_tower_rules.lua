@@ -1042,6 +1042,38 @@ T.test("glyph leave: a fall the hold's own walk did not make is named by its mov
 	T.eq(R.GlyphRefallUpdate("override", "walk", false), "override", "an override stays")
 end)
 
+T.test("glyph leave: a forced attack names its own fall (headless 423 Underlord, #297 item 28)", function()
+	local R = rules()
+	-- Winter's Curse on Naga Siren made Underlord walk from 939 to 630 to hit her: no walk-out move, refallWhy=taunted.
+	local has = function(names)
+		return function(name)
+			return names[name] == true
+		end
+	end
+	T.eq(R.GlyphTauntBy(has({ modifier_winter_wyvern_winters_curse = true })), "winters_curse", "made to hit the ally")
+	T.eq(R.GlyphTauntBy(has({ modifier_axe_berserkers_call = true })), "berserkers_call")
+	T.eq(R.GlyphTauntBy(has({ modifier_legion_commander_duel = true })), "duel")
+	T.eq(R.GlyphTauntBy(has({ modifier_winter_wyvern_winters_curse_aura = true })), nil, "the cursed one is stunned")
+	T.eq(R.GlyphTauntBy(has({})), nil, "free")
+	T.eq(R.GlyphTauntBy(nil), nil, "nothing to read")
+	-- The first hold think after the taunt: the skip names the fall, a new one or one that went deeper.
+	T.eq(R.GlyphRefallWhy("taunted", 0.03, true, "walk", 309), "taunted", "the taunt had the bot")
+	T.eq(R.GlyphRefallUpdate("turn", "taunted", true), "taunted", "a turn that the taunt took on")
+	T.eq(R.GlyphRefallUpdate("walk", "taunted", true), "taunted", "a skip names the fall")
+end)
+
+T.test("glyph leave: a yield's death counts only after a think inside the reach (game 327 Io, #297 item 53)", function()
+	local R = rules()
+	-- Io t=991: the Tether yield at 949 from the Dire bot T2 (reach 868), died at about 990 to four heroes.
+	T.eq(R.GlyphYieldDiedIn("yes", 949, 868), "no", "past the reach on every yield think")
+	T.eq(R.GlyphYieldDiedIn("yes", 700, 868), "yes", "inside the reach during the yield")
+	T.eq(R.GlyphYieldDiedIn("yes", 868, 868), "yes", "at the reach")
+	T.eq(R.GlyphYieldDiedIn("no", 500, 868), "no", "lived")
+	T.eq(R.GlyphYieldDiedIn("no", nil, 868), "no", "lived, no dist")
+	T.eq(R.GlyphYieldDiedIn("yes", nil, 868), "-", "a tether-stop watch has no yield dist")
+	T.eq(R.GlyphYieldDiedIn("-", 500, 868), "-", "deaths unreadable")
+end)
+
 T.test("glyph leave: an escape miss counts only inside the reach (game 327 Largo, #297 item 34)", function()
 	local R = rules()
 	-- Largo t=2144: the dip repath at 987, past the 868 reach, found no lane walk that stays past it and held his
