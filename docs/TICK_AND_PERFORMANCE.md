@@ -543,7 +543,7 @@ the same team; the plan ran twice, before and after game minute 25. `[SHy-GCRUN]
 - **One step cannot be cut: the end of marking**, just before the first memory is freed. Every other step is
   small: cut into the smallest steps, the second longest of a cycle was 0.25 ms early and 0.76 ms late.
 - **That step is not a fixed cost: it grows with the memory in use when the cycle starts**, so with what has piled
-  up and not only with what is alive (1,285 cycles we ran, by memory at the start):
+  up and not only with what is alive (about 1,450 cycles we ran, by memory at the start):
 
   | Memory at the start | Alive after | Longest step, mean | 9 in 10 under |
   |---|---|---|---|
@@ -556,8 +556,8 @@ the same team; the plan ran twice, before and after game minute 25. `[SHy-GCRUN]
   | 50 to 60 MB | 28 MB | 13.4 ms | 15.8 ms |
 
   With 21 MB alive it is 4.3 ms when nothing has piled up and 7.6 to 10.4 ms when as much again has. Within a row
-  the low figure is a cycle marked inside a few ticks and the high one a cycle whose marking was spread over 30
-  ticks and more. Why is not shown. A guess that fits: that step walks every engine object handed to the scripts
+  the low figure is a cycle marked inside a few ticks (the smallest steps in slices) and the high one a cycle
+  marked with one `step(n)` a tick, over 20 to 110 ticks. Why is not shown. A guess that fits: that step walks every engine object handed to the scripts
   since the last cycle, alive or not (every position is one), and every table changed while marking ran. It fits
   pause 400 above (more piled up, a longer step) and the leak table (more alive, a longer step).
 - So a collection tick's cost is that one step plus whatever script runs on the same tick, and the step is shorter
