@@ -266,7 +266,9 @@ local function TickAbility(bot, ability, slot)
 	end
 	-- Casts. 1) The cast phase was seen and ended. 2) Zero cast point spells (Leap, Land Mines)
 	-- have no phase to see: a cast order we issued (Issued) followed by a mana drop close to the
-	-- spell's cost, or by the death of the ordered target.
+	-- spell's cost, or by the death of the ordered target. A second drop counts from 0.2s after the last
+	-- spend: Land Mines go out 0.25s apart (AbilityCooldown 0.25, game files 2026-12-11), and the old 0.3s
+	-- window dropped the second mine of a triangle from the count.
 	local phase = ability:IsInAbilityPhase()
 	local mana = bot:GetMana()
 	if chargeState.inPhase and not phase then
@@ -275,7 +277,7 @@ local function TickAbility(bot, ability, slot)
 		if now > (chargeState.pendingUntil or -999) then
 			chargeState.pending = 0
 			chargeState.pendingTarget = nil
-		elseif now - (chargeState.spentAt or -999) > 0.3 then
+		elseif now - (chargeState.spentAt or -999) > 0.2 then
 			local cost = ability:GetManaCost()
 			local drop = (chargeState.lastMana or mana) - mana
 			if cost > 0 and drop >= cost * 0.75 and drop <= cost * 1.25 + 10 then
