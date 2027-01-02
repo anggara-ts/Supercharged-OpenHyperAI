@@ -99,23 +99,24 @@ local SCENES = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
-	-- A rule that picks its unit by a modifier, not by its name: the first short list dropped these units.
+	-- A rule that picks its unit by who controls it, not by its name (#14): the first short list dropped these
+	-- units. The seventh field: "dominated" (Helm, Enchant, Holy Persuasion) or "host" (Infest).
 	{
 		name = "a dominated creep in attack range",
 		botAttack = { 60, 1 },
 		picks = true,
 		units = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
-			{ "npc_dota_neutral_alpha_wolf", 100, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 100, 0, 400, 400, true, "dominated" },
 			{ "npc_dota_creep_badguys_ranged", 500, 100 },
 		},
 	},
 	{
-		name = "a persuaded creep in attack range",
+		name = "a neutral Lifestealer is inside, in attack range",
 		botAttack = { 60, 1 },
 		picks = true,
 		units = {
-			{ "npc_dota_neutral_centaur_khan", 100, 50, 900, 1100, true, "modifier_chen_holy_persuasion" },
+			{ "npc_dota_neutral_centaur_khan", 100, 50, 900, 1100, true, "host" },
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
@@ -123,9 +124,9 @@ local SCENES = {
 		name = "a dominated creep out of attack range and one out of reach",
 		botAttack = { 60, 1 },
 		units = {
-			{ "npc_dota_neutral_alpha_wolf", 900, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 900, 0, 400, 400, true, "dominated" },
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
-			{ "npc_dota_neutral_alpha_wolf", 2500, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 2500, 0, 400, 400, true, "dominated" },
 		},
 	},
 }
@@ -181,8 +182,13 @@ local function play(scene, order, walk)
 		})
 		unit._tag = index .. ":" .. spec[1]
 		if spec[7] ~= nil then
-			unit.HasModifier = function(_, name)
-				return name == spec[7]
+			-- Another hero controls it: his player ID, and IsDominated() unless he is inside it.
+			unit._pid = 7
+			unit.IsCreep = function()
+				return true
+			end
+			unit.IsDominated = function()
+				return spec[7] == "dominated"
 			end
 		end
 		extras[index] = unit
@@ -280,14 +286,17 @@ T.test("special units scan: the name list holds every text the walks look for (#
 	local rules, pending = 0, nil
 	local function rule(condition)
 		rules = rules + 1
-		-- Every "or" alternative of the condition: one that names no listed text and no listed modifier (say
-		-- unit:IsDominated()) would pick units the short list does not hold.
+		-- Every "or" alternative of the condition: one that names no listed text and is not the controlled-creep
+		-- answer the short list is built with (say unit:IsStunned()) would pick units the short list does not hold.
 		local body = string.gsub(string.gsub(condition, "^%a+ ", ""), " then$", "")
 		for alternative in string.gmatch(body .. " or ", "(.-) or ") do
 			T.ok(
 				string.find(alternative, "string.find(unitName,", 1, true) ~= nil
-					or string.find(alternative, "X.HasSpecialModifier(unit)", 1, true) ~= nil,
-				"a rule picks its unit by a listed name or a listed modifier: " .. alternative .. " in: " .. condition
+					or alternative == "controlledWhy ~= nil",
+				"a rule picks its unit by a listed name or as a controlled creep: "
+					.. alternative
+					.. " in: "
+					.. condition
 			)
 		end
 	end
@@ -306,14 +315,15 @@ T.test("special units scan: the name list holds every text the walks look for (#
 	end
 	T.eq(pending, nil, "every rule's condition ends")
 	T.ok(rules >= 17, "the rules of the main loop are read: " .. rules)
-	-- A modifier test in the loop goes through the list. (A test that only narrows a named rule would be fine, but
-	-- none exists: when one is added, allow it here by name.)
-	T.eq(
-		string.find(loop, "unit:HasModifier(", 1, true),
-		nil,
-		"the main loop asks X.HasSpecialModifier (X.SPECIAL_MODIFIERS), not unit:HasModifier"
+	-- No modifier test in the loop: a unit picked by one is not in the short list. (A test that only narrows a named
+	-- rule would be fine, but none exists: when one is added, allow it here by name.)
+	T.eq(string.find(loop, "unit:HasModifier(", 1, true), nil, "the main loop asks no unit:HasModifier")
+	-- The controlled-creep rule asks the same question the short list is built with.
+	T.ok(
+		string.find(loop, "local controlledWhy = X.ControlledCreepKind(unit, unitName)", 1, true) ~= nil,
+		"the loop's controlled-creep rule asks X.ControlledCreepKind"
 	)
-	T.ok(#SpecialUnits.SPECIAL_MODIFIERS >= 2, "the modifier list")
+	T.eq(SpecialUnits.HasSpecialModifier, nil, "the modifier list is gone: no unit carries modifier_dominated (#14)")
 	-- No text of the list is a Lua pattern: the list is matched plain, the old tests as patterns.
 	for _, part in ipairs(SpecialUnits.SPECIAL_NAME_PARTS) do
 		T.eq(string.find(part, "[%^%$%(%)%%%.%[%]%*%+%-%?]"), nil, part .. " has no pattern character")
@@ -343,12 +353,21 @@ T.test("special units scan: which names are kept, and the engine's order (#543)"
 		unit("npc_dota_creep_badguys_melee"),
 		unit("npc_dota_phoenix_sun", false),
 		unit("npc_dota_observer_wards")
-	-- A unit a rule picks by a modifier keeps a plain creep name: kept within the main loop's 1600 of the bot only.
-	local function carrier(modifier, x)
-		local creepUnit = unit("npc_dota_neutral_alpha_wolf")
+	-- A creep another hero controls keeps a plain creep name: kept within the main loop's 1600 of the bot only.
+	-- dominated: Helm, Enchant, Holy Persuasion (IsDominated() and the controller's player ID); a host (Infest) reads
+	-- the player ID alone; a modifier alone makes no candidate.
+	local function carrier(name, x, playerId, dominated, modifier)
+		local creepUnit = unit(name)
 		creepUnit._loc = Vector(x, 0, 0)
-		creepUnit.HasModifier = function(_, name)
-			return name == modifier
+		creepUnit._pid = playerId
+		creepUnit.IsDominated = function()
+			return dominated
+		end
+		creepUnit.IsCreep = function()
+			return true
+		end
+		creepUnit.HasModifier = function(_, asked)
+			return asked == modifier
 		end
 		return creepUnit
 	end
@@ -356,25 +375,24 @@ T.test("special units scan: which names are kept, and the engine's order (#543)"
 	for _, named in ipairs({ cog, creep, dead, ward }) do
 		named._loc = Vector(0, 0, 0)
 	end
-	local dominated, persuaded, far, other =
-		carrier("modifier_dominated", 1500),
-		carrier("modifier_chen_holy_persuasion", 200),
-		carrier("modifier_dominated", 1700),
-		carrier("modifier_kobold_taskmaster_speed_aura", 200)
+	local dominated, host, far, other =
+		carrier("npc_dota_neutral_alpha_wolf", 1500, 7, true, nil),
+		carrier("npc_dota_creep_badguys_melee", 200, 8, false, nil),
+		carrier("npc_dota_neutral_alpha_wolf", 1700, 7, true, nil),
+		carrier("npc_dota_neutral_alpha_wolf", 200, -1, false, "modifier_dominated")
 	GetUnitList = function()
-		return { ward, creep, dominated, dead, far, cog, other, persuaded }
+		return { ward, creep, dominated, dead, far, cog, other, host }
 	end
 	local kept = SpecialUnits.SpecialCandidates(bot)
-	T.eq(#kept, 4, "the creep, the dead unit, the far dominated creep and the creep with another modifier are left out")
+	T.eq(#kept, 4, "the creep, the dead unit, the far dominated creep and the creep with only a modifier are left out")
 	T.eq(kept[1], ward, "the engine's order")
 	T.eq(kept[2], dominated, "a dominated creep within 1600")
 	T.eq(kept[3], cog)
-	T.eq(kept[4], persuaded, "a persuaded creep")
-	for _, modifier in ipairs(SpecialUnits.SPECIAL_MODIFIERS) do
-		T.eq(SpecialUnits.HasSpecialModifier(carrier(modifier, 0)), true, modifier)
-	end
-	T.eq(SpecialUnits.HasSpecialModifier(other), false, "another modifier")
-	T.eq(SpecialUnits.HasSpecialModifier(creep), false, "no modifier")
+	T.eq(kept[4], host, "a lane creep with a player ID: Infest's host")
+	T.eq(SpecialUnits.ControlledCreepKind(dominated, dominated:GetUnitName()), "dominated")
+	T.eq(SpecialUnits.ControlledCreepKind(host, host:GetUnitName()), "host")
+	T.eq(SpecialUnits.ControlledCreepKind(other, other:GetUnitName()), nil, "a modifier alone")
+	T.eq(SpecialUnits.ControlledCreepKind(creep, creep:GetUnitName()), nil, "a plain lane creep")
 end)
 
 T.test("special units: a line when the bot's attack target is the unit the desire picked (#543)", function()

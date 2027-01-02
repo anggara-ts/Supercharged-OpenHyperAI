@@ -9,7 +9,7 @@ local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_u
 -- engine calls) for every unit before any cheaper test. Now:
 --   one walk per call (X.SpecialCandidates) keeps the valid units a rule of this file can pick, in the engine's
 --   order, and the other walks go over that short list: the units a rule names (X.SPECIAL_NAME_PARTS) and, within the
---   main loop's 1600, the units a rule picks by a modifier (X.SPECIAL_MODIFIERS);
+--   main loop's 1600, the creeps another hero controls (X.ControlledCreepKind, #14; before that: two modifiers);
 --   the cheap test comes first: the range before Fu.CanBeAttacked in the main loop, the ward's name before it in the
 --   deward fallback (the same tests joined by "and", in another order).
 -- Measured against the old code with the A/B harness in 15 headless games with two lineups: 0.05 to 0.10 ms less per
@@ -71,32 +71,22 @@ function X.IsSpecialName(name)
 	end
 	return known
 end
--- Every modifier a rule of the main loop picks an enemy unit by, whatever the unit's name: a creep under Helm of the
--- Dominator or Chen's Holy Persuasion keeps its creep name. A new such rule adds its modifier here and asks
--- X.HasSpecialModifier: tests/test_special_units_scan.lua refuses a unit:HasModifier call in the loop.
-X.SPECIAL_MODIFIERS = { "modifier_dominated", "modifier_chen_holy_persuasion" }
-function X.HasSpecialModifier(unit)
-	for index = 1, #X.SPECIAL_MODIFIERS do
-		if unit:HasModifier(X.SPECIAL_MODIFIERS[index]) then
-			return true
-		end
-	end
-	return false
-end
 -- The valid enemy units a rule of this file can pick, in the engine's order: the named ones at any
--- distance (the helpers have their own ranges), and the ones with a listed modifier within the main loop's 1600 of
--- the thinking bot (no other walk uses them).
+-- distance (the helpers have their own ranges), and the creeps another hero controls (X.ControlledCreepKind, #14:
+-- they keep a plain creep name) within the main loop's 1600 of the thinking bot (no other walk uses them). A rule
+-- that picks a unit by anything else than a listed name adds its test here: tests/test_special_units_scan.lua
+-- refuses a unit:HasModifier call in the loop.
 function X.SpecialCandidates(thinker)
 	local list = {}
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
-		if
-			Fu.IsValid(unit)
-			and (
-				X.IsSpecialName(unit:GetUnitName())
-				or Fu.IsInRange(thinker, unit, 1600) and X.HasSpecialModifier(unit)
-			)
-		then
-			list[#list + 1] = unit
+		if Fu.IsValid(unit) then
+			local unitName = unit:GetUnitName()
+			if
+				X.IsSpecialName(unitName)
+				or Fu.IsInRange(thinker, unit, 1600) and X.ControlledCreepKind(unit, unitName) ~= nil
+			then
+				list[#list + 1] = unit
+			end
 		end
 	end
 	return list
@@ -219,6 +209,78 @@ function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
 			enemies,
 			base or why,
 			ownHp or -1
+		)
+	)
+end
+-- A creep another hero controls (#14; maintainer, 2027-01-01: "yes those should have same rule" for Lifestealer's and
+-- Enchantress's creeps as for a Helm of the Dominator or Holy Persuasion creep). What a bot reads on one was probed
+-- in three all-bot games (2027-01-02, [SHy-CTRLCREEP], 4,778 unit lines; issue 14 and docs/BOT_API_RUNTIME.md):
+--   - a Helm of the Dominator, Enchant or Holy Persuasion creep reads IsDominated() true, its controller's team and
+--     his player ID (1,039 lines; no uncontrolled unit and no hero's own summon read true). A Helm also takes an
+--     enemy's summon (a boar, a hawk, an eidolon), which then reads the same;
+--   - modifier_dominated, which this rule asked for before, was on no unit; modifier_chen_holy_persuasion was on
+--     every persuaded creep, and each of those read IsDominated() true as well;
+--   - the enemy lane creep or neutral Lifestealer's Infest takes reads his team and his player ID but
+--     IsDominated() false, and carries no modifier of his. A lane creep or neutral with a player ID and no
+--     domination was only ever his host; nobody's creep reads -1. His own lane creep as host mostly keeps -1 (6 of
+--     9 older lines, 2026-12): then it reads like any lane creep, cannot be told and stays out.
+-- So: a lane creep or neutral (by name) with a player ID, or any other creep that reads IsDominated(). One engine
+-- call per unit. Returns "dominated", "host" or nil.
+X.CONTROLLED_NAME_PARTS = { "creep_goodguys", "creep_badguys", "goodguys_siege", "badguys_siege", "npc_dota_neutral_" }
+local controlledNameCache = {}
+function X.IsLaneOrNeutralName(unitName)
+	local answer = controlledNameCache[unitName]
+	if answer == nil then
+		answer = false
+		for _, part in ipairs(X.CONTROLLED_NAME_PARTS) do
+			if string.find(unitName, part, 1, true) then
+				answer = true
+				break
+			end
+		end
+		controlledNameCache[unitName] = answer
+	end
+	return answer
+end
+function X.ControlledCreepKind(unit, unitName)
+	if X.IsLaneOrNeutralName(unitName) then
+		local playerId = unit:GetPlayerID()
+		if type(playerId) ~= "number" or playerId < 0 then
+			return nil
+		end
+		return unit:IsDominated() and "dominated" or "host"
+	end
+	if unit:IsDominated() and unit:IsCreep() then
+		return "dominated"
+	end
+	return nil
+end
+-- [SHy-ROAM] t= <hero> special-unit-controlled why=dominated|host name= pid=<the controller's player ID>
+-- owner=<his hero> dist= range= hp=<left>/<max>: the bot picked an enemy's controlled creep in attack range (desire
+-- 0.5), once per 5 s per creep. why=host with an owner other than Lifestealer would show the host test is wrong.
+function X.LogControlledCreep(unit, unitName, why)
+	local now = DotaTime()
+	if unit == bot._controlledLogUnit and now < (bot._controlledLogAt or -99) then
+		return
+	end
+	bot._controlledLogUnit = unit
+	bot._controlledLogAt = now + 5
+	local playerId = unit:GetPlayerID()
+	local okOwner, ownerName = pcall(GetSelectedHeroName, playerId)
+	local owner = okOwner and type(ownerName) == "string" and (string.gsub(ownerName, "npc_dota_hero_", "")) or "?"
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-controlled why=%s name=%s pid=%s owner=%s dist=%.0f range=%d hp=%d/%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			(string.gsub(unitName, "npc_dota_", "")),
+			tostring(playerId),
+			owner,
+			GetUnitToUnitDistance(bot, unit),
+			bot:GetAttackRange(),
+			unit:GetHealth(),
+			unit:GetMaxHealth()
 		)
 	)
 end
@@ -594,7 +656,9 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if X.HasSpecialModifier(unit) or string.find(unitName, "visage_familiar") then
+				-- A creep another hero controls (#14): Helm of the Dominator, Enchant, Holy Persuasion, Infest's host.
+				local controlledWhy = X.ControlledCreepKind(unit, unitName)
+				if controlledWhy ~= nil or string.find(unitName, "visage_familiar") then
 					local unitDamage = X.GetUnitAttackDamageWithinTime(unit, 5.5)
 					botDamage = X.GetUnitAttackDamageWithinTime(bot, 5.0)
 					if
@@ -604,6 +668,9 @@ function X.GetDesire(thinkingBot)
 						and botDamage > unitHpRatio
 						and unitDamage < health
 					then
+						if controlledWhy ~= nil then
+							pcall(X.LogControlledCreep, unit, unitName, controlledWhy)
+						end
 						return 0.5
 					end
 				end
