@@ -1148,6 +1148,9 @@ function RuneMode.RiverPickupTry(id, spawn)
 		track = {},
 	}
 	bot:Action_PickUpRune(id)
+	-- The action read in the same call as the order: does the engine take it at once? (unverified; the result line
+	-- prints it as act0=)
+	bot._riverPickup.act0 = ActTag(bot:GetCurrentActionType())
 	return true
 end
 -- One sample of a running pick-up order (RuneRules.PickupSample), from GetDesire (RiverPickupCheck) and Think, so a
@@ -1300,7 +1303,8 @@ function RuneMode.RiverPickupCheck()
 	if not pickup.others and OtherHeroAtSpot(GetRuneSpawnLocation(pickup.id)) then
 		pickup.others = true
 	end
-	RuneMode.RiverPickupSample()
+	-- pcall: an error here must not leave the try pending (no result line, no release, no later try).
+	pcall(RuneMode.RiverPickupSample)
 	if DotaTime() < pickup.at + 1.5 then
 		return
 	end
@@ -1316,7 +1320,7 @@ function RuneMode.RiverPickupCheck()
 		print,
 		string.format(
 			"[SHy-RUNE] t=%.1f %s river-pickup-try id=%d worked=%s type=%s gold+=%d mode=%s itemMode=%s others=%s now=%s stop=%s"
-				.. " dist0=%d minDist=%d order=%s left=%s %s",
+				.. " act0=%s dist0=%d minDist=%d order=%s left=%s %s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			pickup.id,
@@ -1331,6 +1335,7 @@ function RuneMode.RiverPickupCheck()
 			-- What became of the order (RuneMode.RiverPickupSample): the distance at the order and the closest after it,
 			-- order=seen when a sample read the pick-up action (never: refused or replaced before the first sample), left=
 			-- the first action off it and when, then the bot's state at that sample.
+			tostring(pickup.act0),
 			pickup.dist0 or -1,
 			track.minDist or -1,
 			track.sawPickup and "seen" or "never",

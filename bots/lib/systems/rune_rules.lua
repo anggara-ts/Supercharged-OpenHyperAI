@@ -196,8 +196,9 @@ function RuneRules.RiverOrderWorks(id, runeType, topId, waterType)
 end
 -- Watch a running river pick-up order (#32, game 310 t=124.8): Invoker ordered the top water rune from 179 away, his
 -- action read idle at once and he stood still (`moved=0`) for the 1.5s, so `worked=no`; game 063 Lina, the same from
--- 186. In the other 100 or so top-spot water tries (games 063-435) the bots that worked stood within 152 of the rune
--- or read `act=pickup` and walked in to 140-150 (one exception: game 212 Sniper, 177, worked while standing). What
+-- 186. In the other 157 top-spot water tries (games 063-435, all worked=yes or unsure) the bots stood within 152 of
+-- the rune or walked in to 140-150 (the pick-up reach, unverified: read from where the walks stopped); two worked
+-- while standing at 177 (game 067 Death Prophet, game 212 Sniper). What
 -- dropped the two orders is not in those logs, so each sample of a running order goes in here:
 -- track = { minDist, sawPickup, leftAt, leftAct } (leftAt / leftAct: the first sample that did not read the pick-up
 -- action, seconds after the order); since: seconds after the order; act: the action tag ("pickup", "idle", "move",
