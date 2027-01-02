@@ -1016,6 +1016,12 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	if okSplit and splitDefender then
 		return splitDesire
 	end
+	-- A bot on a committed Tormentor call stays on it: its push desire (the group push's join included) stays under its
+	-- Tormentor desire while the commit holds (#495 item 22, TormentorTp.PushHold). [SHy-PUSH] push-hold why=tormentor-call.
+	local heldDesire, held = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").PushHold(bot, lane, base)
+	if held then
+		return heldDesire
+	end
 	if not okTick then
 		return baseDesire
 	end

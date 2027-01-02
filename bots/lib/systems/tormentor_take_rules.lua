@@ -102,7 +102,8 @@ end
 -- its active mode is a defend (any desire: it holds a lane the defend system gave it, and an active mode's desire reads
 -- 0.00 on some frames, `mode=push_tower_bot/0.00` at t=3614) or any other mode than ours above the call's top desire
 -- (TormentorRules.CallDesire). A human is never read busy (his active mode is not a bot decision). The team push groups
--- (`group-join`) are not on this branch, so only the ally's mode and desire are read.
+-- (`group-join`) raise the push mode's desire, so the ally's mode and desire read them too; a committed call holds the
+-- group push for the bots on it (TormentorRules.PushHoldCap).
 -- The call's top desire is the do_tormentor branch's BOT_MODE_DESIRE_VERYHIGH (0.6 as global_overrides.lua sets it),
 -- read at each call rather than at load, so it is the value the call returns whatever the load order.
 function TormentorRules.CallDesire()
@@ -750,6 +751,37 @@ function TormentorRules.CommitHolds(callOn, commitAt, now, dueAt)
 		and commitAt ~= nil
 		and now >= commitAt
 		and now <= TormentorRules.CommitHoldUntil(commitAt, dueAt)
+end
+
+-- The same commit holds the lane push of a bot on the call (#495 item 22): the strength hold above covers only the
+-- strength push, and the five-alive group push (push.lua, `[SHy-PUSH] group-join why=ahead|ahead+outer`, 0.70-0.75)
+-- outbids the call's 0.60 (BOT_MODE_DESIRE_VERYHIGH, global_overrides.lua) whenever the landed bots stand at a lane
+-- front: the Tormentor spots sit by our bottom and top lanes, and the TP lands at the lane's tower. Games 325-435 (the
+-- commit holds on): 48 of 131 Tormentor TPs were followed within 60 s by a `give-up why=pulled` naming the TP'd bot,
+-- on 30 calls; 9 of them by=push_*, 8 of those after a group-join of the pulled bots (the others: 11 a defend, not
+-- held on purpose, 4 attack, 3 retreat, 1 roshan, 1 roam, 1 other). Game 328 t=1806-1811: Magnus's TP to the bottom
+-- T1 (`tpscroll why=tormentor`), the strength push held (`strength-hold why=tormentor-call secs=2 hold=42`), and at
+-- t=1809 four of them `group-join lane=3 why=ahead+outer desire=0.75`; the call was given up `why=pulled
+-- by=push_bot` at t=1811. Games 327 (t=2955-3011), 349 (t=1762-1784) and 362 (t=3047-3064) are the same.
+-- While the commit holds, a bot whose own Tormentor desire (the mode's last answer, callDesire, read at callAt) is
+-- fresh and above 0 gets a push desire PUSH_HOLD_MARGIN under it, so our mode runs and the bot is in one of the two.
+-- A call that yields itself (a push window, a stay) answers 0 and holds nothing. pushDesire: the lane's push desire.
+-- Returns the capped desire, or nil (not held). PUSH_HOLD_FRESH: the mode answers every frame (a choice, like
+-- GO_FRESH); PUSH_HOLD_MARGIN: a choice, under the mode's flips of a frame.
+TormentorRules.PUSH_HOLD_FRESH = 1
+TormentorRules.PUSH_HOLD_MARGIN = 0.05
+function TormentorRules.PushHoldCap(pushDesire, callDesire, callAt, now)
+	if type(pushDesire) ~= "number" or type(callDesire) ~= "number" or callAt == nil or callDesire <= 0 then
+		return nil
+	end
+	if now < callAt or now - callAt > TormentorRules.PUSH_HOLD_FRESH then
+		return nil
+	end
+	local cap = callDesire - TormentorRules.PUSH_HOLD_MARGIN
+	if pushDesire <= cap then
+		return nil
+	end
+	return math.max(0, cap)
 end
 
 -- A bot clearing a wave at our tower (farm's wave watch claim, mode_farm_generic.lua FarmMode.WaveClaimDesire, which

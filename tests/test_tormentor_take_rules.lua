@@ -2047,3 +2047,69 @@ T.test("tormentor rules: a wave claim at our tower is away, not declined (game 3
 	local farm = T.read("bots/mode_farm_generic.lua")
 	T.ok(string.find(farm, "farm-hold act=wave-claim why=tower kind=%s lane=%s", 1, true) ~= nil, "the claim's line")
 end)
+
+-- #495 item 22: a committed call holds the group push of the bots on it. Game 328 t=1806-1811: Magnus TP'd to the bottom
+-- T1 for the call, and at t=1809 four of the call's bots `group-join lane=3 why=ahead+outer desire=0.75` (the call
+-- answers 0.60); `give-up why=pulled by=push_bot` at t=1811.
+T.test("tormentor rules: the push is held under the bot's own call desire (item 22, game 328 t=1809)", function()
+	local _, R = load()
+	T.eq(R.PushHoldCap(0.75, 0.6, 1809, 1809), 0.6 - R.PUSH_HOLD_MARGIN, "t=1809: the group-join under the call")
+	T.eq(R.PushHoldCap(0.5, 0.6, 1809, 1809), nil, "a push under the call is left as it is")
+	T.eq(R.PushHoldCap(0.75, 0, 1809, 1809), nil, "a call that yields (push window, a stay) holds nothing")
+	T.eq(R.PushHoldCap(0.75, 0.6, 1807, 1809), nil, "a stale call desire holds nothing")
+	T.eq(R.PushHoldCap(0.75, 0.6, nil, 1809), nil, "never read")
+	T.eq(R.PushHoldCap(nil, 0.6, 1809, 1809), nil, "no push desire")
+	T.eq(R.PushHoldCap(0.75, 0.03, 1809, 1809), 0, "never under 0")
+end)
+
+T.test("tormentor tp: a bot on a committed call keeps off the group push (item 22, game 328)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 1806 })
+	local Tp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local StrengthPush = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		member.tormentor_state = true
+		member._tormentorCallOn = 1791
+	end
+	local mate = GetTeamMember(2)
+	T.ok(mate ~= bot, "another hero")
+	Tp.Stamp(mate)
+	Stub.time = 1809
+	bot._tormentorDesireNow, bot._tormentorDesireAt = 0.6, 1809
+	Stub.printed = {}
+	local desire, held = Tp.PushHold(bot, 3, 0.75)
+	T.ok(held, "held 3 s after the TP")
+	T.eq(desire, 0.6 - 0.05, "under the call's desire")
+	local lines = {}
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "push-hold why=tormentor-call lane=3", 1, true) then
+			lines[#lines + 1] = line
+		end
+	end
+	T.eq(#lines, 1, "[SHy-PUSH] push-hold line")
+	T.ok(string.find(lines[1] or "", "was=0.75", 1, true) ~= nil, "with the push desire it held")
+	T.eq(StrengthPush.LaneDesire(bot, 3, 0.75), 0.6 - 0.05, "every push mode's desire goes through it")
+	Tp.PushHold(bot, 3, 0.75)
+	local count = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "push-hold", 1, true) then
+			count = count + 1
+		end
+	end
+	T.eq(count, 1, "one line in 5 s per bot")
+	T.eq(select(2, Tp.PushHold(bot, 3, 0.5)), false, "a push under the call is not held")
+	bot._tormentorDesireNow = 0
+	T.eq(select(2, Tp.PushHold(bot, 3, 0.75)), false, "the call yields: the push goes")
+	bot._tormentorDesireNow = 0.6
+	bot.tormentor_state = false
+	T.eq(select(2, Tp.PushHold(bot, 3, 0.75)), false, "off the call")
+	bot.tormentor_state = true
+	Stub.time = 1806 + 61
+	bot._tormentorDesireAt = Stub.time
+	T.eq(select(2, Tp.PushHold(bot, 3, 0.75)), false, "the commit's hold ran out")
+	local src = T.read("bots/mode_assemble_with_humans_generic.lua")
+	T.ok(
+		string.find(src, "bot._tormentorDesireNow = RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)", 1, true) ~= nil,
+		"the mode publishes the answer the engine gets"
+	)
+end)

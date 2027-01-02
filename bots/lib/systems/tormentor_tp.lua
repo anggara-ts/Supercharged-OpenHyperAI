@@ -202,6 +202,60 @@ function M.RoshanHold(bot, now, desire)
 	return 0
 end
 
+-- The lane push's hold (#495 item 22, Rules.PushHoldCap; StrengthPush.LaneDesire calls it for every push mode): while a
+-- commit holds (M.CommitBy), a bot on the call whose own Tormentor desire (bot._tormentorDesireNow / _tormentorDesireAt,
+-- published by the mode's GetDesire) is fresh and above 0 gets its push desire under it, so the group push
+-- (`group-join`) does not take it off the call it TP'd to. Not held: a human's push order for the bot (it goes first, as
+-- for the Roshan hold), and the team's advantage window (Aegis or enemies dead, Push.AdvantageActive: the window push
+-- closes the game). The commit read (two five-slot reads) and the exceptions are read only when the push would outbid
+-- the call. Returns the desire and whether it was held. Log, every 5 s per bot while held:
+-- [SHy-PUSH] t= <hero> push-hold why=tormentor-call lane= desire= was= call= by=<the committed bot> secs= hold=
+function M.PushHold(bot, lane, desire)
+	if bot.tormentor_state ~= true then
+		return desire, false
+	end
+	local now = DotaTime()
+	local cap = Rules.PushHoldCap(desire, bot._tormentorDesireNow, bot._tormentorDesireAt, now)
+	if cap == nil then
+		return desire, false
+	end
+	local by, secs, untilAt = M.CommitBy(now)
+	if by == nil then
+		return desire, false
+	end
+	local okOrder, order = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/human_orders").Responding(bot)
+	end)
+	if okOrder and type(order) == "table" and order.kind == "push" then
+		return desire, false
+	end
+	local okAdv, advantage = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/push").AdvantageActive(GetTeam())
+	end)
+	if okAdv and advantage == true then
+		return desire, false
+	end
+	if now >= (bot._tormentorPushHoldLogAt or -999) then
+		bot._tormentorPushHoldLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s push-hold why=tormentor-call lane=%s desire=%.2f was=%.2f call=%.2f by=%s secs=%.0f hold=%.0f",
+				now,
+				HeroName(bot),
+				tostring(lane),
+				cap,
+				desire,
+				bot._tormentorDesireNow,
+				HeroName(by),
+				secs,
+				untilAt - by._tormentorCommitAt
+			)
+		)
+	end
+	return cap, true
+end
+
 -- The renewal of a committed call's hold (#495 Q50, Rules.GoRenews): the mode's Think calls it on every frame of its go
 -- side while the bot stands in the gather's ring. It stamps the bot's go (this call's go mark) and, at most once a
 -- second per bot, counts the bots of the team at go: GO_RENEW_MIN of them on a call committed in this call renew the

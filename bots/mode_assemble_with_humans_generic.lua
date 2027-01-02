@@ -113,7 +113,10 @@ function GetDesire()
 	X.TrackClock(reason)
 	X.TrackAssumed()
 	X.LogLate(reason)
-	return RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
+	-- The answer the engine gets, for the push hold of a committed call (TormentorTp.PushHold, #495 item 22).
+	bot._tormentorDesireNow = RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
+	bot._tormentorDesireAt = DotaTime()
+	return bot._tormentorDesireNow
 end
 function GetDesireHelper()
 	-- The scout's why for the not-ready line is this frame's (set in the scout block below; "-" when it was not reached).
