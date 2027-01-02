@@ -18,12 +18,15 @@ local EXTERNAL = {
 local OPTIONAL = {
 	["bots/lib/systems/team_board"] = "PR #514's team board; bots/lib/systems/area_open.lua loads it with pcall (#228)",
 	["bots/lib/systems/roshan_rules"] = "the Roshan take's fit from #87; bots/lib/systems/wave_watch.lua loads it with pcall (#333)",
+	["bots/lib/data/game_values"] = "on main since #535, not yet on #327's branch; push.lua's window walk loads it with pcall (#405)",
 	["bots/customize/build_info"] = "git-ignored, written by tools/build-info.js; bots/customize/version.lua loads it with pcall",
 	-- Remove this entry once PR #401 (which adds the module) is on main.
 	["bots/lib/systems/banner_guard"] = "comes with PR #401; push.lua's gather act loads it with pcall (#12)",
 	-- Remove these two once PR #518 (which adds the modules) is on main.
 	["bots/lib/systems/spread"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
 	["bots/lib/systems/spread_rules"] = "comes with PR #518; RoshanRules.WithoutHeld loads it inside a pcall (#12)",
+	-- Remove this entry once PR #615 (which adds the module) is on main.
+	["bots/lib/systems/open_lane"] = "comes with PR #615; push.lua's no-creep hold loads it with pcall (#324)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).

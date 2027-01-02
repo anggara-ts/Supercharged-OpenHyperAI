@@ -1247,9 +1247,15 @@ function Push.RoshanWaitsForBaseTargetRaw(bot)
 	return on
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
+-- A window whose hold dropped (Push.WindowHoldTick, #405: the push group can't take its target) is not running for
+-- its readers: the heal-trip and retreat-TP holds, the farm-TP skip, Roshan's yield, the wave watch's base window and
+-- the window walk all let go. Its bookkeeping (lane, target, the hold's re-read) goes on in ReadAdvantage.
 function Push.AdvantageActive(team)
 	local advantage = advantageByTeam[team or GetTeam()]
-	return advantage ~= nil and advantage.desire ~= nil and DotaTime() - (advantage.at or -999) <= 2
+	return advantage ~= nil
+		and advantage.desire ~= nil
+		and not advantage.holdDropped
+		and DotaTime() - (advantage.at or -999) <= 2
 end
 -- The team's last advantage-window end (DotaTime), nil before the first one. For farm's after-safe free (#87 D2,
 -- FarmMode.AfterSafeFreeTick): a window end after the safe stop's own one ends it.
@@ -1274,6 +1280,19 @@ function Push.AdvantageWindow(team)
 		groupLoc = GetLaneFrontLocation(team or GetTeam(), advantage.lane, 0)
 	end
 	return advantage.why, advantage.minLeft, advantage.dead, baseTarget, groupLoc
+end
+-- The running advantage window on this lane (#324): true, its seconds until the first respawn (nil: none) and its
+-- target building (nil: none standing); false while no window runs on this lane.
+function Push.AdvantageWindowOnLane(lane)
+	if not Push.AdvantageActive(GetTeam()) then
+		return false
+	end
+	local advantage = advantageByTeam[GetTeam()]
+	if advantage.lane == nil or advantage.lane ~= lane then
+		return false
+	end
+	local target = Push.IsBuildingStanding(advantage.laneTarget) and advantage.laneTarget or nil
+	return true, advantage.minLeft, target
 end
 -- Seconds until our Aegis expires, from Roshan's last kill (PushRules.AegisLeft; game 107 fix A.3), or nil (no kill,
 -- expired, or our team holds no Aegis).
@@ -1655,6 +1674,12 @@ end
 -- window picked lane 1 while the strength push had gone back to lane 2 / badguys_tower4 a second earlier). Required
 -- here, not at the top: strength_push is loaded by the push mode files. Returns lane, target, why, or nil.
 function Push.StrengthLaneHint(adv)
+	-- The team's fresh lane switch first (Push.LaneSwitchFollow, PR #327 item 23): window-lane why=switch. Its target is
+	-- a T3, so Push.WindowT4's read finds no T4 meanwhile, as from the strength push that follows the same switch.
+	local switchLane, switchT3 = Push.LaneSwitchFollow(adv.lane, "window")
+	if switchLane ~= nil then
+		return switchLane, switchT3, "switch"
+	end
 	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
 	if not ok or type(StrengthPush) ~= "table" or StrengthPush.LaneHint == nil then
 		return nil
@@ -1778,8 +1803,11 @@ function Push.WindowBaseFirstT4(bot, adv)
 		return
 	end
 	local t4 = Push.BaseFirstT4(bot)
-	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back).
-	if t4 == nil or Push.DeadHgRefuses(adv, t4) then
+	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back), nor
+	-- one #615's T4 rule refuses in any window (game 314 t=2983: the wipe window took goodguys_tower4 here with no t4-take
+	-- line; the dead-window gate asks the rule only in a dead2 / dead3 window). Push.BaseFirstT4Refused logs t4-skip /
+	-- t4-take src=base-first (a skip here sends no window-lane why=hg-gate: the window keeps its own target).
+	if t4 == nil or Push.DeadHgRefuses(adv, t4) or Push.BaseFirstT4Refused(t4, bot) then
 		return
 	end
 	adv.laneTarget, adv.baseFirstTarget = t4, t4
@@ -2055,6 +2083,12 @@ local function WindowLane(bot, lane, adv)
 			adv.lastLane = nil
 		end
 	end
+	-- A fresh team switch to another (neighbouring) lane wins over the kept lane: the pick below takes it
+	-- (Push.StrengthLaneHint, why=switch; headless game 291 t=2553: `window-lane lane=1 why=restart-kept` 7 s after the
+	-- switch to lane 2). No restart target then (adv.restartTarget).
+	if restart == "restart-kept" and Push.LaneSwitchFollow(lastLane, "window") ~= nil then
+		restart = nil
+	end
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
 		-- A human's push order is not gated (Push.DeadHgWindowCheck).
@@ -2075,11 +2109,19 @@ local function WindowLane(bot, lane, adv)
 			-- A target the team reaches before the window ends (Push.WindowReachPick, game 132 fix).
 			adv.lane = Push.WindowReachPick(adv, adv.lane, bot)
 		end
+		-- The lane the team opened stays while a barracks of it stands (#324, game 099 t=2211: the top ranged
+		-- barracks fell, the window went mid by where the bots stood, and the heroes back from the fountain went mid
+		-- while the top melee barracks stood). WindowStay.OpenedLane keeps `was` while it is open.
+		if was ~= nil and require(GetScriptDirectory() .. "/lib/systems/window_stay").OpenedLane(was) == was then
+			adv.lane, why = was, "opened"
+		end
 	end
 	if why ~= nil then
 		local prevTarget = adv.laneTarget
 		adv.laneTarget, adv.baseFirstTarget = hintTarget or getLaneTargetBuilding(adv.lane), nil
-		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
+		-- An "opened" keep prints once per new target (the lane does not change).
+		local keptNew = why == "opened" and adv.laneTarget ~= prevTarget
+		if (adv.lane ~= was or keptNew) and not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
 				string.format(
@@ -2747,6 +2789,20 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	end
 	local lane, why = PushRules.HgGatherLane({ counts = counts, kept = keptLane, advLane = advLane, hgLanes = hgLanes })
 	local was = pick ~= nil and pick.lane or nil
+	-- In an advantage window the lane the team opened (T3 down, a barracks of it standing and hit) stays the gather
+	-- lane while its barracks stand (#324, game 099 t=2199: `hg-gather-lane pick=2 why=most-allies counts=1/2/0` took
+	-- the gather mid while the top barracks stood). WindowStay.GatherOpenedLane: the window's lane when it is opened,
+	-- else the last pick while it is open with ours there (game 239 t=2762-2800: the gather sat on an opened bot lane
+	-- with none of ours while the window pushed mid).
+	local windowLane = nil
+	if windowAdv ~= nil and windowAdv.desire ~= nil and now - (windowAdv.at or -999) <= 2 then
+		windowLane = windowAdv.lane
+		local opened, openedWhy =
+			require(GetScriptDirectory() .. "/lib/systems/window_stay").GatherOpenedLane(was, counts, windowLane)
+		if opened ~= nil and opened ~= lane then
+			lane, why = opened, openedWhy
+		end
+	end
 	local since = (pick ~= nil and lane == was) and pick.since or now
 	pick =
 		{ at = now, lane = lane, why = why, counts = counts, logAt = pick ~= nil and pick.logAt or -999, since = since }
@@ -2756,7 +2812,7 @@ local function TeamGatherLane(bot, team, enemyFountain)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hg-gather-lane pick=%d why=%s allies=%d counts=%d/%d/%d adv=%s kept=%s from=%s was=%s",
+				"[SHy-PUSH] t=%.0f %s hg-gather-lane pick=%d why=%s allies=%d counts=%d/%d/%d adv=%s kept=%s from=%s was=%s win=%s",
 				now,
 				team == TEAM_DIRE and "dire" or "radiant",
 				lane,
@@ -2768,7 +2824,8 @@ local function TeamGatherLane(bot, team, enemyFountain)
 				tostring(advLane or "-"),
 				tostring(keptLane or "-"),
 				ShortHeroName(bot),
-				tostring(was or "-")
+				tostring(was or "-"),
+				tostring(windowLane or "-")
 			)
 		)
 	end
@@ -2778,7 +2835,10 @@ end
 -- window's readiness). The group: our heroes alive within GATHER_FRONT_RADIUS of this lane's front (those going up).
 -- A refusal holds for PushRules.HG_READY_HOLD seconds. Read once per frame per team and lane. Returns { ok =, why =,
 -- n =, avgHp =, minHp =, far = }. Line (per team and lane, when a hold starts):
--- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from=.
+-- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from= farWho=.
+-- farWho= (game 314 t=2914-2954, #327 item 62): each far member as hero:human|bot:distance from the group's centre, "-"
+-- for none. There three bots waited at the mid rim for 39 s with far=1 while a human split-pushed the top T3; the field
+-- names who the hold waits for. Built only when the line prints.
 Push.hgReadyByTeam = {}
 function Push.HgReadyRead(bot, lane, front)
 	local team = GetTeam()
@@ -2788,7 +2848,7 @@ function Push.HgReadyRead(bot, lane, front)
 	if state ~= nil and state.at == now then
 		return state
 	end
-	local hps, xs, ys = {}, {}, {}
+	local hps, xs, ys, units = {}, {}, {}, {}
 	for slot = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(slot)
 		if
@@ -2799,7 +2859,7 @@ function Push.HgReadyRead(bot, lane, front)
 			and GetUnitToLocationDistance(member, front) <= GATHER_FRONT_RADIUS
 		then
 			local loc = member:GetLocation()
-			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1] = Fu.GetHP(member), loc.x, loc.y
+			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1], units[#units + 1] = Fu.GetHP(member), loc.x, loc.y, member
 		end
 	end
 	-- A human far from the bots at the front is not waited for (2026-12-29 decision, Push.HgReadyDropFarHumans).
@@ -2825,10 +2885,33 @@ function Push.HgReadyRead(bot, lane, front)
 	local holdUntil = state ~= nil and state.holdUntil or nil
 	if not ok then
 		if holdUntil == nil or now >= holdUntil then
+			-- Each hero by its own spot, not by index: a filter may drop members from hps / xs / ys (#87's
+			-- Push.HgReadyDropFarHumans compacts them, not units), so only a unit whose spot is still in the read counts.
+			local farWho = {}
+			for _, unit in ipairs(units) do
+				local loc = unit:GetLocation()
+				local kept = false
+				for i = 1, n do
+					if xs[i] == loc.x and ys[i] == loc.y then
+						kept = true
+						break
+					end
+				end
+				local apart = math.sqrt((loc.x - cx) ^ 2 + (loc.y - cy) ^ 2)
+				if kept and apart > PushRules.AEGIS_HG_GROUP then
+					local okBot, isBot = pcall(IsPlayerBot, unit:GetPlayerID())
+					farWho[#farWho + 1] = string.format(
+						"%s:%s:%.0f",
+						ShortHeroName(unit),
+						okBot and (isBot and "bot" or "human") or "-",
+						apart
+					)
+				end
+			end
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s",
+					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s farWho=%s",
 					now,
 					team == TEAM_DIRE and "dire" or "radiant",
 					why,
@@ -2837,7 +2920,8 @@ function Push.HgReadyRead(bot, lane, front)
 					read.avgHp,
 					read.minHp,
 					far,
-					ShortHeroName(bot)
+					ShortHeroName(bot),
+					#farWho > 0 and table.concat(farWho, ",") or "-"
 				)
 			)
 		end
@@ -3352,6 +3436,11 @@ function Push.GetPushDesireHelper(bot, lane)
 		return NoPush(bot, "small-threat-sent")
 	end
 	local advDesire = (not gameState.isLaningPhase) and adv.desire or nil
+	-- The window's hold drops when the bots left in the push group can't take its target (#405,
+	-- Push.WindowHoldTick): the push goes back to its normal desire and caps.
+	if advDesire ~= nil and Push.WindowHoldTick(bot, adv) then
+		advDesire = nil
+	end
 	if advDesire ~= nil then
 		maxPushDesire = math.max(maxPushDesire, advDesire)
 	end
@@ -3645,6 +3734,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	if manyHold then
 		hgMode = "hold"
 		CapPush(0.15, "hg-many")
+		Push.NoteHgManyHold(team, lane)
 	elseif isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
@@ -3714,7 +3804,10 @@ function Push.GetPushDesireHelper(bot, lane)
 		Push.LogAegisStay(bot, "own-hp")
 	end
 	bot._ownHpCapped = ownHpCapped
-	if ownHpCapped then
+	-- Not in a dead-enemy window the retreat stays out of (#324, game 099 t=2177-2198: `lock-capped src=own-hp` held
+	-- Earth Spirit, Lina and Dark Willow at 0.25 with four Dire heroes dead; WindowStay "stay": 20%+ HP, no enemy near,
+	-- no tower or creep fire).
+	if ownHpCapped and require(GetScriptDirectory() .. "/lib/systems/window_stay").ForBot(bot) ~= "stay" then
 		CapPush(0.25, "own-hp")
 	end
 	Push.Step("push.gates")
@@ -3809,9 +3902,18 @@ function Push.GetPushDesireHelper(bot, lane)
 	local aliveAllyCount = gameState.aliveAllyCount
 	local aliveEnemyCount = gameState.aliveEnemyCount
 	if teamPushLane == nil then
-		teamPushLane = advDesire ~= nil and WindowLane(bot, lane, adv) or Push.WhichLaneToPush(bot, lane)
+		-- Out of a window, the team's fresh lane switch is the team's lane until its T3 falls or KEEP_SECONDS pass
+		-- (Push.LaneSwitchTeamLane; headless game 291 t=2566: the lane-front pick left the switch's lane at age 20).
+		teamPushLane = advDesire == nil and Push.LaneSwitchTeamLane() or nil
+		if teamPushLane ~= nil then
+			Push.LogTeamLaneFollow(teamPushLane)
+		else
+			teamPushLane = advDesire ~= nil and WindowLane(bot, lane, adv) or Push.WhichLaneToPush(bot, lane)
+		end
 	end
+	-- A team lane the hg-many hold caps does not gate this lane (Push.HgManyFreesLane, headless game 307 t=3066).
 	local isTeamPushLane = teamPushLane == lane
+		or advDesire == nil and teamPushLane ~= nil and Push.HgManyFreesLane(team, teamPushLane, lane, "team")
 	local hasHumanEnemy = Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam())
 	if hasHumanEnemy then
 		-- The lane's building has to exist, not be seen or attackable (#12, game 087: Fu.IsValidBuilding rejects a
@@ -3967,7 +4069,13 @@ function Push.GetPushDesireHelper(bot, lane)
 		-- five walked 5000-6500 away from Dire's top T2 at 655 HP). While the tower has the Glyph and no backdoor
 		-- protection, the group at it still counts (the hold waits the Glyph out).
 		local glyphOnly = tower:HasModifier("modifier_fountain_glyph") and not Push.HasBackdoorOnly(tower)
-		if frontDist >= 2500 and not glyphOnly then
+		-- An advantage window on this lane is not refused for the lane front: its damage decides (#324, game 110 t=1625
+		-- `finish-tower-check hp=805 why=lane-front front=7600` with 29s of the window left; PushRules.FinishArmDamage).
+		local windowOnLane, windowLeft = Push.AdvantageWindowOnLane(lane)
+		if not windowOnLane then
+			windowLeft = nil
+		end
+		if frontDist >= 2500 and not glyphOnly and windowLeft == nil then
 			if
 				tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < 0.5
 				and DotaTime() >= ((bot._finishTowerCheckAt or {})[lane] or -999)
@@ -4003,11 +4111,21 @@ function Push.GetPushDesireHelper(bot, lane)
 			local towerHp = tower:GetHealth()
 			-- Above 25% HP the measured loss must beat its HP too (PushRules.FinishArmDamage, game 107 fix A.1).
 			local real5s = Push.TowerRealDamage5s(tower)
+			-- In a window: the measured loss, or the last one read before a Glyph (Push.TowerRealDamageRecent).
+			local windowReal5s = nil
+			if windowLeft ~= nil then
+				windowReal5s = real5s
+				if (windowReal5s or 0) <= 0 then
+					windowReal5s = Push.TowerRealDamageRecent(tower, Push.FINISH_WINDOW_REAL_AGE)
+				end
+			end
 			local armOk, armWhy = PushRules.FinishArmDamage({
 				hpRatio = towerHp / math.max(1, tower:GetMaxHealth()),
 				towerHp = towerHp,
 				estimate5s = damage5s,
 				real5s = real5s,
+				windowLeft = windowLeft,
+				windowReal5s = windowReal5s,
 			})
 			local finish = towerAllies >= 2 and armOk
 			-- The estimate said yes and the measured loss said no (5s per bot and lane).
@@ -4102,6 +4220,19 @@ function Push.GetPushDesireHelper(bot, lane)
 				lockedPushLane = lane
 				lockedPushLaneUntil = DotaTime() + 8
 			end
+		end
+		-- A lock on another lane does not gate the fresh switch's lane while it is the team's (Push.LockFollowSwitch).
+		if lockedPushLane ~= nil and Push.LockFollowSwitch(bot, lockedPushLane, teamPushLane) then
+			lockedPushLane = nil
+		end
+		-- Nor a lock on a lane the hg-many hold caps (Push.HgManyFreesLane, headless game 307 t=3066).
+		if
+			lockedPushLane ~= nil
+			and lockedPushLane ~= lane
+			and advDesire == nil
+			and Push.HgManyFreesLane(team, lockedPushLane, lane, "lock")
+		then
+			lockedPushLane = nil
 		end
 		if lockedPushLane ~= nil and DotaTime() < lockedPushLaneUntil then
 			if lane == lockedPushLane then
@@ -5005,6 +5136,7 @@ end
 -- under PushRules.FINISH_REAL_MIN_SPAN seconds of samples. Samples are taken by every call (at most every 0.2s, any
 -- bot of this team); a Glyphed or unseen tower drops its samples.
 local towerHpSamples = {}
+local towerRealLast = {}
 function Push.TowerRealDamage5s(tower)
 	if not Push.IsBuildingStanding(tower) or not tower:CanBeSeen() or tower:HasModifier("modifier_fountain_glyph") then
 		towerHpSamples[tower] = nil
@@ -5020,7 +5152,22 @@ function Push.TowerRealDamage5s(tower)
 	if last == nil or now - last.t >= 0.2 then
 		samples[#samples + 1] = { t = now, hp = tower:GetHealth() }
 	end
-	return PushRules.RealDamage5s(samples, now)
+	local real5s = PushRules.RealDamage5s(samples, now)
+	if real5s ~= nil and real5s > 0 then
+		towerRealLast[tower] = { at = now, real5s = real5s }
+	end
+	return real5s
+end
+-- The last measured loss over 5s above 0 that is at most maxAge seconds old (a Glyph or a step-out in between drops the
+-- samples, #324 game 110 t=1614-1622), else nil. Read by the window finish (PushRules.FinishArmDamage windowReal5s) with
+-- FINISH_WINDOW_REAL_AGE: game 110's last read before the window was 8s old at its start (a choice).
+Push.FINISH_WINDOW_REAL_AGE = 12
+function Push.TowerRealDamageRecent(tower, maxAge)
+	local last = towerRealLast[tower]
+	if last == nil or DotaTime() - last.at > maxAge then
+		return nil
+	end
+	return last.real5s
 end
 -- The enemy likely holds the Aegis (PushRules.EnemyAegisLikely; game 107 fix A.1).
 function Push.EnemyAegisLikely()
@@ -7464,6 +7611,7 @@ local function LogPushGate(bot, lane, desire)
 	if
 		adv ~= nil
 		and adv.desire ~= nil
+		and not adv.holdDropped
 		and adv.startAt ~= nil
 		and desire < 0.5
 		and (adv.lane == nil or adv.lane == lane)
@@ -8206,6 +8354,10 @@ local function getBuildingCost(bot, building, targetLocation)
 		local fits = nil
 		if enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
 			fits = Push.BaseFirstFit(bot)
+			-- A T4 #615's T4 rule refuses is not a base-first pick (game 314 t=2983, Push.BaseFirstT4Refused).
+			if fits == true and Push.BaseFirstT4Refused(building, bot) then
+				fits = false
+			end
 		end
 		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive, fits)
 	end
@@ -8255,8 +8407,9 @@ end
 -- and Drow Ranger hit badguys_tower4 while badguys_range_rax_mid stood, from the "ranged" name match fixed above).
 -- Printed when a push picks between a T4 and a standing barracks: a barracks while a T4 is in reach (rax-first), a T4
 -- while a barracks stands out of reach (t4-only), or a T4 by base-first's cost (base-first). On a change per bot, else
--- at most every 10s.
-function Push.LogBaseTargetPick(bot, lane, building, cost)
+-- at most every 10s. t4rule: Push.PickT4Refused's answer for the pick (#327, game 335): take | window | no-rax | off for
+-- a picked T4, skip when the rule refused a T4 in reach, - otherwise.
+function Push.LogBaseTargetPick(bot, lane, building, cost, t4rule)
 	if building == nil or Fu.IsMeepoClone(bot) then
 		return
 	end
@@ -8286,7 +8439,8 @@ function Push.LogBaseTargetPick(bot, lane, building, cost)
 	if why == nil then
 		return
 	end
-	local key = tostring(building:GetUnitName()) .. ":" .. why
+	t4rule = t4rule or "-"
+	local key = tostring(building:GetUnitName()) .. ":" .. why .. ":" .. t4rule
 	local now = DotaTime()
 	if bot._baseTargetPickKey == key and now < (bot._baseTargetPickAt or -999) then
 		return
@@ -8295,14 +8449,15 @@ function Push.LogBaseTargetPick(bot, lane, building, cost)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s base-target-pick target=%s why=%s lane=%s cost=%.2f dist=%d",
+			"[SHy-PUSH] t=%.0f %s base-target-pick target=%s why=%s lane=%s cost=%.2f dist=%d t4rule=%s",
 			now,
 			ShortHeroName(bot),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			why,
 			tostring(lane),
 			cost or -1,
-			GetUnitToUnitDistance(bot, building)
+			GetUnitToUnitDistance(bot, building),
+			t4rule
 		)
 	)
 end
@@ -8342,6 +8497,10 @@ local function pickPushTarget(bot, lane, targetLocation)
 	then
 		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
 	end
+	-- A lock on a T4 that #615's T4 rule now refuses is dropped too (Push.PickT4Refused; game 335 t=2889).
+	if lockedTarget ~= nil and Push.PickT4Refused(lockedTarget, bot, windowT4) then
+		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) and now < (lock.lockUntil or 0) then
 		return lockedTarget
 	end
@@ -8349,8 +8508,19 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local unitState = getUnitState()
 	local bestBuilding = nil
 	local bestCost = math.huge
+	local bestT4Rule, refusedT4 = "-", nil
 	for _, building in ipairs(unitState.enemyBuildings) do
 		local cost = getBuildingCost(bot, building, targetLocation)
+		-- A T4 in reach that #615's T4 rule refuses while a barracks stands is not a pick (game 335 t=2889 and t=3323:
+		-- `base-target-pick goodguys_tower4 why=t4-only` with no t4-take line). The window's own T4 keeps its gate.
+		local t4Rule = "-"
+		if cost < math.huge then
+			local refused
+			refused, t4Rule = Push.PickT4Refused(building, bot, windowT4)
+			if refused then
+				refusedT4, cost = building, math.huge
+			end
+		end
 		if windowT4 ~= nil and cost < math.huge then
 			local t4Allowed, t4Why = Push.T4WindowAllowsUnit(building, baseFirstWindow)
 			if not t4Allowed then
@@ -8379,13 +8549,18 @@ local function pickPushTarget(bot, lane, targetLocation)
 			bestBuilding = building
 			bestCost = cost
 			fortPassWhy = fortWhy
+			bestT4Rule = t4Rule
 		end
 	end
 	if bestBuilding ~= nil and fortPassWhy ~= nil and fortPassWhy ~= "fort" then
 		Push.LogFortWindow(bot, fortPassWhy, bestBuilding, windowFort)
 	end
 	if bestBuilding ~= nil then
-		Push.LogBaseTargetPick(bot, lane, bestBuilding, bestCost)
+		-- t4rule=: the picked T4's answer (take / window / no-rax / off), or skip when a refused T4 lost the pick.
+		if bestT4Rule == "-" and refusedT4 ~= nil then
+			bestT4Rule = "skip"
+		end
+		Push.LogBaseTargetPick(bot, lane, bestBuilding, bestCost, bestT4Rule)
 	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) then
 		if bestBuilding and bestCost + switchTargetMargin < lockedCost then
@@ -8854,7 +9029,12 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		end
 		creepsTanking = inRange >= 3
 	end
+	local towerName = tower:GetUnitName()
+	local towerLaneName = string.match(towerName, "_(%a+)$")
+	local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 	local skip, why = PushRules.HitHeroBehindTower({
+		towerTier = PushRules.TowerTier(towerName),
+		otherLane = towerLaneName ~= nil and laneNames[lane] ~= nil and towerLaneName ~= laneNames[lane],
 		targetToTower = targetToTower,
 		pathToTower = pathToTower,
 		towerRange = tower:GetAttackRange(),
@@ -9107,6 +9287,11 @@ function Push.PushThink(bot, lane)
 	if Push.HealTripHeldThink(bot, lane) then
 		return
 	end
+	-- A window whose outer tower is far or unseen: the group walks to it when it would take it (#405 game 236,
+	-- Push.WindowAdvanceThink), before the walk back to our lane front below.
+	if Push.WindowAdvanceThink(bot, lane) then
+		return
+	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
 	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
 	if Push.StepHoldThink(bot, lane) then
@@ -9120,6 +9305,13 @@ function Push.PushThink(bot, lane)
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
 		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
+		-- #324: no walk back right after a tower step-out or in a window at its target (Push.FrontWalkHoldThink).
+		local frontHold = distanceToFront > 2000 and Push.FrontWalkHoldThink(bot, lane, distanceToFront) or nil
+		if frontHold == "held" then
+			return
+		elseif frontHold == "push" then
+			distanceToFront = 0
+		end
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			LogPushStep(bot, lane, "to-front", nil, laneFront)
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
@@ -9210,6 +9402,36 @@ function Push.PushThink(bot, lane)
 						)
 					)
 				end
+			end
+		end
+		-- #324: step out toward our lane front and away from the other enemy towers (PushRules.StepOutPoint).
+		if shouldStepOut then
+			local towerLoc = enemyTowers[1]:GetLocation()
+			local x, y, why, others = Push.StepOutPick(bot, enemyTowers[1], safeDistance, lane)
+			if x ~= nil then
+				-- The walk back to the lane front holds for a few seconds after this (Push.FrontWalkHoldThink).
+				Push.NoteStepOutFront(bot, lane, enemyTowers[1], x, y)
+				local point = Vector(x, y, towerLoc.z)
+				if DotaTime() >= (bot._stepOutPickLogAt or -999) and not Fu.IsMeepoClone(bot) then
+					bot._stepOutPickLogAt = DotaTime() + 2
+					pcall(
+						print,
+						string.format(
+							"[SHy-PUSH] t=%.0f %s step-out-pick why=%s lane=%s tower=%s to=%.0f,%.0f others=%d hp=%.2f",
+							DotaTime(),
+							ShortHeroName(bot),
+							why,
+							tostring(lane),
+							string.gsub(enemyTowers[1]:GetUnitName(), "npc_dota_", ""),
+							x,
+							y,
+							#others,
+							hpRatio
+						)
+					)
+				end
+				bot:Action_MoveToLocation(point)
+				return
 			end
 		end
 		if shouldStepOut then
@@ -9453,6 +9675,10 @@ function Push.PushThink(bot, lane)
 		if unit:GetTeam() == TEAM_NEUTRAL and unit:GetAttackTarget() ~= bot then
 			goto continue
 		end
+		-- Held out of a tower (a step-out, or a tower hold): no walk under it for a creep (Push.StepOutCreepSkip).
+		if Push.StepOutCreepSkip(bot, lane, unit) then
+			goto continue
+		end
 		if hasEnemyTower and GetUnitToLocationDistance(unit, teamFountain) >= towerDistanceToFountain + 500 then
 			goto continue
 		end
@@ -9492,6 +9718,9 @@ function Push.PushThink(bot, lane)
 			bot:Action_AttackUnit(pushTarget, true)
 			Push.NoteStep(bot, lane, "hit-target", "attack", pushTarget, nil)
 		else
+			if Push.TowerNoCreepHoldThink(bot, lane, pushTarget) then
+				return
+			end
 			local approachLocation = Fu.AdjustLocationWithOffsetTowardsFountain(pushTarget:GetLocation(), attackRange)
 			LogPushStep(bot, lane, "approach-target", pushTarget, approachLocation)
 			bot:Action_MoveToLocation(add(approachLocation, RandomVector(50)))
@@ -9752,6 +9981,2083 @@ function Push.HealTripHeldThink(bot, lane)
 	end
 	return true
 end
+-- The enemy towers around a step-out (#324, game 110): every standing enemy tower within STEP_OUT_OTHERS_RANGE of it,
+-- from the building list (GetNearbyTowers reads around the bot only, and a step-out point further out could land in a
+-- tower it never listed). reach: the attack range (read under pcall, 700 as at the backdoor wait); StepOutPoint adds 200.
+Push.STEP_OUT_OTHERS_RANGE = 3500
+function Push.StepOutOthers(tower)
+	local towerLoc = tower:GetLocation()
+	local others = {}
+	for _, other in pairs(GetUnitList(UnitType.EnemyBuildings) or {}) do
+		if other ~= tower and Push.IsBuildingStanding(other) and other:IsTower() then
+			local otherLoc = other:GetLocation()
+			local dx, dy = otherLoc.x - towerLoc.x, otherLoc.y - towerLoc.y
+			if dx * dx + dy * dy <= Push.STEP_OUT_OTHERS_RANGE * Push.STEP_OUT_OTHERS_RANGE then
+				local okRange, range = pcall(function()
+					return other:GetAttackRange()
+				end)
+				others[#others + 1] = {
+					x = otherLoc.x,
+					y = otherLoc.y,
+					reach = (okRange and type(range) == "number" and range > 0) and range or 700,
+				}
+			end
+		end
+	end
+	return others
+end
+-- Where this bot steps out of the tower (PushRules.StepOutPoint toward our lane front, clear of the other towers).
+-- safe: nil for the tower's attack range + 200, as PushThink's step-out. Returns x, y, why, others (nil x: no point).
+function Push.StepOutPick(bot, tower, safe, lane)
+	if safe == nil then
+		local okRange, range = pcall(function()
+			return tower:GetAttackRange()
+		end)
+		safe = ((okRange and type(range) == "number" and range > 0) and range or 700) + 200
+	end
+	-- At least the tower's reach + 200 (live game df7ed7d 13:55: step-outs ended 903-909 from a tower of reach 868).
+	safe = PushRules.StepOutSafe(safe, TowerReach(bot, tower))
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local others = Push.StepOutOthers(tower)
+	local ourFront = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local fountainLoc = Fu.GetTeamFountain()
+	local x, y, why = PushRules.StepOutPoint(
+		{ x = towerLoc.x, y = towerLoc.y },
+		safe,
+		{ x = botLoc.x, y = botLoc.y },
+		ourFront ~= nil and { x = ourFront.x, y = ourFront.y } or nil,
+		fountainLoc ~= nil and { x = fountainLoc.x, y = fountainLoc.y } or nil,
+		others,
+		function(px, py)
+			return IsLocationPassable(Vector(px, py, towerLoc.z))
+		end
+	)
+	return x, y, why, others
+end
+-- A push with no lane creep at the tower holds out of its reach unless the tower falls fast (PushRules.TowerNoCreepHold;
+-- live game df7ed7d 13:55: four heroes walked in and out of the Dire mid T1 with no creeps, 13 approaches, 8 step-outs).
+-- Called where the push would approach a tower (not in attack range yet). Returns true when it gave an order: by the
+-- out / hold band (Push.TowerHoldBand, game 242 fix) a bot walks out to the reach + TowerHoldRules.BAND_TO
+-- (Push.StepOutPick), else it stands. Resumes when allied creeps are
+-- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
+-- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
+-- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower= pick=own/team|wait-creeps dist= reach=
+-- |base-hit|base-hold why=t4-finish|t4-near|base-window|fort-open target= (Push.NoCreepBaseBlock)
+-- |finish-here holdFall= arrive= glyph= real5s= checkFall= taken= share= |finish-end why=no-real-damage holdFall=
+-- inReach= real5s= (Push.NoCreepStayHere) past=<dist - reach>
+-- turn=band|in-reach|dwell (on a change of the band's act, else -) actAge=<seconds the previous act lasted, -: no
+-- change>; act=go why=window window= windowDps=
+-- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
+-- or T4) a bot out of reach no longer stands: Push.NoCreepLeaveHighGround. Elsewhere the hold runs only near the
+-- tower (Push.NoCreepHoldTooFar, game 244 fix): farther, act=far dist= reach= past= farBy= and the push's walk runs; a
+-- standing hold prints farBy= (dist - reach - TowerHoldRules.NEAR, 0 or less).
+function Push.TowerNoCreepHoldThink(bot, lane, tower)
+	if not Push.IsBuildingStanding(tower) or not tower:IsTower() or Fu.IsMeepoClone(bot) then
+		return false
+	end
+	local towerLoc = tower:GetLocation()
+	local creepsNear = 0
+	-- creepsComing: one of ours within NO_CREEP_SWITCH_CREEP_RANGE, on its way (the high-ground leave waits for it).
+	local creepsComing = false
+	for _, creep in ipairs(GetUnitList(UnitType.AlliedCreeps) or {}) do
+		if creep ~= nil and not creep:IsNull() and creep:IsAlive() and creep:IsCreep() then
+			local creepDist = GetUnitToLocationDistance(creep, towerLoc)
+			if creepDist <= PushRules.TOWER_NO_CREEP_CREEP_RANGE then
+				creepsNear = creepsNear + 1
+				break
+			end
+			if creepDist <= PushRules.NO_CREEP_SWITCH_CREEP_RANGE then
+				creepsComing = true
+			end
+		end
+	end
+	if creepsNear > 0 then
+		return false
+	end
+	-- An enemy hero in the fight is the fight logic's, not this hold's.
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			return false
+		end
+	end
+	-- The team's fresh lane switch target: no hold for creeps there, the push walks in and hits it (#614 decision).
+	if Push.LaneSwitchGo(bot, lane, tower) then
+		return false
+	end
+	-- #615's live open-lane switch names this tower: the push walks in and hits it (Push.OpenLaneTargetIs).
+	if Push.OpenLaneTargetIs(bot, lane, tower) then
+		return false
+	end
+	local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local frontToTower = laneFront ~= nil and GetUnitToLocationDistance(tower, laneFront) or math.huge
+	local groupDps = (Push.TowerLastHitDamage(tower, 0, PushRules.TOWER_NO_CREEP_FALL_SECONDS) or 0)
+		/ PushRules.TOWER_NO_CREEP_FALL_SECONDS
+	local okDps, towerDps = pcall(function()
+		return bot:GetActualIncomingDamage(tower:GetAttackDamage(), DamageType.Physical)
+			/ math.max(0.5, tower:GetSecondsPerAttack() or 1)
+	end)
+	local now = DotaTime()
+	local own = bot._stepOutFrontHold
+	-- A window on this lane: the heroes' damage wherever they stand (Push.NoCreepWindowDps), the backdoor applied.
+	local windowOnLane, windowLeft = Push.AdvantageWindowOnLane(lane)
+	local windowDps, windowHeroes, windowWalk = 0, 0, nil
+	if windowOnLane and windowLeft ~= nil then
+		windowDps, windowHeroes, windowWalk = Push.NoCreepWindowDps(tower)
+	end
+	local towerName = tower:GetUnitName()
+	-- This bot's own hits on the tower (PushRules.TowerNoCreepOwnHits, live game 213 22:47): the per-hit damage as
+	-- Push.TowerLastHitDamage reads it (the tower's GetActualIncomingDamage, else the Dota armor formula).
+	local ownHit, ownWindup, ownSpa, ownInside = 0, 0.3, 1.7, 0
+	pcall(function()
+		local raw = bot:GetAttackDamage() or 0
+		local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+		if type(perHit) ~= "number" or perHit <= 0 then
+			local armor = tower:GetArmor() or 0
+			perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+		end
+		local attackRange = bot:GetAttackRange() or 150
+		local attackReach = attackRange + bot:GetBoundingRadius() + tower:GetBoundingRadius()
+		local windup = (bot:GetAttackPoint() or 0.3) / math.max(0.1, bot:GetAttackSpeed() or 1)
+		local projectile = bot:GetAttackProjectileSpeed() or 0
+		if attackRange > 300 and projectile > 0 then
+			windup = windup + attackReach / projectile
+		end
+		ownInside = math.max(0, TowerReach(bot, tower) - attackReach)
+			/ math.max(100, bot:GetCurrentMovementSpeed() or 0)
+		ownWindup, ownSpa, ownHit = windup, bot:GetSecondsPerAttack() or 1.7, perHit
+	end)
+	local verdict, fallSecs, goWhy, ownHits = PushRules.TowerNoCreepHold({
+		creepsNear = creepsNear,
+		frontToTower = frontToTower,
+		towerHp = tower:GetHealth(),
+		groupDps = groupDps,
+		towerDps = okDps and towerDps or 0,
+		health = bot:GetHealth(),
+		stepOutSince = (own ~= nil and own.tower == tower) and now - own.at or nil,
+		windowLeft = windowOnLane and windowLeft or nil,
+		windowDps = windowDps,
+		heroes = windowHeroes,
+		walk = windowWalk,
+		backdoor = string.find(towerName, "tower1", 1, true) == nil,
+		ownHitDamage = ownHit,
+		ownInsideWalk = ownInside,
+		ownWindup = ownWindup,
+		ownSpa = ownSpa,
+	})
+	-- This bot's own hits let it in (game 213 fix). Once per 3s per bot.
+	if goWhy == "own-hits" and now >= (bot._noCreepOwnLogAt or -999) then
+		bot._noCreepOwnLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s finish-over=tower-no-creep-hold tower=%s towerHp=%d hits=%s secs=%s hitDmg=%d groupDps=%d dist=%d backdoor=%d",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(towerName, "npc_dota_", "")),
+				tower:GetHealth(),
+				tostring(ownHits or "-"),
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(ownHit),
+				math.floor(groupDps),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				string.find(towerName, "tower1", 1, true) == nil and 1 or 0
+			)
+		)
+	end
+	if verdict ~= "hold" then
+		-- The window let the group in (PushRules.TowerNoCreepWindowGo). Once per 3s per bot.
+		if goWhy == "window" and now >= (bot._noCreepHoldLogAt or -999) then
+			bot._noCreepHoldLogAt = now + 3
+			bot._noCreepHoldLogAct = "go"
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d act=go why=window window=%.0f windowDps=%d heroes=%d fallSecs=%s",
+					now,
+					ShortHeroName(bot),
+					(string.gsub(towerName, "npc_dota_", "")),
+					tower:GetHealth(),
+					windowLeft or 0,
+					math.floor(windowDps),
+					windowHeroes,
+					fallSecs ~= nil and string.format("%.1f", fallSecs) or "-"
+				)
+			)
+		end
+		return false
+	end
+	local reach = TowerReach(bot, tower)
+	local act = "hold"
+	local extra = ""
+	-- Out or hold by the band shared with the hold after a step-out (Push.TowerHoldBand, game 242 fix: one line at the
+	-- reach + 150 flickered out/hold every think).
+	local towerDist = GetUnitToUnitDistance(bot, tower)
+	-- Only near the tower (game 244 fix): farther, the push's own walk to the tower runs. The high-ground leave picks its
+	-- own spot (Push.NoCreepLeaveHighGround), so it has no such limit.
+	local leaveHighGround = PushRules.IsHighGroundTowerName(towerName) and goWhy ~= "step-out-window"
+	local farBy = nil
+	if not leaveHighGround then
+		local tooFar
+		tooFar, farBy = Push.NoCreepHoldTooFar(bot, tower, reach, towerDist)
+		if tooFar then
+			if now >= (bot._noCreepHoldLogAt or -999) or bot._noCreepHoldLogAct ~= "far" then
+				bot._noCreepHoldLogAt = now + 3
+				bot._noCreepHoldLogAct = "far"
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d act=far dist=%d reach=%d past=%d farBy=%d",
+						now,
+						ShortHeroName(bot),
+						(string.gsub(towerName, "npc_dota_", "")),
+						tower:GetHealth(),
+						math.floor(towerDist),
+						math.floor(reach),
+						math.floor(towerDist - reach),
+						math.floor(farBy)
+					)
+				)
+			end
+			return false
+		end
+	end
+	-- The stay at a tower the group is finishing comes before the out / hold band (headless game 304 t=2338-2345: a
+	-- finish-here bot walked into reach and the band walked it out again, `act=out turn=in-reach`; the mid T3 stayed at
+	-- 1896 HP and fell 225 s later). Push.NoCreepStayHere ran only inside the high-ground leave, after the band.
+	local stayAct, stayExtra = nil, nil
+	if leaveHighGround then
+		stayAct, stayExtra = Push.NoCreepStayHere(bot, tower, fallSecs)
+	end
+	local bandAct, turn, changedAge = nil, nil, nil
+	if stayAct == nil then
+		bandAct, turn, changedAge = Push.TowerHoldBand(bot, tower, reach, towerDist)
+	end
+	if stayAct ~= nil then
+		act, extra = stayAct, stayExtra
+	elseif bandAct == "out" then
+		act = "out"
+		local outTo = reach + Push.TowerHoldRules.BAND_TO
+		local x, y = Push.StepOutPick(bot, tower, outTo, lane)
+		if x ~= nil then
+			bot:Action_MoveToLocation(Vector(x, y, towerLoc.z))
+		else
+			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, outTo))
+		end
+	elseif leaveHighGround then
+		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). A
+		-- neighbouring lane's open T3 (its T2 down, #614), else down the nearest ramp (Push.NoCreepLeaveHighGround).
+		-- Not after a step-out the window would take the tower for: that bot stands out of reach as before.
+		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
+	else
+		bot:Action_MoveToLocation(bot:GetLocation())
+		extra = string.format(" farBy=%d", math.floor(farBy or 0))
+	end
+	-- A change of act prints at once (the leave and the switch start), else once per 3s.
+	if now >= (bot._noCreepHoldLogAt or -999) or act ~= bot._noCreepHoldLogAct then
+		bot._noCreepHoldLogAt = now + 3
+		bot._noCreepHoldLogAct = act
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s%s dist=%d reach=%d past=%d turn=%s actAge=%s",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				tower:GetHealth(),
+				groupDps,
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				frontToTower == math.huge and -1 or math.floor(frontToTower),
+				act,
+				extra,
+				math.floor(towerDist),
+				math.floor(reach),
+				math.floor(towerDist - reach),
+				changedAge ~= nil and turn or "-",
+				changedAge ~= nil and string.format("%.1f", changedAge) or "-"
+			)
+		)
+	end
+	return true
+end
+-- The heroes' attack damage per second on a tower, read wherever they stand (PushRules.TowerNoCreepWindowGo): each
+-- alive member of the team within NO_CREEP_WINDOW_RADIUS of it, one attack after the tower's armor (the engine's
+-- GetActualIncomingDamage, else the Dota armor formula as Push.TowerLastHitDamage) over its seconds per attack
+-- (TempoRules.HeroBuildingDmg5s). Once per NO_CREEP_WINDOW_GAP seconds per team and tower. Returns dps, heroes and
+-- walk (their mean seconds to walk into attack range, nil: none). The radius reaches a T4 from a high-ground leave
+-- point (1300 below a T3 spot, the T4 about 2000 further in). near (a unit, nil: the tower): count the members within the
+-- radius of it instead, not cached (the lane switch's tower damage check: the group at the held tower, #614).
+Push.NO_CREEP_WINDOW_RADIUS = 4500
+Push.NO_CREEP_WINDOW_GAP = 0.5
+Push.noCreepWindowDpsCache = {}
+function Push.NoCreepWindowDps(tower, near)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.noCreepWindowDpsCache[team]
+	if near == nil and cache ~= nil and cache.tower == tower and now - cache.at < Push.NO_CREEP_WINDOW_GAP then
+		return cache.dps, cache.heroes, cache.walk
+	end
+	local hits = {}
+	local walkSum = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToUnitDistance(member, near or tower) <= Push.NO_CREEP_WINDOW_RADIUS
+		then
+			local ok, perHit = pcall(function()
+				local raw = member:GetAttackDamage() or 0
+				local reduced = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+				if type(reduced) ~= "number" or reduced <= 0 then
+					local armor = tower:GetArmor() or 0
+					reduced = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+				end
+				return reduced
+			end)
+			if ok and type(perHit) == "number" and perHit > 0 then
+				hits[#hits + 1] = { damage = perHit, secondsPerAttack = member:GetSecondsPerAttack() or 1 }
+				local okWalk, walk = pcall(function()
+					local reach = member:GetAttackRange() + member:GetBoundingRadius() + tower:GetBoundingRadius()
+					return math.max(0, GetUnitToUnitDistance(member, tower) - reach)
+						/ math.max(100, member:GetCurrentMovementSpeed() or 0)
+				end)
+				walkSum = walkSum + ((okWalk and type(walk) == "number") and walk or 0)
+			end
+		end
+	end
+	local dps = TempoRules.HeroBuildingDmg5s(hits) / 5
+	local walk = #hits > 0 and walkSum / #hits or nil
+	if near == nil then
+		Push.noCreepWindowDpsCache[team] = { at = now, tower = tower, dps = dps, heroes = #hits, walk = walk }
+	end
+	return dps, #hits, walk
+end
+-- The other lanes for a high-ground no-creep hold (LaneSwitchRules.Pick): per lane 1..3 { t2Down, t3Standing, seen,
+-- protected, creeps (ours within NO_CREEP_SWITCH_CREEP_RANGE of its T3; log only since #614), dist (from `from`,
+-- straight line), t3 }. protected: Push.HasBackdoorProtect (the three backdoor modifiers or the Glyph) read only on a
+-- seen T3 (HasModifier on an unseen unit reads false, global_overrides.lua, so an unseen T3 counts as not open). Once per
+-- NO_CREEP_SWITCH_GAP seconds per team (the distances from the first caller's held tower).
+Push.NO_CREEP_SWITCH_GAP = 1
+Push.noCreepSwitchCache = {}
+function Push.NoCreepSwitchLanes(from)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.noCreepSwitchCache[team]
+	if cache ~= nil and now - cache.at < Push.NO_CREEP_SWITCH_GAP then
+		return cache.lanes
+	end
+	local enemy = GetOpposingTeam()
+	local lanes = {}
+	local range = PushRules.NO_CREEP_SWITCH_CREEP_RANGE
+	local creeps = GetUnitList(UnitType.AlliedCreeps) or {}
+	for lane, ids in ipairs({
+		{ Tower.Top2, Tower.Top3 },
+		{ Tower.Mid2, Tower.Mid3 },
+		{ Tower.Bot2, Tower.Bot3 },
+	}) do
+		local t3 = GetTower(enemy, ids[2])
+		local info = { t2Down = not Push.IsBuildingStanding(GetTower(enemy, ids[1])), t3Standing = false, creeps = 0 }
+		if Push.IsBuildingStanding(t3) then
+			info.t3Standing, info.t3 = true, t3
+			info.seen = t3:CanBeSeen() == true
+			info.protected = info.seen and Push.HasBackdoorProtect(t3) or false
+			-- Each modifier of the read, for the line (bp, inBase, active, glyph): whether the two that are not "_active"
+			-- stay on a base building all the time is unverified, and this shows it.
+			if info.seen then
+				local mods = {}
+				for _, pair in ipairs({
+					{ "modifier_backdoor_protection", "bp" },
+					{ "modifier_backdoor_protection_in_base", "inBase" },
+					{ "modifier_backdoor_protection_active", "active" },
+					{ "modifier_fountain_glyph", "glyph" },
+				}) do
+					if t3:HasModifier(pair[1]) then
+						mods[#mods + 1] = pair[2]
+					end
+				end
+				info.mods = #mods > 0 and table.concat(mods, "+") or "-"
+			end
+			local t3Loc = t3:GetLocation()
+			info.dist = from ~= nil and getLocationToLocationDistance(from, t3Loc) or 0
+			do
+				for _, creep in ipairs(creeps) do
+					if
+						creep ~= nil
+						and not creep:IsNull()
+						and creep:IsAlive()
+						and creep:IsCreep()
+						and GetUnitToLocationDistance(creep, t3Loc) <= range
+					then
+						info.creeps = 1
+						break
+					end
+				end
+			end
+		end
+		lanes[lane] = info
+	end
+	Push.noCreepSwitchCache[team] = { at = now, lanes = lanes }
+	return lanes
+end
+-- No lane to switch to from the high-ground no-creep hold (#614 decision: back off instead). Once per 5s per bot, or
+-- when why changes. Line: [SHy-PUSH] lane-switch-refused from= why=protected|unseen|t2-up|just-left|not-neighbour|no-t3
+-- why=tower-damage (the picked lane's T3 fails the tower damage check: to= tower= towerHp= groupDps= heroes= fallSecs=
+-- towerDps= taken= hp= share= come after lanes=)
+-- lanes=<lane>:<why>:seen<0|1>:on<0|1|->:mods=<bp+inBase+active+glyph|-|?>:creeps<n>,... (the other two lanes; on= the
+-- backdoor read of a seen T3, mods= its modifiers, ? unseen). No line for why=no-t3 (no other T3 stands: nothing to
+-- refuse, e.g. at a T4).
+function Push.LogLaneSwitchRefused(bot, lane, lanes, why, avoid, damage)
+	local now = DotaTime()
+	if Fu.IsMeepoClone(bot) or why == "no-t3" then
+		return
+	end
+	if now < (bot._laneSwitchRefusedLogAt or -999) and bot._laneSwitchRefusedWhy == why then
+		return
+	end
+	bot._laneSwitchRefusedLogAt, bot._laneSwitchRefusedWhy = now + 5, why
+	local parts = {}
+	for other = 1, 3 do
+		if other ~= lane then
+			local info = lanes ~= nil and lanes[other] or nil
+			local otherOk, otherWhy = Push.LaneSwitchRules.Candidate(lane, other, info)
+			if otherOk and other == avoid then
+				otherWhy = "just-left"
+			end
+			parts[#parts + 1] = string.format(
+				"%d:%s:seen%d:on%s:mods=%s:creeps%d",
+				other,
+				otherWhy,
+				(info ~= nil and info.seen) and 1 or 0,
+				(info ~= nil and info.seen) and (info.protected and "1" or "0") or "-",
+				(info ~= nil and info.mods) or "?",
+				info ~= nil and info.creeps or 0
+			)
+		end
+	end
+	-- why=tower-damage: the numbers of the check (Push.LaneSwitchTowerDamage).
+	local numbers = ""
+	if why == "tower-damage" and damage ~= nil then
+		numbers = string.format(
+			" to=%s tower=%s towerHp=%d groupDps=%d heroes=%d fallSecs=%s towerDps=%d taken=%s hp=%d share=%.1f",
+			tostring(damage.to or "-"),
+			damage.tower or "-",
+			math.floor(damage.towerHp or 0),
+			math.floor(damage.groupDps or 0),
+			damage.heroes or 0,
+			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
+			math.floor(damage.towerDps or 0),
+			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
+			math.floor(damage.health or 0),
+			damage.hpShare or 0
+		)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s lane-switch-refused from=%d why=%s lanes=%s%s",
+			now,
+			ShortHeroName(bot),
+			lane or 0,
+			tostring(why or "-"),
+			table.concat(parts, ","),
+			numbers
+		)
+	)
+end
+-- The tower damage check of a switch to `t3` for this bot (LaneSwitchRules.TowerDamageOk; maintainer 2026-12-28, #614):
+-- the heroes that would go are ours within NO_CREEP_WINDOW_RADIUS of this bot (the group at the held tower; their hits
+-- after the T3's armor, Push.NoCreepWindowDps), the T3's damage per second on this bot as the no-creep hold reads it. Returns ok and the numbers
+-- (a table for the refused line).
+function Push.LaneSwitchTowerDamage(bot, t3)
+	local groupDps, heroes = Push.NoCreepWindowDps(t3, bot)
+	local okDps, towerDps = pcall(function()
+		return bot:GetActualIncomingDamage(t3:GetAttackDamage(), DamageType.Physical)
+			/ math.max(0.5, t3:GetSecondsPerAttack() or 1)
+	end)
+	local numbers = {
+		tower = (string.gsub(t3:GetUnitName(), "npc_dota_", "")),
+		towerHp = t3:GetHealth(),
+		groupDps = groupDps or 0,
+		heroes = heroes or 0,
+		towerDps = okDps and type(towerDps) == "number" and towerDps or 0,
+		health = bot:GetHealth(),
+		hpShare = PushRules.TOWER_NO_CREEP_HP_SHARE,
+	}
+	local ok, fallSecs, taken = Push.LaneSwitchRules.TowerDamageOk(numbers)
+	numbers.fallSecs, numbers.taken = fallSecs, taken
+	return ok, numbers
+end
+-- High-ground no-creep hold (maintainer, live game 5037a70 63:19: "leave high ground, or move to nearby lane t3 if t2
+-- already down and ally creep is there"). Gives this bot its order and returns act, extra for the hold's line:
+--   switch-lane  a neighbouring lane's T3 whose T2 is down and whose backdoor protection a seen read shows off, our creeps
+--                there or not (LaneSwitchRules.Pick, #614 decision 2026-12-28: "only to the lane near to it ... do not
+--                cross to top lane t3. back off instead and do other things"; never back to the lane the team's fresh
+--                switch came from), or the team's fresh switch
+--                (Push.LaneSwitchFollow, pick=team): the team's switch record (Push.NoteLaneSwitch) moves the window and
+--                the strength push to that lane and T3 (every pusher follows); this bot walks out of the T3's
+--                reach + 200, or attacks it once our creeps are at it (TOWER_NO_CREEP_CREEP_RANGE) and it is in range;
+--                once its push is on that lane, the hold lets it walk in and hit that T3 with no creeps
+--                (Push.LaneSwitchGo, lane-switch-go) while the switch is fresh and no seen read shows it protected;
+--   wait-creeps  creepsComing (ours within NO_CREEP_SWITCH_CREEP_RANGE of the held tower, on their way): it waits
+--                just out of the tower's reach + 200 instead of leaving (they get there before a walk down and back);
+--   leave-hg     down the ramp nearest the bot (the lane's T3 spot, Push.EnemyT3Info; a lane whose T3 is down first,
+--                so the walk does not cross a standing T3's reach) to PushRules.LeaveHighGroundPoint; a bot already
+--                that far down holds there (act=hold).
+function Push.NoCreepLeaveHighGround(bot, lane, tower, creepsComing)
+	-- No switch, no wait and no walk off while the base is the push's (Push.NoCreepBaseBlock, headless game 296).
+	local baseAct, baseExtra = Push.NoCreepBaseBlock(bot, lane, tower)
+	if baseAct ~= nil then
+		return baseAct, baseExtra
+	end
+	if creepsComing then
+		local towerLoc = tower:GetLocation()
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, TowerReach(bot, tower) + PushRules.STEP_OUT_PAST_REACH)
+		)
+		return "wait-creeps", ""
+	end
+	local lanes = Push.NoCreepSwitchLanes(tower:GetLocation())
+	-- The lane a fresh team switch came from, while this bot is on the switch's lane: no own pick back to it.
+	local record = Push.LaneSwitchRecord()
+	local avoid = nil
+	if record ~= nil and record.lane == lane and Push.LaneSwitchRules.Fresh(record, DotaTime()) then
+		avoid = record.from
+	end
+	local switchLane, refuseWhy = Push.LaneSwitchRules.Pick(lane, lanes, avoid)
+	-- The team's fresh switch wins over this bot's own pick (PR #327 item 23: one lane for the whole team).
+	local teamLane, teamT3 = Push.LaneSwitchFollow(lane, "hold")
+	local pick = "own"
+	if teamLane ~= nil then
+		switchLane, pick = teamLane, "team"
+	end
+	-- The tower damage check (maintainer 2026-12-28, #614: "keep the tower damage check for the decision whether to switch
+	-- lane or back off"): a switch whose T3 would hit this bot too hard is refused, and the bot backs off.
+	-- Only on this bot's own pick, which writes the team's record: a bot that follows the team's switch was sent by a
+	-- pick that passed it, and its T3 may be in fog by then (no damage read).
+	local damage = nil
+	if switchLane ~= nil and pick == "own" then
+		local damageOk
+		damageOk, damage = Push.LaneSwitchTowerDamage(bot, lanes[switchLane].t3)
+		if not damageOk then
+			damage.to, refuseWhy, switchLane = switchLane, "tower-damage", nil
+		end
+	end
+	if switchLane == nil then
+		Push.LogLaneSwitchRefused(bot, lane, lanes, refuseWhy, avoid, damage)
+	end
+	if switchLane ~= nil then
+		local t3 = teamT3 or lanes[switchLane].t3
+		Push.NoteLaneSwitch(bot, lane, switchLane, t3)
+		local t3Loc = t3:GetLocation()
+		local attackRange = bot:GetAttackRange()
+		local creepsAt = false
+		for _, creep in ipairs(GetUnitList(UnitType.AlliedCreeps) or {}) do
+			if
+				creep ~= nil
+				and not creep:IsNull()
+				and creep:IsAlive()
+				and creep:IsCreep()
+				and GetUnitToLocationDistance(creep, t3Loc) <= PushRules.TOWER_NO_CREEP_CREEP_RANGE
+			then
+				creepsAt = true
+				break
+			end
+		end
+		if creepsAt and GetUnitToUnitDistance(bot, t3) <= attackRange + 150 then
+			bot:Action_AttackUnit(t3, true)
+		elseif creepsAt then
+			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(t3Loc, attackRange))
+		else
+			bot:Action_MoveToLocation(
+				Fu.AdjustLocationWithOffsetTowardsFountain(t3Loc, TowerReach(bot, t3) + PushRules.STEP_OUT_PAST_REACH)
+			)
+		end
+		return "switch-lane",
+			string.format(
+				" lane=%d tower=%s pick=%s",
+				switchLane,
+				(string.gsub(t3:GetUnitName(), "npc_dota_", "")),
+				pick
+			)
+	end
+	-- The ramp nearest the bot: the lane T3 spot closest to it.
+	local spots = Push.EnemyT3Info()
+	local rampLane, rampSpot, rampDist, rampDown = nil, nil, math.huge, false
+	for laneId, info in pairs(spots or {}) do
+		if info.spot ~= nil then
+			local dist = GetUnitToLocationDistance(bot, Vector(info.spot.x, info.spot.y, 0))
+			local down = info.t3Down == true
+			if (down and not rampDown) or (down == rampDown and dist < rampDist) then
+				rampLane, rampSpot, rampDist, rampDown = laneId, info.spot, dist, down
+			end
+		end
+	end
+	local fountain = Fu.GetTeamFountain()
+	if rampSpot == nil or fountain == nil then
+		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), 1600))
+		return "leave-hg", " ramp=-"
+	end
+	-- Our side of that lane: the lane point 0.1 either side of the spot that is nearer our fountain.
+	local spotVec = Vector(rampSpot.x, rampSpot.y, 0)
+	local okAmount, along = pcall(GetAmountAlongLane, rampLane, spotVec)
+	local amount = okAmount and type(along) == "table" and along.amount or 0.5
+	local lower = GetLocationAlongLane(rampLane, math.max(0, amount - 0.1))
+	local upper = GetLocationAlongLane(rampLane, math.min(1, amount + 0.1))
+	local toward = getLocationToLocationDistance(lower, fountain) <= getLocationToLocationDistance(upper, fountain)
+			and lower
+		or upper
+	local botLoc = bot:GetLocation()
+	local x, y, done = PushRules.LeaveHighGroundPoint(
+		rampSpot,
+		{ x = toward.x, y = toward.y },
+		{ x = botLoc.x, y = botLoc.y },
+		PushRules.T3_REACH
+	)
+	if done or x == nil then
+		bot:Action_MoveToLocation(botLoc)
+		return "hold", string.format(" ramp=%d", rampLane)
+	end
+	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
+	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
+end
+-- The tower damage check reads the held tower first (LaneSwitchRules.StayHere; headless game 299 t=2522, fallSecs=6.6 at
+-- the mid T3, switch to the bottom T3 3093 away): when the hold's own read (Push.TowerLastHitDamage: the hits the bots
+-- at the tower land in TOWER_NO_CREEP_FALL_SECONDS; never the check's estimate, headless game 303) takes it within
+-- STAY_FALL_SECONDS, this bot gets there before it falls and passes the check on it, the bot hits it (act=finish-here)
+-- and no switch is picked or followed. Called by Push.TowerNoCreepHoldThink before the out / hold band (headless game
+-- 304). Hits that land (LaneSwitchRules.StayReal, #615): in reach STAY_REAL_AFTER s with no measured loss ends the stay
+-- (act=finish-end why=no-real-damage; no stay at that tower for STAY_END_SECONDS); under the Glyph the bot waits out of
+-- reach (glyph=1). Returns act, extra or nil. The hold's line: tower-no-creep-hold act=finish-here holdFall= arrive=
+-- glyph= real5s= checkFall= taken= share=. A stay answer (bot._stayHere) lets the tower back-off walk-out yield
+-- (Push.StayDeflectYield); when this function drops a stay it gave within the last STAY_DEFLECT_FRESH s, one line says
+-- why (Push.NoCreepStayStop).
+function Push.NoCreepStayHere(bot, tower, holdFallSecs)
+	local now = DotaTime()
+	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS then
+		return Push.NoCreepStayStop(bot, tower, now, "hold-fall", holdFallSecs)
+	end
+	if not tower:CanBeSeen() then
+		return Push.NoCreepStayStop(bot, tower, now, "unseen", holdFallSecs)
+	end
+	local ended = bot._stayEnded
+	if ended ~= nil and ended.tower == tower and now < ended.untilAt then
+		return nil
+	end
+	-- Not while this bot's window-end walk home runs (headless game 307 t=1884).
+	if Push.WindowEndWalkOn(bot, now) then
+		return Push.NoCreepStayStop(bot, tower, now, "walk-home", holdFallSecs)
+	end
+	local real5s = Push.TowerRealDamage5s(tower)
+	local speed = bot:GetCurrentMovementSpeed()
+	local arriveSecs = math.max(0, GetUnitToUnitDistance(bot, tower) - TowerReach(bot, tower))
+		/ ((speed ~= nil and speed > 0) and speed or 300)
+	local damageOk, damage = Push.LaneSwitchTowerDamage(bot, tower)
+	local stayOk = Push.LaneSwitchRules.StayHere({
+		holdFallSecs = holdFallSecs,
+		damageOk = damageOk,
+		arriveSecs = arriveSecs,
+		hpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
+		real5s = real5s,
+	})
+	if not stayOk or not Push.StayT4Safe(tower) then
+		bot._stayReach = nil
+		local why = not damageOk and "damage-check" or (not stayOk and "stay-rule" or "t4-unsafe")
+		return Push.NoCreepStayStop(bot, tower, now, why, holdFallSecs, real5s)
+	end
+	-- Hits that land (LaneSwitchRules.StayReal): the time in reach of this tower, the Glyph, the measured loss.
+	local inReach = bot._stayReach
+	if arriveSecs > 0 then
+		inReach = nil
+	elseif inReach == nil or inReach.tower ~= tower then
+		inReach = { tower = tower, since = now }
+	end
+	bot._stayReach = inReach
+	local realAct = Push.LaneSwitchRules.StayReal({
+		glyph = tower:HasModifier("modifier_fountain_glyph"),
+		inReachSecs = inReach ~= nil and now - inReach.since or nil,
+		real5s = real5s,
+	})
+	if realAct == "no-real-damage" then
+		bot._stayEnded = { tower = tower, untilAt = now + Push.LaneSwitchRules.STAY_END_SECONDS }
+		bot._stayReach = nil
+		bot._stayHere = nil
+		return "finish-end",
+			string.format(" why=no-real-damage holdFall=%.1f inReach=%.1f real5s=0", holdFallSecs, now - inReach.since)
+	end
+	if realAct == "glyph-wait" then
+		if inReach ~= nil then
+			inReach.since = now
+		end
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(
+				tower:GetLocation(),
+				TowerReach(bot, tower) + PushRules.STEP_OUT_PAST_REACH
+			)
+		)
+		-- Under the Glyph the stay walks out of reach itself: no back-off yield.
+		bot._stayHere = nil
+	else
+		bot:Action_AttackUnit(tower, true)
+		bot._stayHere = { tower = tower, at = now, towerHp = tower:GetHealth() }
+	end
+	return "finish-here",
+		string.format(
+			" holdFall=%.1f arrive=%.1f glyph=%d real5s=%s checkFall=%s taken=%s share=%d",
+			holdFallSecs,
+			arriveSecs,
+			realAct == "glyph-wait" and 1 or 0,
+			real5s ~= nil and string.format("%.0f", real5s) or "-",
+			damage.fallSecs ~= nil and string.format("%.1f", damage.fallSecs) or "-",
+			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
+			math.floor((damage.hpShare or 0) * (damage.health or 0))
+		)
+end
+-- Push.NoCreepStayHere drops a stay: when this bot's last finish-here answer on `tower` is at most STAY_DEFLECT_FRESH s
+-- old, one line names why (#327 item 62: game 314 t=2907-2911 three finish-here bots turned to other work with no line
+-- saying what ended the stay). why: hold-fall (the hold's read is over STAY_FALL_SECONDS or gone), unseen, walk-home,
+-- damage-check (this bot fails the tower damage check), stay-rule (LaneSwitchRules.StayHere: the tower not hit yet, or
+-- the bot can't get there before it falls), t4-unsafe. A finish-end line (no real damage) has its own act. Once per 3 s
+-- per bot. Returns nil.
+-- Line: [SHy-PUSH] stay-stop why= tower= towerHp= was= holdFall= real5s= age=.
+function Push.NoCreepStayStop(bot, tower, now, why, holdFallSecs, real5s)
+	local stay = Push.StayFresh(bot, tower, now)
+	bot._stayHere = nil
+	-- At most once per 3 s per bot: a stay flipping around its bounds would print every other think.
+	if stay == nil or now < (bot._stayStopLogAt or -999) then
+		return nil
+	end
+	bot._stayStopLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s stay-stop why=%s tower=%s towerHp=%d was=%d holdFall=%s real5s=%s age=%.1f",
+			now,
+			ShortHeroName(bot),
+			why,
+			(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+			tower:GetHealth(),
+			stay.towerHp or -1,
+			holdFallSecs ~= nil and string.format("%.1f", holdFallSecs) or "-",
+			real5s ~= nil and string.format("%.0f", real5s) or "-",
+			now - stay.at
+		)
+	)
+	return nil
+end
+-- This bot's last finish-here answer when it is on `tower` and fresh (LaneSwitchRules.StayDeflectYields), else nil.
+function Push.StayFresh(bot, tower, now)
+	local stay = bot._stayHere
+	if stay == nil then
+		return nil
+	end
+	local s = { stayTower = stay.tower, stayAt = stay.at, tower = tower, now = now }
+	return Push.LaneSwitchRules.StayDeflectYields(s) and stay or nil
+end
+-- The item think asks (ability_item_usage_generic.lua Usage.DeflectStayYield): does this bot's tower back-off
+-- walk-out (no creep of ours to click while `tower` shoots it) yield to its stay on that tower
+-- (LaneSwitchRules.StayDeflectYields, #327 item 62)? The deflect's own escape yields (retreat, channel, under 40% HP)
+-- come first, and Push.PushThink's own step-out (the tower on the bot with it under 60% HP, or 5 s of tower hits over
+-- 40% of its HP) runs before the no-creep hold and returns, so the stay never keeps a bot in reach past those. Line (once per 3 s per bot): [SHy-PUSH] stay-deflect-yield tower= towerHp= was= hp= dist= reach= age=.
+function Push.StayDeflectYield(bot, tower)
+	local now = DotaTime()
+	local stay = Push.StayFresh(bot, tower, now)
+	if stay == nil then
+		return false
+	end
+	if now >= (bot._stayDeflectLogAt or -999) then
+		bot._stayDeflectLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s stay-deflect-yield tower=%s towerHp=%d was=%d hp=%.2f dist=%d reach=%d age=%.1f",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				tower:GetHealth(),
+				stay.towerHp or -1,
+				Fu.GetHP(bot),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				math.floor(TowerReach(bot, tower)),
+				now - stay.at
+			)
+		)
+	end
+	return true
+end
+-- This bot's window-end walk home runs: push.lua's window-end withdraw (bot._windowEndWithdraw, active within the last
+-- second, as FarmMode.WindowEndWalkStarting) or the farm mode's withdraw walk (bot._farmWithdrawUntil).
+function Push.WindowEndWalkOn(bot, now)
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd ~= nil and windowEnd.active == true and now - (windowEnd.at or -999) <= 1 then
+		return true
+	end
+	return (bot._farmWithdrawUntil or -1) > now
+end
+-- A stay at an enemy T4 only where #615's finishing-T4 rule (OpenLaneRules.FinishT4: "if the group can bring t4 down
+-- safely, then continue before switching", maintainer 2026-12-28) says the group finishes it: headless game 307 t=3063
+-- stayed at badguys_tower4 `towerHp=2600` with nobody hitting. Its read (Push.OpenLaneFinishT4Read) and rule come
+-- with #615; without them a T4 is decided by LaneSwitchRules.StayHere alone. Not a T4: true.
+function Push.StayT4Safe(tower)
+	if not PushRules.IsT4Name(tower:GetUnitName()) then
+		return true
+	end
+	local openLane = Push.OpenLane
+	local rules = openLane ~= nil and openLane.Rules or nil
+	if Push.OpenLaneFinishT4Read == nil or rules == nil or rules.FinishT4 == nil then
+		return true
+	end
+	local ok, read = pcall(Push.OpenLaneFinishT4Read)
+	if not ok or read == nil or read.tower ~= (string.gsub(tower:GetUnitName(), "npc_dota_", "")) then
+		return false
+	end
+	local okRule, finishing = pcall(rules.FinishT4, read)
+	return okRule and finishing == true
+end
+-- The dead window's T4 follows #615's T4 rule (OpenLane.T4Allowed: "t4 only if 4 enemies down and death timer is
+-- enough", or the group finishes a T4 it can take safely; maintainer 2026-12-28). Headless game 307 t=3370 and t=4808:
+-- `window-lane lane=3 why=pick window=dead2 target=badguys_tower4` with most of theirs alive. True: the rule refuses
+-- this T4 (a target that is not a T4, or a build without #615's rule: false). Line: #615's [SHy-PUSH] t4-skip / t4-take
+-- src=window (OpenLane.LogT4; to=- here: the gate's own line names the lane taken instead).
+-- src: the line's src= (default "window"; "base-first": the base-first T4, Push.BaseFirstT4Refused). The
+-- answer is kept for the frame per team, src and T4 (one DotaTime() value): the target pick asks it for each T4 on
+-- every pick, and #615's T4Allowed / LogT4 run once per frame at most (T4Allowed's own read is per READ_SECONDS).
+Push.t4RuleFrame = {}
+function Push.WindowT4Refused(target, bot, src)
+	if target == nil or target:IsNull() or not PushRules.IsT4Name(target:GetUnitName()) then
+		return false
+	end
+	local openLane = Push.OpenLane
+	if openLane == nil or openLane.T4Allowed == nil then
+		return false
+	end
+	src = src or "window"
+	local team, now = GetTeam(), DotaTime()
+	local frame = Push.t4RuleFrame[team]
+	if frame == nil or frame.at ~= now then
+		frame = { at = now }
+		Push.t4RuleFrame[team] = frame
+	end
+	local bySrc = frame[src]
+	if bySrc == nil then
+		bySrc = {}
+		frame[src] = bySrc
+	end
+	local known = bySrc[target]
+	if known ~= nil then
+		return known
+	end
+	local who = bot or GetBot()
+	local ok, allowed, why, read = pcall(openLane.T4Allowed, who)
+	if not ok then
+		bySrc[target] = false
+		return false
+	end
+	if openLane.LogT4 ~= nil then
+		pcall(openLane.LogT4, src, allowed == true, tostring(why or "-"), read, target, nil, who)
+	end
+	bySrc[target] = allowed ~= true
+	return allowed ~= true
+end
+-- The base-first T4 follows the same rule in any window: the window's target (Push.WindowBaseFirstT4) and a bot's own
+-- pick (getBuildingCost: TempoRules.BaseTowerCost with Push.BaseFirstFit's fits). Game 314 t=2983-2985: the wipe window's
+-- `window-target why=base-first target=goodguys_tower4` and `base-target-pick ... why=base-first` from primal_beast, puck
+-- and bloodseeker, with no t4-take line.
+-- True: the rule refuses this T4, so the pick costs it as a plain base tower (fits = false). Not the Ancient (no T4
+-- name). Without #615's rule: false, as before. Line: [SHy-PUSH] t4-skip / t4-take src=base-first.
+function Push.BaseFirstT4Refused(building, bot)
+	return Push.WindowT4Refused(building, bot, "base-first")
+end
+-- An enemy barracks stands; kept for the frame per team (one DotaTime() value), as the pick asks it per T4 candidate.
+Push.raxStandingFrame = {}
+function Push.EnemyRaxStanding()
+	local team, now = GetTeam(), DotaTime()
+	local frame = Push.raxStandingFrame[team]
+	if frame ~= nil and frame.at == now then
+		return frame.standing
+	end
+	local standing = false
+	local enemyTeam = GetOpposingTeam()
+	for barracksId = 0, 5 do
+		local barracks = GetBarracks(enemyTeam, barracksId)
+		if barracks ~= nil and barracks:IsAlive() then
+			standing = true
+			break
+		end
+	end
+	if frame == nil then
+		frame = {}
+		Push.raxStandingFrame[team] = frame
+	end
+	frame.at, frame.standing = now, standing
+	return standing
+end
+-- The plain push pick's T4 follows #615's T4 rule while a barracks stands (PushRules.PickT4Exempt; game 335 t=2889 and
+-- t=3323: `base-target-pick goodguys_tower4 why=t4-only` and `t4-direct-hit` with no t4-take line). pickPushTarget
+-- prices such a T4 out (and drops a lock on it), and Push.T4DirectHitThink does not hit it from the lock. windowT4:
+-- this lane's T4 window target (Push.WindowT4), whose own gate decided it. Only for a T4: one name check otherwise.
+-- Returns refused, t4rule (the pick line's t4rule=: take | skip | window | no-rax | off | -). The rule's answer is
+-- kept for the frame per team (Push.WindowT4Refused), its line: [SHy-PUSH] t4-skip / t4-take src=pick.
+function Push.PickT4Refused(building, bot, windowT4)
+	if building == nil or building:IsNull() or not PushRules.IsT4Name(building:GetUnitName()) then
+		return false, "-"
+	end
+	local openLane = Push.OpenLane
+	local exempt = PushRules.PickT4Exempt({
+		isT4 = true,
+		windowOwn = windowT4 ~= nil and windowT4 == building,
+		raxStanding = Push.EnemyRaxStanding(),
+		ruleLoaded = openLane ~= nil and openLane.T4Allowed ~= nil,
+	})
+	if exempt ~= nil then
+		return false, exempt
+	end
+	if Push.WindowT4Refused(building, bot, "pick") then
+		return true, "skip"
+	end
+	return false, "take"
+end
+-- The dead2 / dead3 window's gate (Push.DeadHgTarget, defined above) refuses such a T4 too: the window takes another
+-- lane's building that goes (Push.DeadHgWindowCheck's swap, window-lane why=hg-gate), or it ends (advantage.deadHgEnd,
+-- the back-off), or does not start (Push.DeadHgRead). The gate's lines say why=t4-rule (advantage-skip), a skip like
+-- hg-not-ready for the window's end (Push.IsDeadHgSkip: no keep, PushRules.WindowEndReason hgSkip). Wrapped here,
+-- after their definitions, so the gate itself stays as it is; every caller goes through the Push table.
+do
+	local isDeadHgSkip = Push.IsDeadHgSkip
+	function Push.IsDeadHgSkip(why)
+		return why == "t4-rule" or isDeadHgSkip(why)
+	end
+	local deadHgTarget = Push.DeadHgTarget
+	function Push.DeadHgTarget(group, target, why, respawnLeft, adv)
+		local go, gateWhy, eta, here = deadHgTarget(group, target, why, respawnLeft, adv)
+		if go and Push.WindowT4Refused(target) then
+			return false, "t4-rule", eta, here
+		end
+		return go, gateWhy, eta, here
+	end
+end
+-- The high-ground no-creep hold at a T3 while the base is the push's (LaneSwitchRules.BaseBlock; headless game 296
+-- t=3739-3743): no lane switch, no creep wait and no walk off the high ground. The bot hits the base target (its
+-- finish's T4, the nearest T4 within BASE_T4_NEAR, else the window's target or the open Ancient) when it can be
+-- attacked and no backdoor protection is on, else it stands. Returns act, extra ("base-hit" / "base-hold", " why=
+-- target=") or nil (no block). Line: the hold's own tower-no-creep-hold act=base-hit|base-hold why= target=, and
+-- [SHy-PUSH] lane-switch-refused why=base-<why> (Push.LogLaneSwitchRefused, once per 5 s per bot).
+function Push.NoCreepBaseBlock(bot, lane, tower)
+	local towerName = tower:GetUnitName()
+	local enemy = GetOpposingTeam()
+	local nearT4, nearT4Dist = nil, nil
+	for _, id in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+		local t4 = GetTower(enemy, id)
+		if Push.IsBuildingStanding(t4) then
+			local dist = GetUnitToUnitDistance(bot, t4)
+			if nearT4Dist == nil or dist < nearT4Dist then
+				nearT4, nearT4Dist = t4, dist
+			end
+		end
+	end
+	local hold = bot._finishHold
+	local finishT4 = hold ~= nil
+		and Push.IsBuildingStanding(hold.tower)
+		and PushRules.IsT4Name(hold.tower:GetUnitName())
+		and hold.tower
+	local adv = advantageByTeam[GetTeam()]
+	local windowTarget = Push.AdvantageActive(GetTeam())
+			and adv ~= nil
+			and Push.IsBuildingStanding(adv.laneTarget)
+			and adv.laneTarget
+		or nil
+	local windowBase = windowTarget ~= nil
+		and (PushRules.IsT4Name(windowTarget:GetUnitName()) or PushRules.IsFortName(windowTarget:GetUnitName()))
+	local ancient = GetAncient(enemy)
+	local fortOpen = nearT4 == nil and Push.FortOpen(ancient)
+	local why = Push.LaneSwitchRules.BaseBlock({
+		heldT4 = PushRules.IsT4Name(towerName),
+		finishT4 = finishT4 ~= false and finishT4 ~= nil,
+		t4Dist = nearT4Dist,
+		windowBase = windowBase,
+		fortOpen = fortOpen,
+	})
+	if why == nil then
+		return nil
+	end
+	local target = nil
+	if why == "t4-finish" then
+		target = finishT4
+	elseif why == "t4-near" then
+		target = nearT4
+	elseif why == "base-window" then
+		target = windowTarget
+	else
+		target = ancient
+	end
+	Push.LogLaneSwitchRefused(bot, lane, nil, "base-" .. why)
+	local name = target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-"
+	if target ~= nil and Fu.CanBeAttacked(target) and not Push.HasBackdoorProtect(target) then
+		bot:Action_AttackUnit(target, true)
+		return "base-hit", string.format(" why=%s target=%s", why, name)
+	end
+	bot:Action_MoveToLocation(bot:GetLocation())
+	return "base-hold", string.format(" why=%s target=%s", why, name)
+end
+-- The tower values from bots/lib/data/game_values.lua, read once (false: the file is missing in this build; the
+-- window walk's gate then says no-data and the hold read keeps the hold).
+function Push.WindowGameValues()
+	if Push.gameValues == nil then
+		local okData, values = pcall(require, GetScriptDirectory() .. "/lib/data/game_values")
+		Push.gameValues = okData and type(values) == "table" and values or false
+	end
+	return Push.gameValues
+end
+-- A group's read on a window target (the window walk and the window's hold read, #405): units (ours), the target
+-- tower and its values (game_values.lua Tower[tier]). Returns their attack damage on it per second after its armor
+-- (TempoRules.HeroBuildingDmg5s / 5), how many heroes that is, and their mean walk in seconds into attack range (the
+-- straight line x WINDOW_ADVANCE_PATH_FACTOR; nil: no hero read). A unit whose reads fail is left out.
+function Push.WindowGroupRead(units, target, towerValues)
+	local armor = towerValues ~= nil and towerValues.ArmorPhysical or 0
+	local armorShare = 1 - 0.06 * armor / (1 + 0.06 * math.abs(armor))
+	local hits, walkSum = {}, 0
+	for _, ally in ipairs(units) do
+		if ally ~= nil and not ally:IsNull() and ally:IsAlive() and not ally:IsIllusion() then
+			local okHit, hit, allyWalk = pcall(function()
+				local reach = ally:GetAttackRange() + ally:GetBoundingRadius()
+				return {
+					damage = (ally:GetAttackDamage() or 0) * armorShare,
+					secondsPerAttack = ally:GetSecondsPerAttack() or 1,
+				},
+					math.max(0, GetUnitToUnitDistance(ally, target) * PushRules.WINDOW_ADVANCE_PATH_FACTOR - reach)
+						/ math.max(100, ally:GetCurrentMovementSpeed() or 0)
+			end)
+			if okHit and type(hit) == "table" and type(allyWalk) == "number" then
+				hits[#hits + 1] = hit
+				walkSum = walkSum + allyWalk
+			end
+		end
+	end
+	local heroes = #hits
+	return TempoRules.HeroBuildingDmg5s(hits) / 5, heroes, heroes > 0 and walkSum / heroes or nil
+end
+-- The window walk to a far or unseen outer tower (#405, game 236 18:28-18:51; PushRules.WindowAdvance): in a window on
+-- this lane whose target is a T1 or T2, the group walks to it when it would take it on arrival, instead of waiting for
+-- creeps at our lane front (which was at our own T2). The group's read is ours within 1600 of this bot: their attack
+-- damage on the tower after its armor, their mean walk (straight line x WINDOW_ADVANCE_PATH_FACTOR) into attack range.
+-- An unseen tower is not asked anything (the engine refuses or fakes reads on unseen units, docs/BOT_API_RUNTIME.md):
+-- its HP, armor and damage come from bots/lib/data/game_values.lua (StatusHealth, ArmorPhysical, TowerDps; from
+-- npc_units.txt); a seen one gives its HP. The walk goes to the push's approach spot (the tower, our attack range
+-- toward our fountain); once the tower is seen within WINDOW_ADVANCE_NEAR the push's own steps take it. Returns true
+-- when it gave an order. Line (on a change of act / why, else every 5s per bot, only while the window's target is out
+-- of the push's reach): [SHy-PUSH] window-advance act=walk|skip why= lane= target= dist= seen= left= fallSecs= dps=
+-- heroes= walk= towerHp= hp=.
+function Push.WindowAdvanceThink(bot, lane)
+	local windowOn, windowLeft, target = Push.AdvantageWindowOnLane(lane)
+	if not windowOn or target == nil then
+		return false
+	end
+	-- The tier from the name: no other read on a tower that may be unseen.
+	local name = target:GetUnitName()
+	local tier = tonumber(string.match(name, "_tower(%d)"))
+	local seen = target:CanBeSeen()
+	local dist = GetUnitToUnitDistance(bot, target)
+	-- The gate's first answers (not-outer, near) before the reads below: at the tower this runs every think.
+	if tier ~= 1 and tier ~= 2 or seen and dist <= PushRules.WINDOW_ADVANCE_NEAR then
+		return false
+	end
+	local GameValues = Push.WindowGameValues()
+	local towerValues = GameValues and GameValues.Tower ~= nil and GameValues.Tower[tier] or nil
+	local enemiesNear = 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	local s = {
+		window = true,
+		tier = tier,
+		dist = dist,
+		seen = seen,
+		enemiesNear = enemiesNear,
+		recentlyHit = bot:WasRecentlyDamagedByAnyHero(3),
+		creepsOnMe = bot:WasRecentlyDamagedByCreep(1.0),
+		hp = Fu.GetHP(bot),
+		alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}),
+		hasData = towerValues ~= nil,
+	}
+	local act, why, fallSecs = nil, PushRules.WindowAdvanceGate(s), nil
+	if why == "no-window" or why == "not-outer" or why == "near" then
+		return false
+	end
+	local dps, heroes, walk = 0, 0, nil
+	if why == nil then
+		dps, heroes, walk =
+			Push.WindowGroupRead(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600) or {}, target, towerValues)
+		local okTowerDps, towerDps = pcall(function()
+			return bot:GetActualIncomingDamage(GameValues.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+		end)
+		s.windowLeft = windowLeft
+		s.windowDps = dps
+		s.heroes = heroes
+		s.walk = walk
+		s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+		s.towerDps = okTowerDps and type(towerDps) == "number" and towerDps or 0
+		s.health = bot:GetHealth()
+		-- Backdoor protection: the T2s have it, the T1s not (npc_units.txt; as Push.TowerNoCreepHoldThink).
+		s.backdoor = tier >= 2
+		act, why, fallSecs = PushRules.WindowAdvance(s)
+	end
+	local now = DotaTime()
+	local logKey = tostring(act) .. "|" .. tostring(why)
+	-- A change prints at once unless the last line is under a second old (the gate's enemies / creeps can flip).
+	if
+		(
+			bot._windowAdvanceLogKey ~= logKey and now >= (bot._windowAdvanceLogAt or -999) - 4
+			or now >= (bot._windowAdvanceLogAt or -999)
+		) and not Fu.IsMeepoClone(bot)
+	then
+		bot._windowAdvanceLogKey, bot._windowAdvanceLogAt = logKey, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-advance act=%s why=%s lane=%s target=%s dist=%d seen=%s left=%s fallSecs=%s dps=%d heroes=%d walk=%s towerHp=%s hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				act or "skip",
+				tostring(why),
+				tostring(lane),
+				(string.gsub(name, "npc_dota_", "")),
+				math.floor(dist),
+				tostring(seen),
+				windowLeft ~= nil and string.format("%.0f", windowLeft) or "-",
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(dps),
+				heroes,
+				walk ~= nil and string.format("%.1f", walk) or "-",
+				s.towerHp ~= nil and tostring(math.floor(s.towerHp)) or "-",
+				s.hp
+			)
+		)
+	end
+	if act ~= "walk" then
+		return false
+	end
+	-- A building's location reads in fog (global_overrides.lua answers nil only for an unseen non-building).
+	local towerLoc = target:GetLocation()
+	if towerLoc == nil then
+		return false
+	end
+	-- A held step from before the walk (Push.StepHoldThink) would order the old step again: it ends here.
+	bot._stepHold = nil
+	local spot = Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, bot:GetAttackRange())
+	bot:Action_MoveToLocation(add(spot, RandomVector(50)))
+	return true
+end
+-- The window's hold read (#405, PushRules.WindowHoldDrop; maintainer, 2026-12-23: "yes drop if the reading after
+-- headcount reassigned will not reach the push target"). Per team, from any bot's push desire (GetPushDesireHelper),
+-- so it is read again while the bots are out of push mode too. The push group is our heroes alive and not in a defend
+-- mode (Fu.IsDefending: a bot that went to defend is out of it, whoever sent it); a human counts while alive. It is
+-- read on the window's first target, on a new target, and on a headcount that changed and stayed
+-- PushRules.WINDOW_HOLD_SETTLE seconds, and while dropped every PushRules.WINDOW_HOLD_DROPPED_REREAD seconds
+-- (PushRules.WindowHoldReread); between those the last read stands (adv.hold).
+-- The read is the window walk's own (Push.WindowGroupRead, PushRules.TowerNoCreepWindowGo) on the whole group: its
+-- damage on the target after armor, its mean walk, the tower's HP (seen) or game_values.lua's (unseen), the backdoor
+-- protection of a T2 with no creep of ours within 900 of it (npc_abilities.txt backdoor_protection radius 900), the
+-- tower's hits on the group's mean HP. Returns true while the hold is dropped (adv.holdDropped, which also ends the
+-- window for Push.AdvantageActive's readers). Line (per team, on a read of a T1/T2 target whose answer, headcount or
+-- target changed):
+-- [SHy-PUSH] window-drop|window-hold why= group= need= lane= target= seen= left= fallSecs= dps= walk= towerHp= was=.
+function Push.WindowHoldTick(bot, adv)
+	-- The hold read starts again with each window: a hold kept from another window (its startAt) is cleared.
+	if adv ~= nil and adv.hold ~= nil and adv.hold.startAt ~= adv.startAt then
+		adv.hold, adv.holdDropped = nil, nil
+	end
+	if adv == nil or adv.desire == nil or adv.lane == nil then
+		return false
+	end
+	local target = Push.IsBuildingStanding(adv.laneTarget) and adv.laneTarget or nil
+	if target == nil then
+		adv.holdDropped = nil
+		return false
+	end
+	local now = DotaTime()
+	local h = adv.hold
+	if h ~= nil and now - (h.at or -999) < 0.5 then
+		return adv.holdDropped == true
+	end
+	local members = {}
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and member:IsAlive() and not Fu.IsDefending(member) then
+			members[#members + 1] = member
+		end
+	end
+	local group = #members
+	local name = target:GetUnitName()
+	local reread, since = PushRules.WindowHoldReread(h, group, name, now)
+	if h == nil then
+		h = { startAt = adv.startAt }
+		adv.hold = h
+	end
+	h.at = now
+	if not reread then
+		h.pending, h.pendingSince = since ~= nil and group or nil, since
+		return adv.holdDropped == true
+	end
+	local wasGroup, wasTarget, wasDropped = h.group, h.target, adv.holdDropped == true
+	h.group, h.target, h.readAt, h.pending, h.pendingSince = group, name, now, nil, nil
+	-- The tier from the name: no other read on a tower that may be unseen.
+	local tier = tonumber(string.match(name, "_tower(%d)"))
+	local seen = target:CanBeSeen()
+	local near = false
+	if seen then
+		for _, member in ipairs(members) do
+			if GetUnitToUnitDistance(member, target) <= PushRules.WINDOW_ADVANCE_NEAR then
+				near = true
+				break
+			end
+		end
+	end
+	local GameValues = Push.WindowGameValues()
+	local towerValues = GameValues and GameValues.Tower ~= nil and tier ~= nil and GameValues.Tower[tier] or nil
+	local s = { tier = tier, near = near, group = group, hasData = towerValues ~= nil, windowLeft = adv.minLeft }
+	if (tier == 1 or tier == 2) and towerValues ~= nil then
+		s.windowDps, s.heroes, s.walk = Push.WindowGroupRead(members, target, towerValues)
+		s.towerHp = seen and target:GetHealth() or towerValues.StatusHealth
+		local incoming, health, read = 0, 0, 0
+		for _, member in ipairs(members) do
+			local okTowerDps, towerDps = pcall(function()
+				return member:GetActualIncomingDamage(GameValues.TowerDps(tier) or 0, DAMAGE_TYPE_PHYSICAL)
+			end)
+			if okTowerDps and type(towerDps) == "number" then
+				incoming, health, read = incoming + towerDps, health + member:GetHealth(), read + 1
+			end
+		end
+		s.towerDps = read > 0 and incoming / read or 0
+		s.health = read > 0 and health / read or 0
+		-- Backdoor protection: the T2s have it, the T1s not (npc_units.txt); a creep of ours within its 900 turns it off.
+		s.backdoor = tier >= 2
+		if s.backdoor then
+			local towerLoc = target:GetLocation()
+			for _, creep in ipairs(towerLoc ~= nil and GetUnitList(UnitType.AlliedCreeps) or {}) do
+				if
+					creep ~= nil
+					and not creep:IsNull()
+					and creep:IsAlive()
+					and GetUnitToLocationDistance(creep, towerLoc) <= 900
+				then
+					s.backdoor = false
+					break
+				end
+			end
+		end
+	end
+	local dropped, why, fallSecs = PushRules.WindowHoldDrop(s)
+	adv.holdDropped, h.dropped = dropped or nil, dropped
+	if (tier == 1 or tier == 2) and (dropped ~= wasDropped or group ~= wasGroup or name ~= wasTarget) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-%s why=%s group=%d need=%d lane=%s target=%s seen=%s left=%s fallSecs=%s dps=%d walk=%s towerHp=%s was=%s by=%s",
+				now,
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				dropped and "drop" or "hold",
+				tostring(why),
+				group,
+				PushRules.WINDOW_ADVANCE_ALLIES,
+				tostring(adv.lane),
+				(string.gsub(name, "npc_dota_", "")),
+				tostring(seen),
+				adv.minLeft ~= nil and string.format("%.0f", adv.minLeft) or "-",
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				math.floor(s.windowDps or 0),
+				s.walk ~= nil and string.format("%.1f", s.walk) or "-",
+				s.towerHp ~= nil and tostring(math.floor(s.towerHp)) or "-",
+				wasGroup ~= nil and tostring(wasGroup) or "-",
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return dropped
+end
+-- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
+Push.stepOutFrontByTeam = {}
+function Push.NoteStepOutFront(bot, lane, tower, x, y)
+	local now = DotaTime()
+	bot._stepOutFrontHold = { at = now, lane = lane, tower = tower, x = x, y = y }
+	Push.stepOutFrontByTeam[GetTeam()] = { at = now, lane = lane, tower = tower }
+end
+-- The team's push lane switch (PR #327 item 23, maintainer 2026-12-24; bots/lib/systems/lane_switch_rules.lua): one
+-- record per team, Fu.Utils.GameStates.pushLaneSwitch[team] = { lane =, from =, at =, target = (that lane's T3), by = },
+-- that the advantage window (Push.NoteLaneSwitch, Push.StrengthLaneHint) and the strength push
+-- (StrengthPush.FollowLaneSwitch) both take, so they agree. Game 216 t=2039-2045: the window on lane 1, the strength
+-- push on lane 2, the hold's switch to lane 3; the window ended with neither of them on lane 3.
+Push.LaneSwitchRules = require(GetScriptDirectory() .. "/lib/systems/lane_switch_rules")
+-- #615's open-lane switch (bots/lib/systems/open_lane.lua, a creepless switch only with our creeps in their base and a
+-- passed take check). Not on main until #615 merges: a guarded load, once at module load (not per think).
+do
+	local ok, openLane = pcall(require, GetScriptDirectory() .. "/lib/systems/open_lane")
+	Push.OpenLane = ok and type(openLane) == "table" and openLane or nil
+end
+-- The tower is the live target of #615's open-lane switch on this lane (OpenLane.Target), so the no-creep hold leaves
+-- it to the push (headless game 301 t=3184-3200: the lock chose goodguys_tower3_top, and the hold's act=leave-hg walked
+-- the bot off it, its act=base-hit why=t4-near pulled the group to the T4 before).
+-- The switch's own lane counts, not the bot's (#615's agent, games 365, 411, 416, 425, 434: in the second of a switch
+-- the record is on the new lane while the bot's push mode is still on the old one, and the hold printed
+-- `tower-no-creep-hold act=base-hit why=t4-near` at the switched T3 for 1-2 s; game 434's T3 was hit 4 s later). A bot
+-- on another lane than the record's prints `[SHy-PUSH] open-lane-hold-skip lane= switch= tower=` (once per 5 s per bot).
+function Push.OpenLaneTargetIs(bot, lane, tower)
+	local openLane = Push.OpenLane
+	if openLane == nil or openLane.Target == nil then
+		return false
+	end
+	local record = openLane.Record ~= nil and openLane.Record(GetTeam()) or nil
+	local switchLane = (record ~= nil and not record.ended and record.lane ~= nil) and record.lane or lane
+	if openLane.Target(switchLane, bot) ~= tower then
+		return false
+	end
+	if switchLane ~= lane and bot ~= nil then
+		local now = DotaTime()
+		if now >= (bot._openLaneHoldSkipLogAt or -999) then
+			bot._openLaneHoldSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s open-lane-hold-skip lane=%s switch=%s tower=%s",
+					now,
+					ShortHeroName(bot),
+					tostring(lane),
+					tostring(switchLane),
+					(string.gsub(tower:GetUnitName(), "npc_dota_", ""))
+				)
+			)
+		end
+	end
+	return true
+end
+function Push.LaneSwitchRecord()
+	local states = Fu.Utils.GameStates
+	local records = states ~= nil and states.pushLaneSwitch or nil
+	return records ~= nil and records[GetTeam()] or nil
+end
+-- The fresh switch's lane and T3 for a reader on `lane` (nil: no lane yet), or nil: none fresh, its T3 down, or the
+-- reader is already on that lane, or the reader's lane is not next to the switch's (#614 decision: top and bot never
+-- follow each other). reader: "window" or "hold", for the line. Line (once per record and reader):
+-- [SHy-PUSH] lane-switch-follow-skip why=not-neighbour reader= lane= (the reader's) to= (the record's) by=
+Push.laneSwitchFollowSkipLogged = {}
+function Push.LaneSwitchFollow(lane, reader)
+	local record = Push.LaneSwitchRecord()
+	if not Push.LaneSwitchRules.Fresh(record, DotaTime()) then
+		return nil
+	end
+	local to, why = Push.LaneSwitchRules.Follow({
+		record = record,
+		now = DotaTime(),
+		lane = lane,
+		standing = Push.IsBuildingStanding(record.target),
+	})
+	if to == nil then
+		if why ~= nil then
+			local key = GetTeam() .. ":" .. tostring(reader or "-") .. ":" .. tostring(lane)
+			if Push.laneSwitchFollowSkipLogged[key] ~= record.at then
+				Push.laneSwitchFollowSkipLogged[key] = record.at
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s lane-switch-follow-skip why=%s reader=%s lane=%s to=%s by=%s",
+						DotaTime(),
+						GetTeam() == TEAM_DIRE and "dire" or "radiant",
+						why,
+						tostring(reader or "-"),
+						tostring(lane or "-"),
+						tostring(record.lane or "-"),
+						tostring(record.by or "-")
+					)
+				)
+			end
+		end
+		return nil
+	end
+	return to, record.target
+end
+-- The no-creep hold at the team's fresh switch target lets the push go in (LaneSwitchRules.Go, #614 decision: "switch to
+-- destroy other lane t3 ... even if on that lane our creep wave is not there yet"): true means no hold, the push walks
+-- to the T3 and hits it. A seen read with the backdoor protection or Glyph back on holds again. Line (once per 3s per
+-- bot): [SHy-PUSH] lane-switch-go tower= towerHp= lane= from= by= age= seen= dist=
+function Push.LaneSwitchGo(bot, lane, tower)
+	local record = Push.LaneSwitchRecord()
+	local now = DotaTime()
+	if record == nil or record.target ~= tower then
+		return false
+	end
+	local seen = tower:CanBeSeen() == true
+	local ok = Push.LaneSwitchRules.Go({
+		record = record,
+		now = now,
+		lane = lane,
+		isTarget = true,
+		seen = seen,
+		protected = seen and Push.HasBackdoorProtect(tower),
+	})
+	if not ok then
+		return false
+	end
+	if now >= (bot._laneSwitchGoLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._laneSwitchGoLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s lane-switch-go tower=%s towerHp=%s lane=%d from=%s by=%s age=%.0f seen=%d dist=%d",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				seen and tostring(tower:GetHealth()) or "-",
+				lane,
+				tostring(record.from or "-"),
+				tostring(record.by or "-"),
+				now - record.at,
+				seen and 1 or 0,
+				math.floor(GetUnitToUnitDistance(bot, tower))
+			)
+		)
+	end
+	return true
+end
+-- The team's push lane from a fresh switch whose T3 stands (LaneSwitchRules.TeamLane; headless game 291 t=2566: the
+-- lane pick by the lane fronts took another lane at age 20, `push-gate lane=2 why=not-team-lane / lock-other-lane`), or
+-- nil. Line (once per record per team, the first time it sets the team's lane): [SHy-PUSH] team-lane-follow lane=
+-- by= age= tower=
+Push.teamLaneFollowLogged = {}
+function Push.LaneSwitchTeamLane()
+	local record = Push.LaneSwitchRecord()
+	local now = DotaTime()
+	if record == nil or not Push.LaneSwitchRules.Fresh(record, now) then
+		return nil
+	end
+	return Push.LaneSwitchRules.TeamLane(record, now, Push.IsBuildingStanding(record.target))
+end
+function Push.LogTeamLaneFollow(lane)
+	local record = Push.LaneSwitchRecord()
+	local team = GetTeam()
+	if record == nil or Push.teamLaneFollowLogged[team] == record.at then
+		return
+	end
+	Push.teamLaneFollowLogged[team] = record.at
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s team-lane-follow lane=%s by=%s age=%.0f tower=%s",
+			DotaTime(),
+			team == TEAM_DIRE and "dire" or "radiant",
+			tostring(lane),
+			tostring(record.by or "-"),
+			DotaTime() - (record.at or DotaTime()),
+			record.target ~= nil and (string.gsub(record.target:GetUnitName(), "npc_dota_", "")) or "-"
+		)
+	)
+end
+-- Does a push lock on lane `locked` give way to the team's fresh switch (headless game 291 t=2566: `push-gate lane=2
+-- why=lock-other-lane` at age 20)? Yes while the switch's lane is the team's push lane (teamLane) and the lock is on
+-- another one. Line (once per record per team): [SHy-PUSH] lock-follow lane= was= by=
+-- The hg-many hold (hg_many.lua) capped this team's push on a lane: stamped by the gate's cap, read by
+-- Push.HgManyFreesLane. [team][lane] = DotaTime().
+Push.hgManyHeldAt = {}
+function Push.NoteHgManyHold(team, lane)
+	Push.hgManyHeldAt[team] = Push.hgManyHeldAt[team] or {}
+	Push.hgManyHeldAt[team][lane] = DotaTime()
+end
+-- heldLane (the team's lane or the lock) is capped by the hg-many hold and hg-many lets `lane` go, so heldLane does not
+-- gate it (LaneSwitchRules.HgManyFrees). HgMany.Allows is asked only with a fresh hold. gate: "team" | "lock", for the
+-- line [SHy-PUSH] hg-many-free gate= held= lane= (once per 5 s per team and gate).
+function Push.HgManyFreesLane(team, heldLane, lane, gate)
+	if heldLane == lane then
+		return false
+	end
+	local held = Push.hgManyHeldAt[team]
+	local heldAt = held ~= nil and held[heldLane] or nil
+	local now = DotaTime()
+	if heldAt == nil or now - heldAt > Push.LaneSwitchRules.HG_MANY_HELD_FRESH then
+		return false
+	end
+	local frees = Push.LaneSwitchRules.HgManyFrees({
+		heldAt = heldAt,
+		now = now,
+		otherAllowed = HgMany.Allows(team, lane, "gate"),
+	})
+	if frees then
+		Push.hgManyFreeLogAt = Push.hgManyFreeLogAt or {}
+		local key = team .. gate
+		if now - (Push.hgManyFreeLogAt[key] or -999) >= 5 then
+			Push.hgManyFreeLogAt[key] = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-many-free gate=%s held=%d lane=%d",
+					now,
+					team == TEAM_RADIANT and "radiant" or "dire",
+					gate,
+					heldLane,
+					lane
+				)
+			)
+		end
+	end
+	return frees
+end
+function Push.LockFollowSwitch(bot, locked, teamLane)
+	local switchLane = Push.LaneSwitchTeamLane()
+	if switchLane == nil or teamLane ~= switchLane or locked == switchLane then
+		return false
+	end
+	local record = Push.LaneSwitchRecord()
+	local team = GetTeam()
+	Push.lockFollowLogged = Push.lockFollowLogged or {}
+	if record ~= nil and Push.lockFollowLogged[team] ~= record.at then
+		Push.lockFollowLogged[team] = record.at
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s lock-follow lane=%d was=%s by=%s",
+				DotaTime(),
+				team == TEAM_DIRE and "dire" or "radiant",
+				switchLane,
+				tostring(locked),
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return true
+end
+-- Does the team's fresh switch keep this bot at `tower`, its T3, over the team's step-out note (why=group-step-out),
+-- the walk to our lane front (why=front-walk) and the tower-deflect walk-out (why=deflect)? LaneSwitchRules.GoHolds,
+-- with this bot's tower damage check read now on a seen T3 (Push.LaneSwitchTowerDamage: the heroes at it bring it down
+-- before its hits, shared over them, take TOWER_NO_CREEP_HP_SHARE of this bot's HP). Read once per frame per bot.
+-- Line (once per 3s per bot and why, and on a change of the answer at most once a second): [SHy-PUSH]
+-- lane-switch-yield why=deflect|group-step-out|front-walk|gather ok=0|1 reason= tower= towerHp= lane= age= taken=
+-- share= heroes= groupDps= hp= dist= (heroes= / groupDps=: the heroes the damage check counted near this bot, -: the
+-- T3 unseen, the switch's answer kept)
+function Push.LaneSwitchGoHolds(bot, lane, tower, why)
+	local record = Push.LaneSwitchRecord()
+	local now = DotaTime()
+	if
+		record == nil
+		or tower == nil
+		or record.target ~= tower
+		or not Push.LaneSwitchRules.Fresh(record, now)
+		or not Push.IsBuildingStanding(tower)
+		or not Push.LaneSwitchRules.GoNear(GetUnitToUnitDistance(bot, tower))
+	then
+		return false
+	end
+	local read = bot._laneSwitchGoRead
+	if read == nil or read.at ~= now or read.tower ~= tower or read.lane ~= lane then
+		local seen = tower:CanBeSeen() == true
+		local damageOk, damage = nil, nil
+		if seen then
+			damageOk, damage = Push.LaneSwitchTowerDamage(bot, tower)
+		end
+		local ok, reason = Push.LaneSwitchRules.GoHolds({
+			record = record,
+			now = now,
+			lane = lane,
+			isTarget = true,
+			seen = seen,
+			protected = seen and Push.HasBackdoorProtect(tower),
+			damageOk = damageOk,
+		})
+		read = { at = now, tower = tower, lane = lane, ok = ok, reason = reason, damage = damage }
+		bot._laneSwitchGoRead = read
+	end
+	bot._laneSwitchYieldLog = bot._laneSwitchYieldLog or {}
+	local log = bot._laneSwitchYieldLog[why]
+	if (log == nil or (log.ok ~= read.ok and now >= log.at + 1) or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
+		bot._laneSwitchYieldLog[why] = { at = now, ok = read.ok }
+		local damage = read.damage
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s lane-switch-yield why=%s ok=%d reason=%s tower=%s towerHp=%s lane=%s age=%.0f taken=%s share=%s heroes=%s groupDps=%s hp=%.2f dist=%d",
+				now,
+				ShortHeroName(bot),
+				tostring(why),
+				read.ok and 1 or 0,
+				tostring(read.reason),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				-- An unseen tower's GetHealth is a placeholder (headless game 299: towerHp=666).
+				tower:CanBeSeen() and tostring(tower:GetHealth()) or "-",
+				tostring(lane),
+				now - record.at,
+				damage ~= nil and damage.taken ~= nil and tostring(math.floor(damage.taken)) or "-",
+				damage ~= nil and tostring(math.floor((damage.hpShare or 0) * (damage.health or 0))) or "-",
+				damage ~= nil and tostring(damage.heroes or 0) or "-",
+				damage ~= nil and tostring(math.floor(damage.groupDps or 0)) or "-",
+				Fu.GetHP(bot),
+				math.floor(GetUnitToUnitDistance(bot, tower))
+			)
+		)
+	end
+	return read.ok
+end
+-- The push's creep-wave wait asks (Push.GatherAct "front", PushRules.GatherAct switchGo): is this bot in a push on the
+-- team's fresh switch lane, within FRONT_HOLD_RANGE of its T3, and does the switch's go keep it there
+-- (Push.LaneSwitchGoHolds why=gather)?
+function Push.GatherSwitchGo(bot)
+	local record = Push.LaneSwitchRecord()
+	if record == nil or record.target == nil or not Fu.IsPushing(bot) then
+		return false
+	end
+	local lane = Fu.GetModeLane(bot:GetActiveMode())
+	if lane == nil or lane ~= record.lane or not Push.IsBuildingStanding(record.target) then
+		return false
+	end
+	if GetUnitToUnitDistance(bot, record.target) > PushRules.FRONT_HOLD_RANGE then
+		return false
+	end
+	return Push.LaneSwitchGoHolds(bot, lane, record.target, "gather")
+end
+-- The item think asks (ability_item_usage_generic.lua Usage.DeflectSwitchYield): does this bot's no-creep
+-- tower-deflect walk-out yield to the team's fresh switch at `tower` (Push.LaneSwitchGoHolds why=deflect)? Only in a
+-- push mode on the switch's lane. The deflect's own escape yields (retreat, channel, under 40% HP) come first, and the
+-- push's own step-out (under 60% HP, or 5 s of tower hits over 40% of its HP) still walks it out.
+function Push.LaneSwitchDeflectYield(bot, tower)
+	if not Fu.IsPushing(bot) then
+		return false
+	end
+	local lane = Fu.GetModeLane(bot:GetActiveMode())
+	if lane == nil then
+		return false
+	end
+	return Push.LaneSwitchGoHolds(bot, lane, tower, "deflect")
+end
+-- A bot held at a tower on lane `from` picked the switch to lane `to`'s T3 (Push.NoCreepLeaveHighGround). The record
+-- is written when the held tower is on the window's or the strength push's lane and no fresh switch holds
+-- (LaneSwitchRules.Note). A new record moves a running window to it at once, and the strength push with it. Lines:
+-- [SHy-PUSH] team-lane-switch lane= from= window= strength= tower= by= (per new record), window-lane why=switch (the window
+-- moved; the fields of WindowLane's line), lane-switch-skip why=not-team|not-neighbour (once per 5s per bot),
+-- window-lane-skip why=not-neighbour (a window on top or bot does not move to the other one, #614 decision).
+function Push.NoteLaneSwitch(bot, from, to, t3)
+	local team = GetTeam()
+	local now = DotaTime()
+	local adv = advantageByTeam[team]
+	local windowLane = adv ~= nil and Push.AdvantageActive(team) and adv.lane or nil
+	local okStrength, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	local strength = nil
+	if okStrength and type(StrengthPush) == "table" and StrengthPush.State ~= nil then
+		strength = StrengthPush.State(team)
+	end
+	local strengthLane = strength ~= nil and strength.active and strength.lane or nil
+	local current = Push.LaneSwitchRecord()
+	local record, why = Push.LaneSwitchRules.Note(current, {
+		now = now,
+		from = from,
+		to = to,
+		windowLane = windowLane,
+		strengthLane = strengthLane,
+		standing = current ~= nil and Push.IsBuildingStanding(current.target),
+	})
+	if why == "not-team" or why == "not-neighbour" then
+		if now >= (bot._laneSwitchSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._laneSwitchSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s lane-switch-skip why=%s lane=%d from=%d window=%s strength=%s",
+					now,
+					ShortHeroName(bot),
+					why,
+					to,
+					from,
+					tostring(windowLane or "-"),
+					tostring(strengthLane or "-")
+				)
+			)
+		end
+		return
+	end
+	if why ~= "new" then
+		return
+	end
+	record.target, record.by = t3, ShortHeroName(bot)
+	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
+	Fu.Utils.GameStates.pushLaneSwitch = Fu.Utils.GameStates.pushLaneSwitch or {}
+	Fu.Utils.GameStates.pushLaneSwitch[team] = record
+	local teamName = team == TEAM_DIRE and "dire" or "radiant"
+	local towerName = (string.gsub(t3:GetUnitName(), "npc_dota_", ""))
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s team-lane-switch lane=%d from=%d window=%s strength=%s tower=%s by=%s",
+			now,
+			teamName,
+			to,
+			from,
+			tostring(windowLane or "-"),
+			tostring(strengthLane or "-"),
+			towerName,
+			record.by
+		)
+	)
+	-- A window on a lane not next to the switch's (top and bot, #614 decision) stays where it is.
+	if windowLane ~= nil and windowLane ~= to and not Push.LaneSwitchRules.IsNeighbour(windowLane, to) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-lane-skip why=not-neighbour lane=%s was=%s window=%s target=%s from=%s",
+				now,
+				teamName,
+				tostring(to),
+				tostring(windowLane),
+				tostring(adv.why),
+				towerName,
+				record.by
+			)
+		)
+	elseif windowLane ~= nil and windowLane ~= to then
+		adv.lane, adv.laneTarget, adv.baseFirstTarget = to, t3, nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-lane lane=%s why=switch was=%s window=%s target=%s from=%s",
+				now,
+				teamName,
+				tostring(to),
+				tostring(windowLane),
+				tostring(adv.why),
+				towerName,
+				record.by
+			)
+		)
+	end
+	if strength ~= nil and StrengthPush.FollowLaneSwitch ~= nil then
+		StrengthPush.FollowLaneSwitch(strength, team, now)
+	end
+end
+-- The tower holds' shared out / hold band and the creep skip while a bot is held out of a tower (PR #327, game 242;
+-- bots/lib/systems/tower_hold_rules.lua). bot._towerHoldBand: { tower, act, since, lastAt }, written by the no-creep hold
+-- and the hold after a step-out, so a bot passing from one to the other keeps its act.
+Push.TowerHoldRules = require(GetScriptDirectory() .. "/lib/systems/tower_hold_rules")
+-- This think's act at this tower ("out" | "hold"), the turn (TowerHoldRules.Band) and, when the act changed this
+-- think, how long the previous one lasted (nil: no change, or no previous act).
+function Push.TowerHoldBand(bot, tower, reach, dist)
+	local now = DotaTime()
+	local band = bot._towerHoldBand
+	if band ~= nil and (band.tower ~= tower or now - band.lastAt > Push.TowerHoldRules.HOLD_FRESH) then
+		band = nil
+	end
+	local act, turn = Push.TowerHoldRules.Band({
+		dist = dist,
+		reach = reach,
+		prev = band ~= nil and band.act or nil,
+		prevAge = band ~= nil and now - band.since or nil,
+	})
+	local changedAge = nil
+	if band == nil or band.act ~= act then
+		changedAge = band ~= nil and now - band.since or nil
+		band = { tower = tower, act = act, since = now }
+		bot._towerHoldBand = band
+	end
+	band.lastAt = now
+	return act, turn, changedAge
+end
+-- Too far from the tower for the no-creep hold (TowerHoldRules.TooFar, game 244 fix). held: this bot's out / hold band
+-- ran at this tower within TowerHoldRules.HOLD_FRESH (Push.TowerHoldBand). Returns tooFar, farBy.
+function Push.NoCreepHoldTooFar(bot, tower, reach, dist)
+	local band = bot._towerHoldBand
+	local held = band ~= nil
+		and band.tower == tower
+		and DotaTime() - (band.lastAt or -math.huge) <= Push.TowerHoldRules.HOLD_FRESH
+	return Push.TowerHoldRules.TooFar({ dist = dist, reach = reach, held = held })
+end
+-- The tower this bot is held out of on this lane (TowerHoldRules.HeldWhy: its own step-out, the team's, or a tower hold
+-- that ran in the last second), with why; nil once our wave is at that tower. Once per think per bot.
+function Push.HeldOutTower(bot, lane)
+	local now = DotaTime()
+	local cached = bot._heldOutTower
+	if cached ~= nil and cached.at == now and cached.lane == lane then
+		return cached.tower, cached.why
+	end
+	local own = bot._stepOutFrontHold
+	local ownOk = own ~= nil and own.lane == lane and Push.IsBuildingStanding(own.tower)
+	local group = Push.stepOutFrontByTeam[GetTeam()]
+	local groupOk = group ~= nil and group.lane == lane and Push.IsBuildingStanding(group.tower)
+	-- The team's step-out note yields to the fresh switch's go at that T3 (headless game 291 t=2550-2564:
+	-- `hit-unit-skip why=group-step-out` on Bloodseeker and Necrophos after Puck and Earthshaker stepped out on their HP).
+	if groupOk and Push.LaneSwitchGoHolds(bot, lane, group.tower, "group-step-out") then
+		groupOk = false
+	end
+	local band = bot._towerHoldBand
+	local bandOk = band ~= nil and Push.IsBuildingStanding(band.tower)
+	local why = Push.TowerHoldRules.HeldWhy({
+		ownSince = ownOk and now - own.at or nil,
+		groupSince = groupOk and now - group.at or nil,
+		groupTowerDist = groupOk and GetUnitToUnitDistance(bot, group.tower) or nil,
+		holdSince = bandOk and now - band.lastAt or nil,
+		holdSeconds = PushRules.FRONT_HOLD_SECONDS,
+		holdRange = PushRules.FRONT_HOLD_RANGE,
+	})
+	local tower = nil
+	if why == "step-out" then
+		tower = own.tower
+	elseif why == "group-step-out" then
+		tower = group.tower
+	elseif why == "tower-hold" then
+		tower = band.tower
+	end
+	if tower ~= nil then
+		local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+		if front ~= nil and Push.TowerHoldRules.WaveAtTower(GetUnitToLocationDistance(tower, front)) then
+			tower, why = nil, nil
+		end
+	end
+	bot._heldOutTower = { at = now, lane = lane, tower = tower, why = why }
+	return tower, why
+end
+-- The push's creep pick skips a creep under the tower this bot is held out of (TowerHoldRules.CreepUnderTower; #324
+-- item 14, game 242 t=763-764: Earthshaker and Shadow Demon walked from 856 to 597 of the Radiant mid T1 on
+-- `step=hit-unit` toward a melee creep next to it, 3 s after the team's step-out there). True: skip this unit.
+-- Line (once per 3s per bot): [SHy-PUSH] hit-unit-skip why=step-out|group-step-out|tower-hold tower= creep= creepDist=
+-- reach= dist= hp=
+function Push.StepOutCreepSkip(bot, lane, unit)
+	local tower, why = Push.HeldOutTower(bot, lane)
+	if tower == nil then
+		return false
+	end
+	local reach = TowerReach(bot, tower)
+	local creepDist = GetUnitToUnitDistance(unit, tower)
+	if not Push.TowerHoldRules.CreepUnderTower(creepDist, reach) then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._heldCreepSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._heldCreepSkipLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s hit-unit-skip why=%s tower=%s creep=%s creepDist=%d reach=%d dist=%d hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				why,
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				(string.gsub(unit:GetUnitName(), "npc_dota_", "")),
+				math.floor(creepDist),
+				math.floor(reach),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
+-- No walk back to the lane front right after a step-out or in a window at its target (#324, game 110 27:02-27:34, 17:16,
+-- 18:14; PushRules.FrontWalkHold). PushThink asks it only when its walk would run (2000+ from the front). No hero hit in
+-- 3s, else nil (the walk's own rule decides). Returns:
+--   "push"  this bot holds a finish on a tower of this lane within 2000 (FinishTower arms it with 2 of ours, so a pair
+--           in a window does not walk away from the tower it is finishing), or a window runs on this lane with 3+ of
+--           ours near and its target within 2000, or the team's fresh lane switch keeps this bot at its T3
+--           (Push.LaneSwitchGoHolds why=front-walk, headless game 291): no walk, the push goes on there;
+--   "held"  why=switch-walk act=walk: farther than 2000 from the fresh switch's T3, the bot walks to it, not to our
+--           lane front (headless game 299); act=gather: within 2000 with too few of ours there yet, it waits at the
+--           same spot out of the T3's reach instead of walking back to our lane front (PR #327 item 61, game 318);
+--   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
+--           step-out point, steps out of the tower's reach (Push.StepOutPick; out or hold by the band it shares with the
+--           no-creep hold, Push.TowerHoldBand), hits a lane creep outside the reach + HELD_TOWER_MARGIN, or stands; the
+--           tower falling, the wave coming back (front under 2000) or the seconds running out end it;
+--   nil     the walk runs.
+-- Line (on a change of why or act, at most once a second, else once per 3s per bot): [SHy-PUSH] front-hold
+-- why=finish|window|switch|switch-walk|step-out|group-step-out act=push|walk|gather|to-point|out|creep|hold lane= front=
+-- since= tower= towerDist=
+-- allies= hp= reach= others=<other heroes still at the hold's tower>|-;
+-- why=group-back act=walk lane= front= tower= towerDist= allies=<others still at the push> hp= (live game 188:
+-- the group fell back, this bot walks with it instead of back to the tower alone).
+function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
+	if bot:WasRecentlyDamagedByAnyHero(3) then
+		return nil
+	end
+	local now = DotaTime()
+	local botLoc = bot:GetLocation()
+	local windowOnLane, _, windowTarget = Push.AdvantageWindowOnLane(lane)
+	local own = bot._stepOutFrontHold
+	if own ~= nil and (own.lane ~= lane or not Push.IsBuildingStanding(own.tower)) then
+		own = nil
+	end
+	local group = Push.stepOutFrontByTeam[GetTeam()]
+	if group ~= nil and (group.lane ~= lane or not Push.IsBuildingStanding(group.tower)) then
+		group = nil
+	end
+	-- The team's fresh switch at its T3 on this lane (PushRules.FrontWalkHold switchGo; headless game 291): no walk to
+	-- our lane front, and the team's step-out note at that T3 does not hold this bot.
+	local switchRecord = Push.LaneSwitchRecord()
+	local switchTower = switchRecord ~= nil and switchRecord.lane == lane and switchRecord.target or nil
+	local switchGo = switchTower ~= nil and Push.LaneSwitchGoHolds(bot, lane, switchTower, "front-walk")
+	if switchGo and group ~= nil and group.tower == switchTower then
+		group = nil
+	end
+	local alliesNear = #(Fu.GetAlliesNearLoc(botLoc, 1600) or {})
+	local finishHold = bot._finishHold
+	local finishOn = finishHold ~= nil
+		and finishHold.lane == lane
+		and Push.IsBuildingStanding(finishHold.tower)
+		and GetUnitToUnitDistance(bot, finishHold.tower) <= PushRules.FRONT_HOLD_RANGE
+	-- Live game 188 31:47: the other heroes that stay with the push at the hold's tower (PushRules.FRONT_HOLD_GROUP_*).
+	local holdTower = windowOnLane and windowTarget or nil
+	if holdTower == nil and own ~= nil then
+		holdTower = own.tower
+	elseif holdTower == nil and switchGo then
+		holdTower = switchTower
+	elseif holdTower == nil and group ~= nil then
+		holdTower = group.tower
+	end
+	local othersNear = nil
+	if holdTower ~= nil and Push.IsBuildingStanding(holdTower) then
+		othersNear = 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(holdTower:GetLocation(), PushRules.FRONT_HOLD_RANGE) or {}) do
+			if
+				ally ~= bot
+				and (
+					GetUnitToUnitDistance(ally, bot) <= PushRules.FRONT_HOLD_GROUP_RADIUS
+					or GetUnitToUnitDistance(ally, holdTower) <= PushRules.FRONT_HOLD_GROUP_RADIUS
+				)
+			then
+				othersNear = othersNear + 1
+			end
+		end
+	end
+	local why = PushRules.FrontWalkHold({
+		othersNear = othersNear,
+		finish = finishOn,
+		window = windowOnLane,
+		windowTargetDist = windowTarget ~= nil and GetUnitToUnitDistance(bot, windowTarget) or nil,
+		alliesNear = alliesNear,
+		ownSince = own ~= nil and now - own.at or nil,
+		groupSince = group ~= nil and now - group.at or nil,
+		groupTowerDist = group ~= nil and GetUnitToUnitDistance(bot, group.tower) or nil,
+		switchGo = switchGo,
+		switchTargetDist = switchGo and GetUnitToUnitDistance(bot, switchTower) or nil,
+	})
+	if why == nil then
+		return nil
+	end
+	if why == "group-back" then
+		-- The group fell back to wait for our wave: this bot follows (the walk to our lane front runs).
+		local log = bot._frontHoldLog
+		if (log == nil or log.why ~= why or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
+			bot._frontHoldLog = { at = now, why = why }
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s front-hold why=group-back act=walk lane=%s front=%d tower=%s towerDist=%d allies=%d hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					tostring(lane),
+					math.floor(distanceToFront),
+					(string.gsub(holdTower:GetUnitName(), "npc_dota_", "")),
+					math.floor(GetUnitToUnitDistance(bot, holdTower)),
+					othersNear or -1,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return nil
+	end
+	local result, act, tower, since = "push", "push", windowTarget, nil
+	if why == "finish" then
+		tower = finishHold.tower
+	elseif why == "switch" then
+		tower = switchTower
+	elseif why == "switch-walk" then
+		-- The walk to the switch's T3 (headless game 299): the spot the switch itself walks to, out of its reach + 200
+		-- toward our fountain; within FRONT_HOLD_RANGE the push takes it ("switch"). Within that range with too few of
+		-- ours there yet (PR #327 item 61, headless game 318: "group-back" there walked them to our lane front), the bot
+		-- waits at the same spot for the rest: act=gather.
+		result, act, tower = "held", "walk", switchTower
+		if GetUnitToUnitDistance(bot, switchTower) <= PushRules.FRONT_HOLD_RANGE then
+			act = "gather"
+		end
+		-- The spot is now stood on, so its reach is floored at the tier's attack range from game_values.lua (Tower[3]
+		-- AttackRange 700): an unseen T3 read reach=368 in headless game 318, which would put the spot inside its range.
+		local spotReach = TowerReach(bot, switchTower)
+		local values = Push.WindowGameValues()
+		local tier = tonumber(string.match(switchTower:GetUnitName(), "_tower(%d)"))
+		local towerValues = values and values.Tower ~= nil and tier ~= nil and values.Tower[tier] or nil
+		if towerValues ~= nil and towerValues.AttackRange ~= nil then
+			spotReach =
+				math.max(spotReach, towerValues.AttackRange + switchTower:GetBoundingRadius() + bot:GetBoundingRadius())
+		end
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(
+				switchTower:GetLocation(),
+				spotReach + PushRules.STEP_OUT_PAST_REACH
+			)
+		)
+	elseif why ~= "window" then
+		result = "held"
+		local note = why == "step-out" and own or group
+		tower, since = note.tower, now - note.at
+		local reach = TowerReach(bot, tower)
+		local towerDist = GetUnitToUnitDistance(bot, tower)
+		local point = why == "step-out" and Vector(own.x, own.y, botLoc.z) or nil
+		if point ~= nil and GetUnitToLocationDistance(bot, point) > 150 then
+			act = "to-point"
+			bot:Action_MoveToLocation(point)
+		elseif Push.TowerHoldBand(bot, tower, reach, towerDist) == "out" then
+			-- Out or hold by the band shared with the no-creep hold (game 242 fix, Push.TowerHoldBand).
+			act = "out"
+			local outTo = reach + Push.TowerHoldRules.BAND_TO
+			local x, y = Push.StepOutPick(bot, tower, outTo, lane)
+			if x ~= nil then
+				bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
+			else
+				bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), outTo))
+			end
+		else
+			-- A creep outside the reach + HELD_TOWER_MARGIN, as the push's creep pick (Push.StepOutCreepSkip).
+			local creepTarget = nil
+			for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 100, 1600), true) or {}) do
+				if
+					Fu.IsValid(creep)
+					and Fu.CanBeAttacked(creep)
+					and not Push.TowerHoldRules.CreepUnderTower(GetUnitToUnitDistance(creep, tower), reach)
+				then
+					creepTarget = creep
+					break
+				end
+			end
+			if creepTarget ~= nil then
+				act = "creep"
+				bot:Action_AttackUnit(creepTarget, true)
+			else
+				act = "hold"
+				bot:Action_MoveToLocation(botLoc)
+			end
+		end
+	end
+	local log = bot._frontHoldLog
+	-- A change of act prints too, at most once a second (game 242 fix: the act after a step-out is read on the next line).
+	-- A change of why the same (PR #327 item 61: "window" and "switch-walk" may alternate as the others arrive).
+	if
+		(log == nil or ((log.why ~= why or log.act ~= act) and now >= log.at + 1) or now >= log.at + 3)
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._frontHoldLog = { at = now, why = why, act = act }
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f reach=%d others=%s",
+				now,
+				ShortHeroName(bot),
+				why,
+				act,
+				tostring(lane),
+				math.floor(distanceToFront),
+				since ~= nil and string.format("%.1f", since) or "-",
+				tower ~= nil and (string.gsub(tower:GetUnitName(), "npc_dota_", "")) or "-",
+				tower ~= nil and math.floor(GetUnitToUnitDistance(bot, tower)) or -1,
+				alliesNear,
+				Fu.GetHP(bot),
+				tower ~= nil and math.floor(TowerReach(bot, tower)) or -1,
+				othersNear ~= nil and tostring(othersNear) or "-"
+			)
+		)
+	end
+	return result
+end
 -- Hit the push's T4 directly while no enemy hero is near and it is within the bot's attack range + 300
 -- (PushRules.T4DirectHit; #12 items 86 / 93, game 102 t=1803-1812 and t=1745: at the T4 with no enemy alive the steps
 -- went hit-unit, approach-target, tower-step-out and gather-act in turn, `[SHy-STUCK] path=1292 moved=121`). The T4 is
@@ -9761,8 +12067,14 @@ end
 function Push.T4DirectHitThink(bot, lane)
 	local lock = (targetLocks[bot:GetPlayerID()] or {})[lane]
 	local t4 = lock ~= nil and lock.target or nil
-	if not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName())) then
-		t4 = Push.WindowT4(lane)
+	-- Not the lock's T4 when #615's T4 rule refuses it (Push.PickT4Refused; game 335 t=2891: three t4-direct-hit
+	-- why=target from a t4-only pick); the window's own T4 keeps its gate.
+	local windowT4 = Push.WindowT4(lane)
+	if
+		not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName()))
+		or Push.PickT4Refused(t4, bot, windowT4)
+	then
+		t4 = windowT4
 	end
 	-- A low T4 in reach (PushRules.LowInReach, game 106 fix A.2: Dire's T4 at 409 HP stood 34:00-37:21 with Sniper 346
 	-- from it): the lock's or window's T4, else the nearest enemy tower when it is a T4; then no window or ally needed.
@@ -11472,6 +13784,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		summonKill = summonKill,
 		summonOnMe = summonOnMe,
 		summonLatched = summon ~= nil and latchUnit == summon,
+		switchGo = where == "front" and Push.GatherSwitchGo(bot),
 	})
 	-- A summon hit or step away (PushRules.GatherAct summon): the summon is the target, and the line names it.
 	if why == "summon" then
@@ -11492,8 +13805,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	-- At our own base with no creep to hit (PushRules.GatherAct atOwnBase, #87 item 222): no wait, its spot, its block
 	-- or its block-hold; the push's own step runs. Line (5s per bot): [SHy-PUSH] gather-act-skip why=own-base.
-	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug.
-	if why == "own-base-step" or why == "shrug" then
+	-- The same for one or two creeps on a healthy pusher (PushRules.GatherShrugs, #87 item 95): why=shrug; and at the
+	-- team's fresh switch T3 (Push.GatherSwitchGo, headless game 291): why=switch.
+	if why == "own-base-step" or why == "shrug" or why == "switch" then
 		bot._gatherSpotHold = nil
 		bot._gatherSpotBlockUntil = nil
 		bot._gatherWaitState = nil
@@ -11505,7 +13819,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 					"[SHy-PUSH] t=%.0f %s gather-act-skip why=%s where=%s attackers=%d toDie=%.1f hp=%.2f waited=%.1f spot=%s",
 					now,
 					ShortHeroName(bot),
-					why == "shrug" and why or "own-base",
+					(why == "shrug" or why == "switch") and why or "own-base",
 					where,
 					attackers,
 					math.min(toDie, 99),
@@ -12059,7 +14373,7 @@ function Push.RoshanFirstState(bot)
 		baseOpen = baseOpen,
 		roshAlive = Fu.IsRoshanAlive(),
 		ourAegis = gameState.hasAegis == true,
-		advantage = adv.desire ~= nil and not gameState.isLaningPhase,
+		advantage = adv.desire ~= nil and not adv.holdDropped and not gameState.isLaningPhase,
 		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
 		ahead = ahead,
 		pressureLanes = pressure,
