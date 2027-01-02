@@ -22,7 +22,9 @@ HornRules.ENEMY_RADIUS = 1200 -- more enemy heroes than ours this close to the d
 HornRules.PICKUP_RANGE = 4500 -- the claimer walks at most this far, like a Roshan drop (Item.RoshanDropDesire)
 HornRules.PICKUP_DESIRE = 0.97 -- team roam's desire for the walk, the Roshan drop's value
 HornRules.PICKUP_TRIES = 6 -- pick-up orders within reach (one per 0.5 s) before the horn is left alone
-HornRules.PICKUP_TIMEOUT = 60 -- seconds one claim may last before the horn is left alone
+HornRules.PICKUP_TIMEOUT = 60 -- seconds the claimer may walk to one horn in team roam (time in other modes not counted)
+HornRules.GONE_AFTER = 2 -- seconds unseen, with its spot in vision or an ally on it, before a ground horn is gone
+HornRules.GONE_ALLY_DIST = 300
 HornRules.IGNORE_FOR = 60 -- seconds a horn that could not be picked up is left alone
 
 -- Use.
@@ -74,6 +76,21 @@ function HornRules.Claimer(bots, humanDist, waited, enemies, allies)
 		return nil, "far", best.dist
 	end
 	return best.id, nil, best.dist
+end
+
+-- Pure: is a horn that the last scan did not list gone? Only when its spot is in our vision (or an ally stands on it)
+-- and it has been unseen GONE_AFTER seconds. A horn out of sight stays a pickup target (game 425: it lay unseen at
+-- the Tormentor's spot from t=3182 to past t=5064).
+function HornRules.GroundGone(unseenSecs, spotVisible, allyDist)
+	if (unseenSecs or 0) < HornRules.GONE_AFTER then
+		return false
+	end
+	return spotVisible == true or (allyDist or math.huge) <= HornRules.GONE_ALLY_DIST
+end
+
+-- Pure: has the claimer walked to this horn in team roam for too long?
+function HornRules.WalkedTooLong(walkedSecs)
+	return (walkedSecs or 0) > HornRules.PICKUP_TIMEOUT
 end
 
 -- Pure: the lane a group push runs in: the lane with the most of ours in a push mode there, when it has PUSH_MIN or

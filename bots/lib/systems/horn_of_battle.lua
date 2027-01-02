@@ -10,7 +10,9 @@
 --      mode_team_roam_generic.lua: PickupDesire in its desire, TryPickup in its think). A human within 1200 of the drop
 --      gets 5 s first; nobody goes while more enemy heroes than ours are within 1200 of it.
 --      [SHy-ITEM] horn-pickup hero= slot= dist= waited=; horn-pickup-skip why=bag-full|enemies|human-wait|far|failed|
---      timeout (10 s per reason). A failed or timed-out round leaves the horn 60 s, the second one for the game.
+--      timeout (10 s per reason). A failed round (6 pick-up orders in reach) or a timed-out one (60 s of walking to it
+--      in team roam) leaves the horn 60 s, the second one until the next kill. A horn out of sight stays a target
+--      until its spot is seen without it or an ally picks one up (headless 420-425 fix).
 --   3. Use (the holder, slot 0-8, ready, not channelling): push (3+ of ours in a push mode in one lane), else defend
 --      (2+ enemy heroes within 1600 of our T2, T3, barracks or Ancient), else deadline (90 s after it was first seen in
 --      the bot's inventory). [SHy-ITEM] horn-cast why= name= slot= held= lane= try= fully= cd= used=yes|no, read 1 s
@@ -36,12 +38,14 @@ end
 
 -- Team state (one script state per team, docs/BOT_API_RUNTIME.md).
 local scanAt = -999
-local ground = {} -- GroundKey -> { name, item, location, firstAt, lastAt, logged, owner }
+-- GroundKey -> { name, item, location, firstAt, lastAt, logged, owner, walked, walkAt, failRounds, ignoreUntil }.
+-- A horn out of sight stays here (the list only shows items in vision: game 425, t=3177-4192, the horn lay unseen at
+-- the Tormentor's spot) until a scan sees the spot without it or an ally picks one up. The pickup state lives on the
+-- entry and is reset when the team's Tormentor kill time rises, so one horn's give-up never carries over to the next
+-- horn at the same spot (game 424 t=4939: the second horn timed out on first sight).
+local ground = {}
 local heldLogged = {} -- "<hero>|<item>" -> true while held
 local claim = nil -- { key, unit, startDist, tries, tryAt, logged }
-local claimSince = {} -- GroundKey -> when a bot first claimed it (the timeout counts from there, whoever claims)
-local failRounds = {} -- GroundKey -> failed or timed-out pickup rounds
-local ignoreUntil = {} -- GroundKey -> time
 local skipLogAt = {} -- why -> time
 local killSeen = nil
 local windowUntil, windowHorn = nil, false
@@ -157,7 +161,7 @@ end
 local function UpdateClaim(now, members)
 	local pick = nil
 	for key, entry in pairs(ground) do
-		if now >= (ignoreUntil[key] or -999) and (pick == nil or entry.firstAt < pick.entry.firstAt) then
+		if now >= (entry.ignoreUntil or -999) and (pick == nil or entry.firstAt < pick.entry.firstAt) then
 			pick = { key = key, entry = entry }
 		end
 	end
@@ -205,25 +209,26 @@ local function UpdateClaim(now, members)
 		return
 	end
 	local unit = byId[winnerId]
-	claimSince[pick.key] = claimSince[pick.key] or now
-	if now - claimSince[pick.key] > HornRules.PICKUP_TIMEOUT then
-		Horn.FailRound(pick.key, "timeout", unit, entry.name, now)
-		return
-	end
 	if claim ~= nil and claim.key == pick.key and claim.unit == unit then
 		return
 	end
 	claim = { key = pick.key, unit = unit, startDist = winnerDist or 0, tries = 0, tryAt = -999 }
 end
 
--- A pickup round that failed (the pick-up orders did nothing, or the claim outlasted PICKUP_TIMEOUT): the horn is left
--- for IGNORE_FOR, and for the rest of the game after the second such round.
+-- A pickup round that failed (the pick-up orders did nothing, or the claimer walked to it in team roam for more than
+-- PICKUP_TIMEOUT seconds without getting there): this horn is left for IGNORE_FOR, and after its second such round
+-- until the team's next Tormentor kill. Time the claimer spent in another mode does not count (game 425: Tiny's
+-- outpost mode bid 1.50 over the pickup's 0.97).
 function Horn.FailRound(key, why, unit, name, now)
-	failRounds[key] = (failRounds[key] or 0) + 1
-	claimSince[key] = nil
+	local entry = ground[key]
 	claim = nil
-	local givenUp = failRounds[key] >= 2
-	ignoreUntil[key] = givenUp and math.huge or now + HornRules.IGNORE_FOR
+	if entry == nil then
+		return
+	end
+	entry.failRounds = (entry.failRounds or 0) + 1
+	entry.walked, entry.walkAt = 0, nil
+	local givenUp = entry.failRounds >= 2
+	entry.ignoreUntil = givenUp and math.huge or now + HornRules.IGNORE_FOR
 	SkipLog(
 		why,
 		now,
@@ -232,9 +237,16 @@ function Horn.FailRound(key, why, unit, name, now)
 		HeroName(unit),
 		why,
 		ShortItem(name),
-		failRounds[key],
-		givenUp and "game" or tostring(HornRules.IGNORE_FOR)
+		entry.failRounds,
+		givenUp and "until-next-kill" or tostring(HornRules.IGNORE_FOR)
 	)
+end
+
+function Horn.ForgetGround(key)
+	ground[key] = nil
+	if claim ~= nil and claim.key == key then
+		claim = nil
+	end
 end
 
 -- The team check, once a second (the first ally whose item think runs in that second does it).
@@ -256,6 +268,12 @@ local function TeamTick()
 		killSeen = killTime
 		-- A horn seen in the 30 s before the kill time rose (the rise can come late) counts for this window.
 		windowUntil, windowHorn = now + 60, now - lastHornAt <= 30
+		-- A new kill: every horn on the ground gets a fresh pickup state (game 424: the second horn of the game).
+		-- The entry may be the same spot's old horn, unseen since: it is logged again and the human wait starts over.
+		for _, entry in pairs(ground) do
+			entry.failRounds, entry.ignoreUntil, entry.walked, entry.walkAt = 0, nil, 0, nil
+			entry.logged, entry.firstAt = false, now
+		end
 	end
 	local moving = AnyMoving(members)
 	-- Ground.
@@ -304,11 +322,18 @@ local function TeamTick()
 			end
 		end
 	end
+	-- A horn out of sight stays a pickup target; it is forgotten once its spot is in our vision (or an ally stands on
+	-- it) and the list does not show it.
 	for key, entry in pairs(ground) do
-		if not seenKeys[key] and now - entry.lastAt > 5 then
-			ground[key] = nil
-			if claim ~= nil and claim.key == key then
-				claim = nil
+		if not seenKeys[key] then
+			local allyDist = math.huge
+			for _, member in ipairs(members) do
+				if member:IsAlive() then
+					allyDist = math.min(allyDist, GetUnitToLocationDistance(member, entry.location))
+				end
+			end
+			if HornRules.GroundGone(now - entry.lastAt, IsLocationVisible(entry.location), allyDist) then
+				Horn.ForgetGround(key)
 			end
 		end
 	end
@@ -323,6 +348,12 @@ local function TeamTick()
 				lastHornAt, windowHorn = now, true
 				if not heldLogged[key] then
 					heldLogged[key] = true
+					-- An ally picked one up: the ground horn of that name is taken.
+					for groundKey, entry in pairs(ground) do
+						if entry.name == hornName and not seenKeys[groundKey] then
+							Horn.ForgetGround(groundKey)
+						end
+					end
 					pcall(
 						print,
 						string.format(
@@ -369,16 +400,13 @@ local function TeamTick()
 	UpdateClaim(now, members)
 end
 
--- Team roam's desire: this bot holds the claim on a horn that is still on the ground.
+-- Team roam's desire: this bot holds the claim on a horn on the ground, seen or last seen there.
 local function PickupDesire(bot)
 	if claim == nil or claim.unit ~= bot or not bot:IsAlive() then
 		return 0
 	end
 	local entry = ground[claim.key]
-	if entry == nil or entry.item == nil or entry.item:IsNull() or DotaTime() - entry.lastAt > 1.5 then
-		return 0
-	end
-	if GetUnitToLocationDistance(bot, entry.location) > HornRules.PICKUP_RANGE then
+	if entry == nil or GetUnitToLocationDistance(bot, entry.location) > HornRules.PICKUP_RANGE then
 		return 0
 	end
 	return HornRules.PICKUP_DESIRE
@@ -390,17 +418,40 @@ local function TryPickup(bot)
 		return false
 	end
 	local now = DotaTime()
-	local entry = ground[claim.key]
+	local key = claim.key
+	local entry = ground[key]
+	-- The walk's time counts only while team roam carries it (think to think, at most 0.5 s apart).
+	if entry.walkAt ~= nil and now - entry.walkAt <= 0.5 then
+		entry.walked = (entry.walked or 0) + (now - entry.walkAt)
+	end
+	entry.walkAt = now
+	if HornRules.WalkedTooLong(entry.walked) then
+		Horn.FailRound(key, "timeout", bot, entry.name, now)
+		return false
+	end
 	local dist = GetUnitToLocationDistance(bot, entry.location)
 	if dist > 120 then
 		bot:Action_MoveToLocation(entry.location)
 		return true
 	end
+	-- At the spot: the horn is in the list now, or it is gone.
+	local here = nil
+	for _, drop in ipairs(ForeignItems().DropList() or {}) do
+		if drop.name == entry.name and Fu().GetDistance(drop.location, entry.location) <= 300 then
+			here = drop
+			break
+		end
+	end
+	if here == nil then
+		Horn.ForgetGround(key)
+		return false
+	end
+	entry.item, entry.location, entry.lastAt = here.item, here.location, now
 	if now >= claim.tryAt + 0.5 then
 		claim.tryAt = now
 		claim.tries = claim.tries + 1
 		if claim.tries > HornRules.PICKUP_TRIES then
-			Horn.FailRound(claim.key, "failed", bot, entry.name, now)
+			Horn.FailRound(key, "failed", bot, entry.name, now)
 			return false
 		end
 	end

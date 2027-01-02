@@ -254,3 +254,78 @@ T.test("horn: three backpack casts that did not take move the horn to a main slo
 	T.eq(dropped, horn, "the horn is put down to be picked up into a main slot")
 	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
 end)
+
+-- Headless 420-425 fix (goodnight 2027-01-02): a horn out of sight stays a target, and each horn has its own pickup
+-- state.
+T.test("horn: gone only when its spot is seen without it", function()
+	local R = load()
+	T.eq(R.GroundGone(1, true, 0), false, "unseen 1 s: not yet")
+	T.eq(R.GroundGone(100, false, 5000), false, "out of sight: still there")
+	T.eq(R.GroundGone(3, true, 5000), true, "the spot is in vision and it is not listed")
+	T.eq(R.GroundGone(3, false, 200), true, "an ally stands on the spot")
+	T.eq(R.WalkedTooLong(R.PICKUP_TIMEOUT), false, "60 s of walking: not yet")
+	T.eq(R.WalkedTooLong(R.PICKUP_TIMEOUT + 1), true, "more than 60 s")
+	T.eq(R.WalkedTooLong(nil), false, "never walked")
+end)
+
+T.test("horn: a horn out of sight stays the claimer's target; time in other modes does not count", function()
+	local bot, Horn = hornSetup()
+	dropHorn()
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0.97, "claimed")
+	-- Everyone walks off (game 425: Tiny was held by a 1.50 outpost desire), the horn leaves the list.
+	for i, member in ipairs(T.stub.teams[bot._team]) do
+		member._loc = T.stub.Vector(-1000 - (6 - i) * 100, -4950, 0)
+	end
+	GetDroppedItemList = function()
+		return {}
+	end
+	IsLocationVisible = function()
+		return false
+	end
+	T.stub.time = 700
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0.97, "100 s unseen: still the target")
+	local moved = nil
+	bot.Action_MoveToLocation = function(_, location)
+		moved = location
+	end
+	T.eq(Horn.TryPickup(bot), true, "a walk order")
+	T.ok(moved ~= nil and math.abs(moved.x + 4850) < 1, "towards the horn's last spot")
+	T.stub.time = 800
+	Horn.TeamTick()
+	T.eq(Horn.TryPickup(bot), true, "100 s in another mode did not time the claim out")
+	T.eq(printedWith("why=timeout"), nil, "no timeout")
+	-- The spot comes into vision without the horn: it is gone.
+	IsLocationVisible = function()
+		return true
+	end
+	T.stub.time = 803
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0, "forgotten once the spot is seen empty")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
+
+T.test("horn: the next kill's horn gets a fresh pickup state", function()
+	local bot, Horn = hornSetup()
+	dropHorn()
+	Horn.TeamTick()
+	local key = require(GetScriptDirectory() .. "/lib/systems/horn_rules").GroundKey(
+		"item_horn_of_battle_greater",
+		-4850,
+		-4950
+	)
+	Horn.FailRound(key, "failed", bot, "item_horn_of_battle_greater", 600)
+	Horn.FailRound(key, "timeout", bot, "item_horn_of_battle_greater", 600)
+	T.ok(printedWith("left=until-next-kill"), "given up after two rounds")
+	T.stub.time = 650
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0, "left alone")
+	-- Game 424 t=4939: the next Tormentor kill drops a horn at the same spot.
+	T.stub.teams[bot._team][3].tormentor_kill_time = 700
+	T.stub.time = 700
+	Horn.TeamTick()
+	T.eq(Horn.PickupDesire(bot), 0.97, "the new horn is claimed")
+	T.eq(countPrinted("horn-seen where=ground"), 2, "and logged as a new sighting")
+	T.eq(printedWith("[SHy-ERROR]"), nil, "no error")
+end)
