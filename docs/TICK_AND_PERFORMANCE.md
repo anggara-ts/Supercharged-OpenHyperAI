@@ -1,7 +1,7 @@
 # A server tick, the calls into our scripts, and what we know about FPS
 
 Two parts. Part 1 is a reference: the order in which the engine calls our functions on one tick, what each one gives
-back, and what happens after they return. Part 2 is the state of the performance work on issue #543 on 2027-01-01:
+back, and what happens after they return. Part 2 is the state of the performance work on issue #543 on 2027-01-02:
 what was measured, what was changed, what was ruled out and what is open.
 
 - The proof for part 1 is section 3 of `docs/frame_tick_report_game244.html` ("How the engine runs the bots every
@@ -187,7 +187,7 @@ engine          prints "Script function ... took" if it was over 2 ms, then the 
 - The five bots of a team share one script state: every module loaded with `require` (all of `bots/lib`) is team
   memory. The other team has its own copy.
 
-## Part 2: what we know about FPS (issue #543, on 2027-01-01)
+## Part 2: what we know about FPS (issue #543, on 2027-01-02)
 
 ### Words and meters
 
@@ -318,14 +318,21 @@ Raw frames of game 335 (lobby, nine bots, 60 minutes; a frame with more than 13.
   engine's "Script function ... took" warnings name `GetDesire`, `ItemUsageThink` and the mode thinks alike.
 - **It is one longer tick, not the level and not the fall.** One tick in about 4.5 s is 4 to 10 ms longer. In the
   capture the worst frame of such a second is 2 ms longer than in other seconds early and 4 to 5 ms longer late (45
-  to 47 against 41 to 42 ms). On the mean it is about 0.06 ms a tick.
+  to 47 against 41 to 42 ms). On the mean the long step is about 0.06 ms a tick in these games (the leak games
+  below read 0.04 per team). All the ticks in which a collection frees memory cost more together, 0.14 ms a tick per
+  team ("What a dear tick holds").
 - **The memory**: 8.5 to 9.8 MB per team when the scripts load. A minute later it is 28 to 29 MB in the lobby game,
   30 s before the horn with no creep on the map (20 to 36 MB at the same age in the headless games). So most of it
   is our own tables. During a game the readings swing between about 20 and 55 MB (the highest about twice the
   lowest: Lua's stock pacing, a new cycle when the memory has doubled). The lowest reading rises by 8 to 9.5 MB per
   team in an hour.
 - **Why the collector's work does not grow on the mean**: with that pacing the work per second follows how much we
-  allocate (about 0.6 MB per bot per second in game 244), not how large the heap is.
+  allocate, not how large the heap is. The timed calls of a bot end 0.3 to 0.6 MB a second higher than they started
+  (`kb/s=` of `[SHy-PERFSUM]`; 0.6 in game 244), 2.5 to 2.6 MB a second for a team, and 0.1 MB a second more
+  appears between our calls (games 403, 407, 414, 415 and 417 to 419, to minute 48).
+- **It cannot be switched off for a game** (maintainer's question, 2027-01-02). At that rate a team would pile up
+  about 8 GB in 50 minutes. Switching it off for a fight and catching up in a calm moment is the script-run
+  collector of "The Lua collector's settings" below.
 - **The growth is a leak in the bot API**: `GetIncomingTrackingProjectiles()` keeps about 320 bytes per projectile
   it returns, and no collection frees them (another user's issue, ValveSoftware/Dota2-Gameplay#38539;
   `docs/BOT_API_RUNTIME.md`). Checked on 2026-12-31 in four headless games: a test-only override answered one team
@@ -382,8 +389,10 @@ The desires (game 335), each asked 3.2 times a second per bot:
 
 - The top lane is probably not slower than mid and bot. The three files of each mode are the same wrapper around one
   function, the lanes share cached work, and the engine asks top first. Unmeasured.
-- `team_roam` and `retreat` are rule chains of over 800 lines each with no inner timing. Reading them does not say
-  which rule costs the time.
+- `team_roam`, `retreat`, `defend` and `push` are long rule chains; since PR #683 their desires are cut into
+  named steps (`Perf.Step`, `[SHy-PERFALL] kind=detail`). Game 343: `roam.specialUnits`
+  (`SpecialUnits.GetDesire`) is 0.164 of team roam's 0.284 ms a tick; `retreat.read` 0.080 of 0.250;
+  `defend.building` and `defend.threat` 0.193 of 0.351; `push.start` and `push.after` 0.110 of 0.210.
 - `outpost` cannot be dropped although the mode cannot capture: the file also carries the hero holds, the Chain Frost
   spread, Tinker's heal and the roaming.
 
@@ -430,6 +439,116 @@ Lobby game 343 (2026-12-31, 76 minutes, 9 bots and the maintainer), recordings a
 
 Three minutes of one game. What it settles: our Lua is 3 to 4 ms of a tick frame of 23 to 27 ms, the server and the
 client's own per-tick work are bigger, and the part that grows with game time is the server's.
+
+### What a dear tick holds
+
+The per-tick probe (`[SHy-PERFTICK]`, `tools/perf-ticks.js`, `docs/MEASURING_PERFORMANCE.md`) in the headless
+all-bot games of 2027-01-01 and 2027-01-02 with game 356's heroes (24 teams on the engine's own collector settings,
+four builds; 18 of them are the stock teams of games 396 to 407 and 414 to 419), first 2900 game seconds, per team.
+Headless only: no lobby capture is joined with the per-tick line yet, so what a dear tick of the script does to a
+frame is not measured.
+
+- **The spread.** A team's timed script is 2.2 to 2.7 ms a tick on the mean with a standard deviation of 1.6 to
+  1.9 ms; 11 to 18% of the ticks are 4 ms or more and 0.9 to 1.9% are 8 ms or more. Most of that range is the
+  build: one build read 1.5 to 1.9% at 8 ms and more where the next two read 0.9 to 1.1%, so compare inside one
+  build.
+- **Desire rounds are the lumps.** A bot's modes are asked for a desire about 3.2 times a second, so a team has 16
+  to 18 rounds a second, and they fall on ticks independently of each other (the counts match a binomial of five
+  bots). A tick with 0 / 1 / 2 / 3 rounds costs about 1.4 / 3.2 / 4.8 / 6.5 ms. The number of rounds explains 34 to
+  57% of the tick-to-tick variance.
+- **Heavy item thinks are not.** They explain 2 to 5% of it, and the bots do not run them on the same tick.
+- **A collection makes a tick dear.** About 8% of the ticks carry one (a timed call freed memory), and they are 60
+  to 79% of the ticks at 8 ms and more. At the same number of rounds a tick without / with a collection costs 1.3
+  / 2.0, 3.1 / 5.8, 4.5 / 9.3 and 6.2 / 11.8 ms (0 to 3 rounds; 47,712 sampled ticks). On the mean that is 0.14 ms a
+  tick per team.
+  - The mark is "a timed call of the tick ended with less memory": the freeing steps of a cycle. The marking steps
+    before them are not in it.
+  - What a collection adds grows with the rounds of the tick (0.7, 2.7, 4.8 and 5.6 ms): the collector works in
+    step with what a tick allocates, and a desire round allocates.
+  - About half of the dear collection ticks, at least, are not the one long step of a cycle. A team has 575 to 683
+    collection ticks at 8 ms and more in those 2900 s and 298 to 339 cycles (one in 8.6 to 9.7 s; four stock teams
+    of games 403, 407, 415 and 418, counted as runs of seconds in which calls freed memory): a freeing step that
+    meets desire rounds is dear too.
+- **The two teams are dear on different ticks**: correlation 0.03 to 0.08 between their ticks.
+
+### The Lua collector's settings: tested, none taken
+
+A test switch (PR #700, closed without merge; branch `chore/issue-543-gc-settings-switch`: a module that reads
+`Customize.Gc_Settings` in an exported copy) set the collector's pause and step multiplier per team. What the games
+showed (`[SHy-GC]`, games 390 to 392 for the first two points):
+
+- The bot VM accepts `collectgarbage("setpause", n)` and `collectgarbage("setstepmul", n)`; the engine's own values
+  are 200 and 200 (Lua's defaults); a value set stays for the whole game.
+- Each team has its own collector, so one game holds a stock team and a changed one. That is the way to compare a
+  setting: changed against stock in the same games, then the sides swapped, three games each (the A/B harness
+  cannot: its arms share one collector, and two builds differ by more than the effect).
+
+Eighteen headless games (games 396 to 407 on test/next `9804bcf`, 414 to 419 on `18f4422`; 81,004 ticks a team and
+game; the far end from the tick samples of the whole games). Each cell: the changed team against the stock team of the same games, both runs together.
+
+| Setting | Ticks at 8 ms and more | Ticks at 4 ms and more | Mean a tick | Ticks at 15 ms and more | Dearest tick in a thousand | Memory peak |
+|---|---|---|---|---|---|---|
+| Step multiplier 120 (less work per step) | 7% fewer | 8% more | +0.03 ms | as stock (0.05 to 0.12% against 0.01 to 0.09%) | 13.4 to 15.6 ms against 12.2 to 14.8 | 51 to 56 MB against 48 to 52 |
+| Pause 400 (fewer cycles) | 26% fewer | 7% fewer | -0.05 ms | three to four times as many (0.12 to 0.18% against 0.03 to 0.06%) | 15.5 to 17.8 ms against 12.6 to 14.3 | 85 to 96 MB against 48 to 52 |
+| Pause 150 (more cycles) | 15% more | 6% more | +0.03 ms | as stock (0.03 to 0.11% against 0.03 to 0.09%) | 12.7 to 16.1 ms against 13.1 to 14.7 | 37 to 40 MB against 46 to 52 |
+
+- **Less work per step** spreads a cycle over half again as many ticks (13% of them instead of 8%), each a little
+  cheaper. The dear ticks stay: a step still lands on ticks with desire rounds.
+- **Fewer cycles** means fewer dear ticks and worse worst ones. The one step of a cycle that cannot be split grows
+  when a lot has piled up since the last cycle: the dearest collection tick in a hundred is 17.8 to 19.2 ms against
+  13.7 to 14.2 ms. A stutter is a long frame, so this is not a gain.
+- The pause does what it says to the cycles: 126 and 134 in 2900 s at pause 400, 298 to 339 on the engine's own
+  settings, 488 and 546 at pause 150 (one team each of games 403, 407, 415 and 418 against the stock team beside it).
+- **More cycles** costs more dear ticks and does not trim the worst: the dearest collection tick in a hundred is
+  13.4 to 13.6 ms against 13.8. The long step has a floor that the pacing does not move: what stays alive.
+- No setting makes the ticks more even, and the engine's own 200 / 200 is not worse than any of them on the ticks
+  that make a stutter.
+
+What is left, and what each can buy:
+
+- **Less garbage: fewer cycles, not a shorter long step.** A cycle starts when the memory has doubled, so half the
+  garbage is half the cycles. Ticks with a collection are 60 to 79% of the ticks at 8 ms and more, so that would
+  remove about a third of those at most, and about 0.07 ms a tick per team. Unlike pause 400 it does not pay with a
+  longer step, because no more piles up per cycle. Where the garbage is made is known by entry point, not yet by
+  cause ("Which code allocates" below).
+- **Less that stays alive: a shorter long step.** The step's floor follows the live tables, as the leak table above
+  says (about 4 ms with an empty projectile answer, 11 ms with the real call, late in a game). What else stays
+  alive (28 MB a minute after the scripts load) is not measured.
+- **The script running the collector** (stopped while a tick is dear or a fight is on, stepped on ticks with no
+  desire round, a memory ceiling as the safety valve): not tried. Whether the bot VM accepts `stop` and `step` is
+  not checked.
+- Decided by the maintainer on 2027-01-02: the allocation probe first, the script-run collector second.
+
+### Which code allocates
+
+`[SHy-PERFALLOC]` (`docs/MEASURING_PERFORMANCE.md`) in three headless games of 2027-01-02 (games 432 to 434, test/next
+`efc18d4`, game 356's heroes, the part readings switched on, first 2900 game seconds): the Lua memory the timed calls
+ended higher by, all ten bots, is 5.07 MB a game second. 2.6% of the calls ended with less memory and are left out,
+about 6% of every big name's calls alike. It fits the heap: 2.5 MB a second per team over a cycle of 9 s is about 23
+MB, and the memory swings between about 25 and 50 MB.
+
+| By kind of entry point | kb a second | Share of the memory | Share of the script time |
+|---|---|---|---|
+| The desires (`GetDesire` of all modes) | 3,189 | 63% | 43% |
+| `ItemUsageThink` | 1,399 | 28% | 45% |
+| The modes' `Think` | 341 | 7% | |
+| The other every-tick thinks | 144 | 3% | |
+
+- **A desire round of one bot allocates about 100 kb** (3,189 kb a second over 32 rounds a second). That is why a
+  collection costs more the more rounds a tick holds.
+- **Spread over the entry points.** Defend's three lanes 859 kb a second (17%; its steps `defend.threat` 323 and
+  `defend.building` 231), the hero spells 418, the retreat desire 394 (`retreat.read` 115), team roam 312
+  (`roam.specialUnits` 124), the item rules 291, push's three lanes 281, farm 270, ward 248, outpost 240, roam
+  hits 211, rune 197, Roshan 180, the laning think 178, self-items 165.
+- **This is by caller, not by cause.** Per ms of their own script time the desires allocate alike: 44 to 64 kb
+  (retreat 47, team roam 46, farm 49, rune 46, Roshan 44, ward 62, outpost 61, defend top 64; defend mid and bot
+  85 and 91, push top 34). The item think is at 21 (its item rules 25, self-items 17, trackers 16, watchers 11;
+  the hero spells 44). A rate that steady across unrelated desires points to a kind of work they share, such as
+  the unit and hero lists the engine returns as new tables on every call. What inside an entry point allocates is
+  not measured. First places to read: the ward desire (its two supports allocate about 19 kb a call; the cores
+  leave in its first lines) and defend's two steps.
+- **The collector's work falls on the ticks with desire rounds** either way. That is the script-run collector
+  above.
 
 ### The same meters with Valve's bots
 
@@ -665,7 +784,9 @@ worth 5 to 7 FPS at game 356's frame times and about 8 at game 343's.
   part was skipped for 90 s. Seen in headless games only, where heroes think during the pick.
 - **The probe** (PR #626, merged 2026-12-31): `[SHy-PERFSEC]` per game second and team, `[SHy-PERFALL]` with every timed entry
   point per five minutes, `tools/perf-seconds.js` and `tools/perf-split.js` (`--windows` for ms a tick, total ms,
-  calls and us a call per five game minutes).
+  calls and us a call per five game minutes). Since then: named steps inside the four dear desires (`Perf.Step`,
+  PR #683), the CPU trace tools (PR #686) and the per-tick line `[SHy-PERFTICK]` with `tools/perf-ticks.js`
+  (PR #695, merged 2027-01-02). None of them changes a decision.
 - **One projectile read per unit per frame** (`bots/lib/systems/projectile_reads.lua`, #543): the engine keeps
   about 320 bytes for every projectile `GetIncomingTrackingProjectiles()` returns, so the first ask for a unit in a
   frame goes to the engine and the later asks of that frame get the same list. `[SHy-PROJ] counts` prints per team
@@ -688,6 +809,9 @@ worth 5 to 7 FPS at game 356's frame times and about 8 at game 343's.
   orders, and the log-only helpers are 0.17 ms a tick together.
 - **Nearby-hero lists kept for a frame** (#251): measured slower in a game, dropped (`docs/MEASURING_PERFORMANCE.md`).
 - **An A/B switch against repeated move orders**: dropped with the four suspects above.
+- **The Lua collector's pause and step multiplier**: three settings tested against the engine's own in 18 headless
+  games, none taken ("The Lua collector's settings"; PR #700 closed on 2027-01-02).
+- **Switching the collector off for a game**: about 8 GB per team; not possible.
 - **`ItemUsageThink` by situation** (issue #677, design): one situation per tick and item rules tagged by the need
   they serve. It reaches the 0.35 ms of item rules at most, so it is a readability change first. Decided 2026-12-30:
   the situation is worked out at the top of the item think, and work starts after the open PRs that touch the file
@@ -709,18 +833,16 @@ A slow game is not always the scripts. Check these first:
 
 - Split `team_roam` and Valve's own modes out of the "other" bucket (per-mode counts in headless games), and a
   fountain game with forced modes and an empty `Think()` (waits for `vscripts/bots`).
-- The expensive desires have named steps (`Perf.Step`, PR #683). Game 343: `roam.specialUnits`
-  (`SpecialUnits.GetDesire`) is 0.164 of team roam's 0.284 ms a tick; `retreat.read` 0.080 of 0.250;
-  `defend.building` and `defend.threat` 0.193 of 0.351; `push.start` and `push.after` 0.110 of 0.210. Open: cut
-  them, the first behind an A/B switch.
+- Cut the dear steps of the desires ("Where the timed script goes"). The first, the special units' scan of team
+  roam, is PR #692: open on 2027-01-02, it waits for a game the maintainer watches. The others are not started.
 - Name the engine's share by function: the engine's profiler switches on a headless server. The trace above has
   module names only.
 - Why our tick frames are more uneven than Valve's at the same median cost (game 356: 5.3% against 1.9% of them
-  5 ms or more above the median). From the script's side the lumps are there: in six headless games of 2027-01-01 a
-  team's script time was 4 ms or more in 17 to 36% of the ticks and 8 ms or more in 1.5 to 5.7%, at a mean of 2.4 to
-  3.5 ms (`[SHy-AB]` `over4=` / `over8=` of the `off` arm). What those ticks hold (several bots' desire rounds,
-  several heavy item thinks, a collection) is what `[SHy-PERFTICK]` and `tools/perf-ticks.js` read
-  (`docs/MEASURING_PERFORMANCE.md`); no game with the probe yet.
+  5 ms or more above the median). From the script's side the lumps are known ("What a dear tick holds": desire
+  rounds, and a collection on top of them), the collector's settings do not help, and the garbage is made mostly
+  by the desires ("Which code allocates"). Open: what inside them allocates, and the script running the collector. Also
+  open: what stays alive, which sets the long step; spreading the desire rounds of a team's bots over the ticks
+  (not looked at); and a lobby capture joined with the per-tick line, to see what a dear tick does to a frame.
 - Why the light frames grow with our bots in game 356 (3.2 to 4.6 ms) and not with Valve's. (Its lighter picture,
   GPU 7.6 against 9.6 ms a frame, is the camera: parked in a corner in game 356, not in the control.)
 - Heroes against seat: game 343 cost 4.7 ms more on a tick frame than game 356 with the same script time. A game
