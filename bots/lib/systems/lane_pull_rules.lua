@@ -14,9 +14,11 @@
 local LanePullRules = {}
 
 local StackRules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- When a support may pull (game seconds). Neutral camps are empty before their first spawn; the camp check covers
--- that. After LANE_PHASE_END the laning mode itself fades out (mode_laning_generic.lua, supports 0.45 until 10:00).
+-- that. After the laning phase the laning mode itself fades out (mode_laning_generic.lua, supports 0.45 while it lasts):
+-- the bot's own phase (f.lanePhase, #352: until a T1 of its lane falls, at most 15:00); without it, END_TIME.
 LanePullRules.START_TIME = 60
 LanePullRules.END_TIME = 10 * 60
 -- Lane creeps spawn every 30 s: at most one pull per wave per bot.
@@ -98,7 +100,7 @@ function LanePullRules.Schedule(f)
 	end
 	if f.time >= StackRules.START_TIME and f.time < StackRules.END_TIME then
 		local gapOk = f.lastStackAt == nil
-			or f.time >= StackRules.LANE_PHASE_END
+			or not LanePhaseRules.Or(f.lanePhase, f.time < StackRules.LANE_PHASE_END)
 			or f.time - f.lastStackAt >= StackRules.LANING_GAP
 		local sec = StackRules.Clock(f.time)
 		if gapOk and sec >= LanePullRules.STACK_YIELD_FROM and sec < StackRules.LATEST_HIT then
@@ -263,7 +265,7 @@ function LanePullRules.CanStart(f)
 	if f.time < LanePullRules.START_TIME then
 		return false, "too-early"
 	end
-	if f.time >= LanePullRules.END_TIME then
+	if not LanePhaseRules.Or(f.lanePhase, f.time < LanePullRules.END_TIME) then
 		return false, "too-late"
 	end
 	if f.lastPullAt ~= nil and f.time - f.lastPullAt < LanePullRules.WAVE_PERIOD then

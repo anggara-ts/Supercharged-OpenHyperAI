@@ -600,6 +600,20 @@ local function installHeroState(Fu)
 			}
 		end
 	end
+	-- Was the bot leaving when its Shallow Grave / False Promise landed (bot._saveLanding.leaving)? Its readers
+	-- (Retreat.SaveBuffOff inside retreat's desire, Usage.GraveLeaving in the item think) run before the note at the
+	-- end of retreat's desire, so on the landing think they read no note: games 319/320 (#375) printed
+	-- `grave-retreat keep=off why=fight leaving=false`, then 0.2-0.4 s later `keep=on why=leave leaving=true`, and
+	-- Valve's evasive mode took the bot in that gap (game 320 t=1805 beastmaster `[SHy-AOE] ... mode=evasive_maneuvers`).
+	-- So the first read takes the note itself: the same answer the end of the desire gives (taken once, from the same
+	-- active mode and the last high-desire time, which only moves while the bot has no buff).
+	function Fu.SaveLandingLeaving(bot)
+		if bot._saveLanding == nil then
+			Fu.NoteSaveLanding(bot, nil)
+		end
+		local landing = bot._saveLanding
+		return landing ~= nil and landing.leaving == true
+	end
 	-- Seconds of Shallow Grave / False Promise left on the unit (0 without one): the modifier's time and the caster's
 	-- note (RetreatRules.SaveBuffLeft).
 	function Fu.SaveBuffLeft(unit)

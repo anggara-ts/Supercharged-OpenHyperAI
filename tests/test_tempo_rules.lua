@@ -174,6 +174,23 @@ T.test("roshan window: the team tick runs on the stub API; the kill time is latc
 	T.eq(W.Think(bot) == true or W.Think(bot) == false, true, "think runs")
 end)
 
+T.test("roshan window: a human's order ends the walk to look into the pit (game 254 t=2527)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_earthshaker" })
+	T.stub.time = 2527
+	local W = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+	local state = W.State()
+	state.lastTick, state.tripStart = T.stub.time, 2515
+	state.peekerId, state.peekerUnit = bot:GetPlayerID(), bot:GetUnitName()
+	T.eq(W.Desire(bot, 0), W.PEEK_DESIRE, "on his way")
+	Orders.ForBot = function()
+		return { kind = "tormentor" }, {}
+	end
+	T.eq(W.Desire(bot, 0), 0, "called: the order's desire decides")
+	T.eq(state.peekerId, nil, "the look is over")
+	T.eq(state.lastTripEnd, 2527, "the next one a trip's time later")
+end)
+
 T.test("roshan window: an armed call raises a timer desire to the call strength and lifts the even refusal", function()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_leshrac" })
 	T.stub.time = 44 * 60

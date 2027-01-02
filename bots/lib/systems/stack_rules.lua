@@ -9,6 +9,7 @@
 -- exact second per camp is UNVERIFIED for 7.42: the [SHy-STACK] pull / result lines log the order time, the hit
 -- time and the distance so a game can tune PULL_SECOND.
 local StackRules = {}
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- When the hit should land (second of the minute), by camp type. Unverified, see above.
 StackRules.PULL_SECOND = { small = 55, medium = 54, large = 54, ancient = 53 }
@@ -22,8 +23,10 @@ StackRules.LATEST_HIT = 57
 -- phase supports only after ~3:00"), and not past 20:00 (the team groups up by then).
 StackRules.START_TIME = 3 * 60
 StackRules.END_TIME = 20 * 60
--- Until 10:00 (the lane phase) a support stacks at most once per LANING_GAP seconds, so it does not leave its
--- core every minute. After 10:00 it may stack every minute. A guess: tune it after a game.
+-- In the lane phase a support stacks at most once per LANING_GAP seconds, so it does not leave its core every minute.
+-- After it, it may stack every minute. A guess: tune it after a game. The phase is the bot's own (f.lanePhase /
+-- c.lanePhase, #352: until a T1 of its lane falls, at most 15:00); without it, the clock as before: until
+-- LANE_PHASE_END.
 StackRules.LANE_PHASE_END = 10 * 60
 StackRules.LANING_GAP = 120
 -- The camp is picked between these seconds of the minute. The bot leaves so it arrives between ARRIVE_FROM and
@@ -78,6 +81,7 @@ end
 --   f.lastStackAt    DotaTime() of this bot's last stack start (nil: none)
 --   f.hp             HP ratio
 --   f.partnerThreat  the lane core this support plays with is under threat (lane phase only)
+--   f.lanePhase      the bot's laning phase (#352; nil: the clock, before LANE_PHASE_END)
 --   f.laneBehind     our side is behind on the bot's lane (push.lua's enemy-half flag)
 --   f.groupUp        the team must group (high defend desire or a team fight; see IsGroupUp)
 --   f.enemyNear      a visible enemy hero within ENEMY_RADIUS of the bot
@@ -98,11 +102,8 @@ function StackRules.CanStart(f)
 	if sec < StackRules.PICK_FROM or sec >= StackRules.PICK_UNTIL then
 		return false, "not-pick-window"
 	end
-	if
-		f.time < StackRules.LANE_PHASE_END
-		and f.lastStackAt ~= nil
-		and f.time - f.lastStackAt < StackRules.LANING_GAP
-	then
+	local lanePhase = LanePhaseRules.Or(f.lanePhase, f.time < StackRules.LANE_PHASE_END)
+	if lanePhase and f.lastStackAt ~= nil and f.time - f.lastStackAt < StackRules.LANING_GAP then
 		return false, "laning-gap"
 	end
 	if (f.hp or 0) < StackRules.MIN_HP then
@@ -120,7 +121,7 @@ function StackRules.CanStart(f)
 	if f.enemyNear then
 		return false, "enemy-near"
 	end
-	if f.time < StackRules.LANE_PHASE_END and f.partnerThreat then
+	if lanePhase and f.partnerThreat then
 		return false, "partner-threat"
 	end
 	if f.laneBehind then
@@ -166,9 +167,10 @@ end
 -- in a 1v2 while Spirit Breaker stacked 4400 away): under ABORT_PARTNER_HP, or ABORT_ENEMIES or more enemy heroes near
 -- him. Not for a plain lane trade: game 103 6:08, Zeus aborted on Templar Assassin at 0.85 HP, one enemy, hit (the
 -- start rule's PartnerThreat counts any hero hit), then walked 3685 away to ward instead of going back to her.
---   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him)
-function StackRules.AbortForPartner(time, alive, hp, enemiesNear)
-	if time >= StackRules.LANE_PHASE_END or not alive then
+--   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him), lanePhase (the bot's laning phase, #352;
+--   nil: the clock)
+function StackRules.AbortForPartner(time, alive, hp, enemiesNear, lanePhase)
+	if not LanePhaseRules.Or(lanePhase, time < StackRules.LANE_PHASE_END) or not alive then
 		return false
 	end
 	return (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
@@ -196,12 +198,13 @@ end
 --   c.enemyNear      a visible enemy hero within ENEMY_RADIUS of the camp
 --   c.dangerous      Site.IsCampDangerous (an enemy hero seen near it in the last 5s)
 --   c.claimed        another bot stacks it this minute
+--   c.lanePhase      the bot's laning phase (#352; nil: the clock): no ancient camp in it
 -- Returns ok, why. Sets c.eta (WalkEta) for a camp that is near enough to be timed.
 function StackRules.CampOk(c)
 	if not c.ourSide then
 		return false, "not-our-side"
 	end
-	if c.type == "ancient" and c.time < StackRules.LANE_PHASE_END then
+	if c.type == "ancient" and LanePhaseRules.Or(c.lanePhase, c.time < StackRules.LANE_PHASE_END) then
 		return false, "ancient-early"
 	end
 	if c.dist > StackRules.MAX_DIST then

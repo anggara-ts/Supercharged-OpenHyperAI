@@ -7,6 +7,8 @@ local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
 -- The shared dive rule (#12): a healthy bot may finish a nearly dead lone hero under a T1 / T2. On the module table: this
 -- file gets no new top-level local.
 Retreat.TowerDive = require(GetScriptDirectory() .. "/lib/systems/tower_dive")
+-- Perf.Step (#543): names the steps of GetDesire in [SHy-PERFALL] kind=detail. On the table: no new top-level local.
+Retreat.Step = require(GetScriptDirectory() .. "/lib/systems/perf").Step
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
 local botLevel, activeMode
@@ -720,7 +722,10 @@ function Retreat.DeepStaySettle(now)
 end
 
 local function HardRetreatDesire(lastStand)
-	if lastStand then
+	-- A fight one of ours just opened (#228, open_fight.lua): who is in it, the opener too, does not leave it for being
+	-- outnumbered. The rules below count a stunned hero as a head (game 253 t=2353: Earthshaker left his own slam).
+	Retreat.OpenFight = Retreat.OpenFight or require(GetScriptDirectory() .. "/lib/systems/open_fight")
+	if Retreat.OpenFight.Joins(bot) or lastStand then
 		bot._hardRetreatUntil = nil
 		return 0, 201
 	end
@@ -754,6 +759,27 @@ local function HardRetreatDesire(lastStand)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
 		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
+	-- #317 diagnostic: a laning bot alone against 3+ enemy heroes (in sight or seen lately) before it is hit
+	-- (RetreatRules.LaneLoneThree). [SHy-RETREAT] t= <hero> lane-lone-three visible= seen= hp= outnumbered=, every 5 s per
+	-- bot; the counts are the ones above, no new scan.
+	if
+		RetreatRules.LaneLoneThree(activeMode == BOT_MODE_LANING, now, alliesNearby, pressure, hit)
+		and now >= (bot._laneLoneThreeLogAt or -999)
+	then
+		bot._laneLoneThreeLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s lane-lone-three visible=%d seen=%d hp=%.2f outnumbered=%s",
+				now,
+				HeroName(),
+				enemiesNearby,
+				#lastSeen,
+				hpRatio,
+				tostring(outnumbered)
+			)
+		)
+	end
 	-- 2026-12-24 decision (#330 question 2): the rupture finish (FinishKillExempt) turned off an outnumbered leave or its
 	-- hold. [SHy-RETREAT] t= <hero> finish-keep why=rupture src=hard-retreat off=leave|hold hits= target= targetHp=
 	-- dist= hitTime= hitting= incoming= allies= visible= pressure= hp=, every 3 s per bot.
@@ -1412,10 +1438,89 @@ local function CreepLowDesire(byRoshan)
 	end
 	return 0.98
 end
+-- The Ancient stay's hurt latch (#140, RetreatRules.AncientStay): bot._ancientStayHurt is set in GetDesireHelper when a
+-- hurt bot is let out of the stay, and ends here when it is healed (LastStandRules.Hurt says fit again) or dead.
+-- Per think while it is set: one HP read and one fountain-buff read; nothing while it is not.
+-- Lines (once per latch that the old rule would have held, a new start at most every 5 s):
+--   [SHy-RETREAT] ancient-stay-hurt was=<243|246: the tag it gave before #140> hp= desire= line= (retreat's answer
+--     on that think) allies= enemies= (alive) ancDist= fountainDist= units= (the enemy score near the Ancient) mode=
+--   [SHy-RETREAT] ancient-stay-healed / ancient-stay-died hp= secs= fountain=<1: it stood in the fountain on the way>
+--     maxDesire= (retreat's highest answer meanwhile)
+-- Deaths so far (GetHeroDeaths), or nil: a death the dead-think check missed still ends the latch as died.
+function Retreat.HeroDeaths()
+	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	return ok and deaths or nil
+end
+function Retreat.AncientStayEnd(now, died)
+	local stay = bot._ancientStayHurt
+	bot._ancientStayHurt = nil
+	if stay == nil or not stay.logged then
+		return
+	end
+	if not died and stay.deaths ~= nil then
+		local deathsNow = Retreat.HeroDeaths()
+		died = deathsNow ~= nil and deathsNow > stay.deaths
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s %s hp=%.2f secs=%.0f fountain=%d maxDesire=%.2f",
+			now,
+			HeroName(),
+			died and "ancient-stay-died" or "ancient-stay-healed",
+			died and 0 or Fu.GetHP(bot),
+			now - stay.at,
+			stay.fountain and 1 or 0,
+			stay.maxDesire or 0
+		)
+	)
+end
+function Retreat.AncientStayAfter(now, desire)
+	local stay = bot._ancientStayHurt
+	if stay == nil then
+		return
+	end
+	local hp = Fu.GetHP(bot)
+	if not Retreat.LastStandRules.Hurt(true, hp) then
+		Retreat.AncientStayEnd(now, false)
+		return
+	end
+	stay.maxDesire = math.max(stay.maxDesire or 0, desire)
+	if not stay.fountain and bot:HasModifier("modifier_fountain_aura_buff") then
+		stay.fountain = true
+	end
+	if stay.pending then
+		stay.pending = nil
+		stay.logged = true
+		bot._ancientStayLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s ancient-stay-hurt was=%d hp=%.2f desire=%.2f line=%d allies=%d enemies=%d ancDist=%d fountainDist=%d units=%.1f mode=%d",
+				now,
+				HeroName(),
+				stay.was or 0,
+				stay.hp or hp,
+				desire,
+				retreatLine,
+				stay.allies or 0,
+				stay.enemies or 0,
+				math.floor(stay.ancientDist or 0),
+				math.floor(bot:DistanceFromFountain()),
+				stay.units or 0,
+				activeMode or -1
+			)
+		)
+	end
+end
 function GetDesire()
 	-- Death and respawn times, for the evasive logger; the retreat holds end with the death.
+	Retreat.Step("retreat.entry")
 	local now = DotaTime()
 	if not bot:IsAlive() then
+		if bot._ancientStayHurt ~= nil then
+			Retreat.AncientStayEnd(now, true)
+		end
 		bot._retreatDeadAt = now
 		bot._towerEscapeUntil = nil
 		bot._hardRetreatUntil = nil
@@ -1509,7 +1614,12 @@ function GetDesire()
 	-- Read by hero scripts that must not start a long cast while the bot wants to run (hero_alchemist.lua: no brew;
 	-- the active mode alone misses it, game 063 t=2060: retreat 1.10 line 383 while another mode was active).
 	-- bot._retreatDesireAt (set above) says how fresh they are.
+	Retreat.Step("retreat.after")
 	bot._retreatDesireNow, bot._retreatLineNow = type(desire) == "number" and desire or 0, retreatLine
+	-- #140: the Ancient stay's hurt latch, with this think's retreat answer (nothing while no latch is set).
+	if bot._ancientStayHurt ~= nil then
+		Retreat.AncientStayAfter(now, bot._retreatDesireNow)
+	end
 	-- Rooted: retreat can only order a move, and a rooted hero can't move. Game 040, 5:40: Outworld Destroyer,
 	-- rooted by Earthbind at 26% HP, stood still in retreat mode while Meepo hit him. With an enemy hero in reach,
 	-- step aside (low desire) so attack mode fights back; spells and items run in their own think anyway. Retreat
@@ -1597,7 +1707,52 @@ function GetDesire()
 	end
 	return desire
 end
+-- #375 (game 120 review; games 256 and 257): retreat lets go under Shallow Grave / False Promise only for a hero that
+-- fights on under it (RetreatRules.SaveBuffRetreatOff). One that leaves under it (cast it on itself, or was
+-- retreating when it landed: the TP home's rule, Usage.GraveLeaving) keeps retreat, so Valve's evasive mode no longer
+-- holds it in place until the buff ends. Two modifier reads per think, as before; the rest only under the buff.
+-- [SHy-RETREAT] t= <hero> grave-retreat keep=on|off why=leave|fight|tp was= left= self= leaving= hp=
+-- (when why changes).
+function Retreat.SaveBuffOff()
+	local left = math.max(
+		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave"),
+		Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer")
+	)
+	if left <= RetreatRules.SAVE_BUFF_OFF then
+		bot._saveBuffRetreatWhy = nil
+		return false
+	end
+	local now = DotaTime()
+	local tping = bot:HasModifier("modifier_teleporting") or now < (bot._graveTpUntil or -999)
+	local selfCast = (bot._graveUntil or -999) > now
+	-- Notes the landing on the landing think itself (the note at the end of this desire comes too late for it).
+	local leaving = Fu.SaveLandingLeaving(bot)
+	local off, why = RetreatRules.SaveBuffRetreatOff(left, tping, selfCast, leaving)
+	if why ~= bot._saveBuffRetreatWhy then
+		-- was= the previous why under this buff (nil: its first line). `leaving=true was=fight` is the landing-think
+		-- gap of games 319/320 (#375): the landing read as fight, then as leave.
+		local was = bot._saveBuffRetreatWhy
+		bot._saveBuffRetreatWhy = why
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s grave-retreat keep=%s why=%s was=%s left=%.1f self=%s leaving=%s hp=%.2f",
+				now,
+				HeroName(),
+				off and "off" or "on",
+				tostring(why),
+				tostring(was),
+				left,
+				tostring(selfCast),
+				tostring(leaving),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return off
+end
 function GetDesireHelper()
+	Retreat.Step("retreat.evasive")
 	activeMode = bot:GetActiveMode()
 	-- The last time the bot was in a defend-tower mode, for the high-ground bonus skip (RetreatRules.SkipHighGroundBonus).
 	if
@@ -1620,11 +1775,9 @@ function GetDesireHelper()
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
 		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
-		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
-		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
-			bot,
-			"modifier_oracle_false_promise_timer"
-		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP. Nor for a hero that
+		-- leaves under it (Retreat.SaveBuffOff, above).
+		or Retreat.SaveBuffOff()
 		or JinguFightOn()
 	then
 		bot._towerEscapeUntil = nil
@@ -1678,6 +1831,7 @@ function GetDesireHelper()
 			return RetreatTag(143, 0.98)
 		end
 	end
+	Retreat.Step("retreat.read")
 	hpRatio = Fu.GetHP(bot)
 	mpRatio = Fu.GetMP(bot)
 	botName = bot:GetUnitName()
@@ -1702,6 +1856,7 @@ function GetDesireHelper()
 	-- inside= / inMode=). Here, ahead of the early returns, so a walk-in during a push counts too. Game 068: 9 of 48
 	-- stops died within 5s, 7 of them chase-stops with the tower already shooting at 198-468; read whether a stop
 	-- comes late (long inside, walked in by push or attack) or turns the bot into the enemies.
+	Retreat.Step("retreat.tower")
 	local insideTower = enemyTowers ~= nil and enemyTowers[1] or nil
 	if Fu.IsValidBuilding(insideTower) then
 		local okRange, rawRange = pcall(function()
@@ -1746,6 +1901,7 @@ function GetDesireHelper()
 	-- Summons and illusions chewing on us: spiderlings, golems, eidolons, illusions whose next
 	-- 5s of damage is a big share of our HP. This check existed but nothing called it, so a
 	-- hero stood in a spiderling swarm until its HP alone was low enough to retreat.
+	Retreat.Step("retreat.unit")
 	local unitRun = Retreat.GetUnitDesire(1000)
 	if unitRun > 0 then
 		if DotaTime() >= (bot._unitRunLogAt or -999) then
@@ -1799,6 +1955,7 @@ function GetDesireHelper()
 			return RetreatTag(185, 0.96)
 		end
 	end
+	Retreat.Step("retreat.hard")
 	local lastStand = hpRatio >= 0.4 and AncientLastStand()
 	local hardRetreat, hardRetreatTag = HardRetreatDesire(lastStand)
 	if hardRetreat > 0 then
@@ -1819,6 +1976,7 @@ function GetDesireHelper()
 	-- 5s, or already sent out of this fight (RetreatRules.RoshanLeaveApplies; game 065: it fired for lane bots near
 	-- the pit and for Primal Beast after Roshan died, cutting their creep-low holds). In the fight the creep-low rule
 	-- runs first, so its 0.98 (and the src=roshan hold near the pit) is not cut to 0.70.
+	Retreat.Step("retreat.roshan")
 	local roshanPit = Fu.GetCurrentRoshanLocation()
 	local nearPit = roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < 2500
 	local roshanHandle = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
@@ -1952,6 +2110,7 @@ function GetDesireHelper()
 			return RetreatTag(232, BOT_MODE_DESIRE_NONE)
 		end
 	end
+	Retreat.Step("retreat.ancient")
 	local enemiesAroundAncient = Fu.GetEnemiesAroundAncient(bot, 3200)
 	if enemiesAroundAncient > 0 then
 		local ancientLocation = GetAncient(bot:GetTeam()):GetLocation()
@@ -1959,16 +2118,33 @@ function GetDesireHelper()
 		if ancientDistance < 4000 then
 			local aliveAllies = Fu.GetNumOfAliveHeroes(false)
 			local aliveEnemies = Fu.GetNumOfAliveHeroes(true)
-			if aliveEnemies <= aliveAllies + 1 then
-				if aliveAllies >= 2 and hpRatio > 0.15 then
-					return RetreatTag(243, BOT_MODE_DESIRE_NONE)
-				end
-				if aliveAllies >= 1 and hpRatio > 0.25 then
-					return RetreatTag(246, BOT_MODE_DESIRE_LOW)
-				end
+			-- #140: only a bot that is not hurt stays (RetreatRules.AncientStay); a hurt one heals in the fountain.
+			-- [SHy-RETREAT] ancient-stay-hurt / -healed / -died (Retreat.AncientStayAfter).
+			local hurt = Retreat.LastStandRules.Hurt(bot._ancientStayHurt ~= nil, hpRatio)
+			local stayTag, stayBefore = RetreatRules.AncientStay(hpRatio, hurt, aliveAllies, aliveEnemies)
+			if stayTag == 243 then
+				return RetreatTag(243, BOT_MODE_DESIRE_NONE)
+			end
+			if stayTag == 246 then
+				return RetreatTag(246, BOT_MODE_DESIRE_LOW)
+			end
+			if hurt and aliveEnemies <= aliveAllies + 1 and bot._ancientStayHurt == nil then
+				bot._ancientStayHurt = {
+					at = DotaTime(),
+					was = stayBefore or 0,
+					hp = hpRatio,
+					allies = aliveAllies,
+					enemies = aliveEnemies,
+					ancientDist = ancientDistance,
+					units = enemiesAroundAncient,
+					deaths = Retreat.HeroDeaths(),
+					-- Logged only when the old rule would have held it (was=243 / 246).
+					pending = stayBefore ~= nil and DotaTime() >= (bot._ancientStayLogAt or -999),
+				}
 			end
 		end
 	end
+	Retreat.Step("retreat.heroRules")
 	if Fu.Utils.IsTeamPushingSecondTierOrHighGround(bot) and hpRatio > 0.5 then
 		local nearbyAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}
 		if #nearbyAllies >= 2 then
@@ -2131,10 +2307,12 @@ function GetDesireHelper()
 		end
 	end
 	-- Before tag 350 (0.6 within 4000 of the fountain, below attack), after the Huskar HP rewrite above.
+	Retreat.Step("retreat.creepLow")
 	local creepLow = CreepLowDesire()
 	if creepLow > 0 then
 		return RetreatTag(340, creepLow)
 	end
+	Retreat.Step("retreat.fountain")
 	if bot:DistanceFromFountain() <= 4000 and not isInTeamFight then
 		if hpRatio <= 0.6 or mpRatio < 0.4 then
 			if lastStand then
@@ -2219,10 +2397,12 @@ function GetDesireHelper()
 			return RetreatTag(383, BOT_DESIRE_OVERRIDE * 1.1)
 		end
 	end
+	Retreat.Step("retreat.completeItem")
 	local completeItemDesire = Retreat.ConsiderCompleteItem()
 	if completeItemDesire > 0 then
 		return RetreatTag(388, completeItemDesire)
 	end
+	Retreat.Step("retreat.counts")
 	local enemyCount = #enemyHeroes
 	local allyCount = #allyHeroes
 	local recentlySeenEnemies = 0
@@ -2274,6 +2454,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	Retreat.Step("retreat.score")
 	hpRatio = Clamp(hpRatio + healthRegen * 5.0 / bot:GetMaxHealth(), 0, 1)
 	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / math.max(1, bot:GetMaxMana()), 0, 1)
 	local healthScore = 0
@@ -2329,6 +2510,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	Retreat.Step("retreat.highGround")
 	local enemiesOnHighGround = Fu.Utils.CountEnemyHeroesOnHighGround(GetTeam())
 	if enemiesOnHighGround > 0 and allyCount < 5 then
 		local ancientDistance = GetUnitToUnitDistance(bot, allyAncient)
@@ -2406,6 +2588,7 @@ function GetDesireHelper()
 			end
 		end
 	end
+	Retreat.Step("retreat.final")
 	if bot:DistanceFromFountain() > 4000 then
 		if enemyCount == 0 and recentlySeenEnemies == 0 and #enemyTowers == 0 then
 			desire = desire - GetAdjustedDesireValue(0.25)
