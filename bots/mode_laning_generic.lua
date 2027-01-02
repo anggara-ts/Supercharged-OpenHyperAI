@@ -1471,6 +1471,31 @@ do
 		-- (game 109: SB engage 6.4s at dist=378 with hit=no while deny + LH + creep-aggro-step stole every order; KotL
 		-- 8.3s hit=no with would=far). New engages still start after last hits further down. EngageStop still ends on
 		-- tower / backup after a hit or ENGAGE_HIT_GRACE.
+		-- A lane trade window a hero script opened (bot._laneTrade: Invoker's lane Cold Snap, #592): AttackUnit on the
+		-- target until it ends, ahead of last hits, denies and the harass reset (lane_trade_window.lua). A bot whose
+		-- script never sets the field runs as before.
+		if bot._laneTrade ~= nil then
+			local okTrade, traded =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_trade_window").Think, bot, attackRange)
+			if not okTrade then
+				bot._laneTrade = nil
+				if not bot._laneTradeErr then
+					bot._laneTradeErr = true
+					pcall(
+						print,
+						string.format(
+							"[SHy-HARASS] t=%.0f %s trade-window error=%s",
+							DotaTime(),
+							botName,
+							tostring(traded)
+						)
+					)
+				end
+			elseif traded then
+				LastHitTiming.Clear(bot)
+				return
+			end
+		end
 		if bot._waveEngage ~= nil then
 			LastHitTiming.Clear(bot)
 			do

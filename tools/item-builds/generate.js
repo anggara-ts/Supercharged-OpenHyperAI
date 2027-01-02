@@ -47,6 +47,9 @@ const NOT_MUST = /^item_(travel_boots|travel_boots_2|guardian_greaves|boots_of_b
 // The rest of a family (Spirit Vessel, Essence Distiller, Guardian Greaves: upgrades of the base item; Pipe, Crimson
 // Guard) stays only in a position that may own it, and every other list loses it, with the starting parts bought only
 // for it (lib/build.js). tests/test_item_strategy.lua checks that the two tables match.
+// A core whose build needs a base item (Invoker pos 1/2 and the Urn, #592) claims its family in game
+// (item_strategy.lua CLAIMS): the plan puts the item in right after that hero's boots, so its list here stays without it,
+// and its pin in pins.json holds the rest of the build.
 const TEAM_FAMILIES = [
 	{ items: ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"], positions: [4, 5] },
 	{ items: ["item_mekansm", "item_guardian_greaves"], positions: [5, 4] },

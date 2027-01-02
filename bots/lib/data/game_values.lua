@@ -1140,6 +1140,9 @@ GameValues.Ability = {
 	invoker_alacrity = {
 		AbilityCastRange = 700,
 		bonus_attack_range = 0,
+		bonus_attack_speed = { 10, 22, 34, 46, 58, 70, 82, 94, 106 },
+		bonus_damage = { 10, 22, 34, 46, 58, 70, 82, 94, 106 },
+		duration = 9,
 	},
 	invoker_alacrity_ad = {
 		bonus_attack_range = 0,
@@ -1154,19 +1157,36 @@ GameValues.Ability = {
 	},
 	invoker_cold_snap = {
 		AbilityCastRange = 1000,
+		damage_trigger = 10,
+		duration = { 3, 3.4, 3.8, 4.2, 4.6, 5, 5.4, 5.8, 6.2 },
+		freeze_cooldown = { 0.8, 0.77, 0.74, 0.71, 0.68, 0.65, 0.62, 0.59, 0.56 },
+		freeze_damage = { 28, 36, 44, 52, 60, 68, 76, 84, 92 },
+		freeze_duration = 0.4,
 	},
 	invoker_deafening_blast = {
 		AbilityCastRange = 1000,
+		damage = { 70, 110, 150, 190, 230, 270, 310, 350, 390 },
 		travel_distance = 1000,
 	},
 	invoker_emp = {
 		AbilityCastRange = 950,
 	},
 	invoker_forge_spirit = {
+		extra_spirit_count_exort = { 1, 1, 1, 2, 2, 2, 2, 3, 3 },
+		extra_spirit_count_quas = { 1, 1, 1, 2, 2, 2, 2, 3, 3 },
 		spirit_attack_range = { 305, 360, 415, 470, 525, 580, 635, 690, 745 },
+		spirit_damage = { 20, 30, 40, 50, 60, 70, 80, 90, 100 },
+		spirit_duration = { 24, 30, 36, 42, 48, 54, 60, 66, 72 },
+		spirit_hp = { 300, 400, 500, 600, 700, 800, 900, 1000, 1100 },
 	},
 	invoker_forge_spirit_ad = {
 		spirit_attack_range = { 360, 470, 580, 690 },
+	},
+	invoker_ghost_walk = {
+		area_of_effect = 450,
+		duration = 50,
+		enemy_slow = { -20, -25, -30, -35, -40, -45, -50, -55, -60 },
+		self_slow = { -20, -15, -10, -5, 0, 5, 10, 15, 20 },
 	},
 	invoker_ice_wall = {
 		vector_cast_range = 0,
@@ -1177,14 +1197,21 @@ GameValues.Ability = {
 		vector_cast_range = 0,
 		wall_width = 105,
 	},
+	invoker_invoke = {
+		AbilityCooldown = 7,
+		cooldown_reduction_per_orb = 0.3,
+	},
 	invoker_sun_strike = {
 		AbilityCastRange = 0,
 		cataclysm_max_range = 180,
 		cataclysm_min_range = 90,
+		damage = { 175, 215, 255, 295, 335, 375, 415, 455, 495 },
+		delay = 1.7,
 		vision_distance = 400,
 	},
 	invoker_tornado = {
 		AbilityCastRange = 2000,
+		lift_duration = { 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8 },
 		travel_distance = { 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600, 3900 },
 		twister_radius = 150,
 		vision_distance = 200,
@@ -3156,5 +3183,17 @@ function GameValues.TowerDps(tier)
 	local damage = (tower.AttackDamageMin + tower.AttackDamageMax) / 2
 	return damage * (tower.BaseAttackSpeed / 100) / tower.AttackRate
 end
+
+-- Ability[] also holds the tool's MANIFEST.ability.keys: 8 abilities, 2 of them only for these keys (not in the
+-- count above). Invoker's are per orb level (quas / wex / exort level, the game's levelkey), not per ability level.
+-- Unit[name]: scripts/npc/npc_units.txt, the non-hero units the code names (the tool's MANIFEST.unit).
+GameValues.Unit = {
+	npc_dota_invoker_forged_spirit = {
+		AttackAnimationPoint = 0.2,
+		AttackRate = 1.35,
+		MovementSpeed = 320,
+		ProjectileSpeed = 1000,
+	},
+}
 
 return GameValues

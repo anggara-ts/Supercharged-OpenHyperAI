@@ -10300,7 +10300,78 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 		then
 			Usage.LogUrnCast(itemName, "attack", botTarget, castRange)
 			hEffectTarget = botTarget
+			-- PR #593 round 4: an Invoker's Spirit Vessel (bought only against healers, hero_invoker.lua) goes on
+			-- his target by the Urn's rule above, but on an enemy healer in range first (bots/lib/data/
+			-- healer_heroes.lua) unless the target heals itself or has Cold Snap on it (PlayRules.VesselTarget).
+			-- [SHy-ITEM] t= invoker vessel-attack target= why= coldSnap= freeze= hp= (at most once per 3 s per bot).
+			if item:GetName() == "item_spirit_vessel" and botName == "npc_dota_hero_invoker" then
+				local Healers = require(GetScriptDirectory() .. "/lib/data/healer_heroes")
+				local healersNear = {}
+				for _, enemy in pairs(Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE) or {}) do
+					if
+						Fu.IsValidHero(enemy)
+						and enemy ~= botTarget
+						and Healers[enemy:GetUnitName()] ~= nil
+						and not Fu.IsSuspiciousIllusion(enemy)
+						and Fu.CanCastOnNonMagicImmune(enemy)
+						and not enemy:HasModifier("modifier_item_urn_damage")
+						and not enemy:HasModifier("modifier_item_spirit_vessel_damage")
+					then
+						healersNear[#healersNear + 1] = enemy
+					end
+				end
+				local pick, why = require(GetScriptDirectory() .. "/lib/systems/invoker_play_rules").VesselTarget({
+					healer = Healers[botTarget:GetUnitName()] ~= nil,
+					snapped = botTarget:HasModifier("modifier_invoker_cold_snap"),
+					healers = #healersNear,
+				})
+				if pick == "healer" then
+					hEffectTarget = healersNear[1]
+				end
+				if DotaTime() >= (bot._urnAttackLogAt or -99) then
+					bot._urnAttackLogAt = DotaTime() + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-ITEM] t=%.0f invoker vessel-attack target=%s why=%s coldSnap=%s freeze=%s hp=%.2f",
+							DotaTime(),
+							(string.gsub(tostring(hEffectTarget:GetUnitName()), "npc_dota_hero_", "")),
+							why,
+							tostring(hEffectTarget:HasModifier("modifier_invoker_cold_snap")),
+							tostring(
+								hEffectTarget:HasModifier("modifier_invoker_cold_snap")
+									and hEffectTarget:HasModifier("modifier_stunned")
+							),
+							Fu.GetHP(hEffectTarget)
+						)
+					)
+				end
+				castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
+				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+			end
 			castReason = "进攻:" .. Fu.Chat.GetNormName(hEffectTarget)
+			-- #592: a mid Invoker owns the Urn to chain it with Cold Snap; [SHy-ITEM] urn-attack shows whether the
+			-- target had Cold Snap on it (at most once per 3s per bot). freeze=: Cold Snap on and modifier_stunned
+			-- (the freeze has no modifier of its own: invoker_play_rules.lua SNAP_FREEZE_MODIFIER; live game 314 fix).
+			if DotaTime() >= (bot._urnAttackLogAt or -99) then
+				bot._urnAttackLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s urn-attack item=%s target=%s coldSnap=%s freeze=%s hp=%.2f",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						(string.gsub(tostring(item:GetName()), "^item_", "")),
+						(string.gsub(tostring(botTarget:GetUnitName()), "npc_dota_hero_", "")),
+						tostring(botTarget:HasModifier("modifier_invoker_cold_snap")),
+						tostring(
+							botTarget:HasModifier("modifier_invoker_cold_snap")
+								and botTarget:HasModifier("modifier_stunned")
+						),
+						Fu.GetHP(botTarget)
+					)
+				)
+			end
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -16083,6 +16154,17 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- A hero script that must not break its own invisibility (BotBuild.HoldCasts: Invoker in Ghost Walk, #592;
+	-- maintainer 2026-12-27: "don't cast anything when invisible, unless dusted") holds every item and spell this frame.
+	-- Its SkillsComplement still runs for what it allows (Invoker's orb presses on a run).
+	if BotBuild ~= nil and BotBuild.HoldCasts ~= nil then
+		local okHold, hold = pcall(BotBuild.HoldCasts)
+		if okHold and hold then
+			pcall(BotBuild.SkillsComplement)
+			_perfDone()
+			return
+		end
+	end
 	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
 	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
 	do
