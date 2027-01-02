@@ -1087,12 +1087,14 @@ end
 -- reads it). Line (per team, on a change of the answer or the building, else every 5s while it waits): [SHy-PUSH]
 -- <hero> wipe-vs-roshan team= winner=push why=target-in-reach target= dist= take= respawnLeft= dead= window= left=;
 -- when the wait ends: winner=roshan why=far|short|no-window|no-target. left=: each dead enemy's respawn left
--- (name:seconds, shortest first), dead=: all of them, low=: how many of those clocks are the lower bound of an estimated
--- respawn (PushRules.RespawnLowerBound, #87 game 433 t=3064: Sand King's 65 s estimate, back in 54 s).
+-- (name:seconds, shortest first), dead=: all of them, low=: how many of those clocks are the lower bound of an
+-- estimated respawn (PushRules.RespawnLowerBound, #87 game 433 t=3064: Sand King's 65 s estimate, back in 54 s).
 -- An enemy of left= who comes back within take= of a winner=push line (Push.RoshanWaitBackCheck) prints, once per
--- enemy: [SHy-PUSH] <hero> wipe-vs-roshan-back team= enemy= target= since= take= deadFor= clock= rate=. rate= is
+-- enemy: [SHy-PUSH] <hero> wipe-vs-roshan-back team= enemy= target= since= take= deadFor= clock= rate= kind=. rate= is
 -- deadFor / clock: a buyback or an Aegis comes back well under the clock (game 335 t=3917: Bloodseeker after 2 s), a
--- clock that ran long reads near 1 (game 433: 54 / 65 = 0.83).
+-- clock that ran long reads near 1 (game 433: 54 / 65 = 0.83). kind=long at a rate of ROSHAN_WAIT_BACK_LONG or more
+-- (the clock ran long), else kind=early (a buyback or an Aegis). Only read while a Roshan desire reads the wait.
+Push.ROSHAN_WAIT_BACK_LONG = 0.7
 Push.roshanWait = {}
 -- The enemies of the last winner=push line still being watched: state.watch = { at =, untilAt =, target =, take =,
 -- names = { [name] = true }, said = { [name] = true } }. Read once a second with the wait.
@@ -1110,10 +1112,11 @@ function Push.RoshanWaitBackCheck(bot, state, now, team)
 			local backAgo, deadFor, clock = KillWindow.LastBack(name)
 			if backAgo ~= nil and now - backAgo >= watch.at - 1 then
 				watch.said[name] = true
+				local rate = deadFor ~= nil and clock ~= nil and clock > 0 and deadFor / clock or nil
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s wipe-vs-roshan-back team=%s enemy=%s target=%s since=%.0f take=%.0f deadFor=%s clock=%.0f rate=%s",
+						"[SHy-PUSH] t=%.0f %s wipe-vs-roshan-back team=%s enemy=%s target=%s since=%.0f take=%.0f deadFor=%s clock=%.0f rate=%s kind=%s",
 						now,
 						ShortHeroName(bot),
 						team == TEAM_DIRE and "dire" or "radiant",
@@ -1123,7 +1126,8 @@ function Push.RoshanWaitBackCheck(bot, state, now, team)
 						watch.take,
 						deadFor ~= nil and string.format("%.0f", deadFor) or "-",
 						clock or 0,
-						deadFor ~= nil and clock ~= nil and clock > 0 and string.format("%.2f", deadFor / clock) or "-"
+						rate ~= nil and string.format("%.2f", rate) or "-",
+						(rate == nil or rate >= Push.ROSHAN_WAIT_BACK_LONG) and "long" or "early"
 					)
 				)
 			end
