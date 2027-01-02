@@ -859,7 +859,11 @@ local function atTormentor(time, seen)
 		return false
 	end
 	human.ping = { time = -100, location = Vector(0, 0, 0), normal_ping = true }
+	-- The human order tick reads every ping first in the game (#576: until then a fresh ping is undecided, no "go",
+	-- Rules.PingUndecided); here nothing runs that tick, so each read counts as read by it.
+	local Orders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
 	human.GetMostRecentPing = function()
+		Orders.state.lastPingTime = human.ping.time
 		return human.ping
 	end
 	local function team(state, killTime)
