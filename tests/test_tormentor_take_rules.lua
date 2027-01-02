@@ -2057,13 +2057,16 @@ end)
 -- answers 0.60); `give-up why=pulled by=push_bot` at t=1811.
 T.test("tormentor rules: the push is held under the bot's own call desire (item 22, game 328 t=1809)", function()
 	local _, R = load()
-	T.eq(R.PushHoldCap(0.75, 0.6, 1809, 1809), 0.6 - R.PUSH_HOLD_MARGIN, "t=1809: the group-join under the call")
-	T.eq(R.PushHoldCap(0.5, 0.6, 1809, 1809), nil, "a push under the call is left as it is")
+	local cap = 0.6 / R.PUSH_HOLD_FACTOR - R.PUSH_HOLD_MARGIN
+	T.eq(R.PushHoldCap(0.75, 0.6, 1809, 1809), cap, "t=1809: the group-join under the call")
+	T.ok(cap * 1.1 < 0.6, "a push that runs already (read at 1.1 times) loses too")
+	T.eq(R.PushHoldCap(0.55, 0.6, 1809, 1809), cap, "a running push just under the call is held as well")
+	T.eq(R.PushHoldCap(0.4, 0.6, 1809, 1809), nil, "a push under the cap is left as it is")
 	T.eq(R.PushHoldCap(0.75, 0, 1809, 1809), nil, "a call that yields (push window, a stay) holds nothing")
 	T.eq(R.PushHoldCap(0.75, 0.6, 1807, 1809), nil, "a stale call desire holds nothing")
 	T.eq(R.PushHoldCap(0.75, 0.6, nil, 1809), nil, "never read")
 	T.eq(R.PushHoldCap(nil, 0.6, 1809, 1809), nil, "no push desire")
-	T.eq(R.PushHoldCap(0.75, 0.03, 1809, 1809), 0, "never under 0")
+	T.eq(R.PushHoldCap(0.75, 0.02, 1809, 1809), 0, "never under 0")
 end)
 
 T.test("tormentor tp: a bot on a committed call keeps off the group push (item 22, game 328)", function()
@@ -2083,7 +2086,9 @@ T.test("tormentor tp: a bot on a committed call keeps off the group push (item 2
 	Stub.printed = {}
 	local desire, held = Tp.PushHold(bot, 3, 0.75)
 	T.ok(held, "held 3 s after the TP")
-	T.eq(desire, 0.6 - 0.05, "under the call's desire")
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+	local cap = 0.6 / R.PUSH_HOLD_FACTOR - R.PUSH_HOLD_MARGIN
+	T.eq(desire, cap, "under the call's desire")
 	local lines = {}
 	for _, line in ipairs(Stub.printed) do
 		if string.find(line, "push-hold why=tormentor-call lane=3", 1, true) then
@@ -2092,7 +2097,7 @@ T.test("tormentor tp: a bot on a committed call keeps off the group push (item 2
 	end
 	T.eq(#lines, 1, "[SHy-PUSH] push-hold line")
 	T.ok(string.find(lines[1] or "", "was=0.75", 1, true) ~= nil, "with the push desire it held")
-	T.eq(StrengthPush.LaneDesire(bot, 3, 0.75), 0.6 - 0.05, "every push mode's desire goes through it")
+	T.eq(StrengthPush.LaneDesire(bot, 3, 0.75), cap, "every push mode's desire goes through it")
 	Tp.PushHold(bot, 3, 0.75)
 	local count = 0
 	for _, line in ipairs(Stub.printed) do
@@ -2101,7 +2106,7 @@ T.test("tormentor tp: a bot on a committed call keeps off the group push (item 2
 		end
 	end
 	T.eq(count, 1, "one line in 5 s per bot")
-	T.eq(select(2, Tp.PushHold(bot, 3, 0.5)), false, "a push under the call is not held")
+	T.eq(select(2, Tp.PushHold(bot, 3, 0.4)), false, "a push under the cap is not held")
 	bot._tormentorDesireNow = 0
 	T.eq(select(2, Tp.PushHold(bot, 3, 0.75)), false, "the call yields: the push goes")
 	bot._tormentorDesireNow = 0.6

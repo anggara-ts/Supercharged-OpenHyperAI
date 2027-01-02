@@ -764,12 +764,15 @@ end
 -- t=1809 four of them `group-join lane=3 why=ahead+outer desire=0.75`; the call was given up `why=pulled
 -- by=push_bot` at t=1811. Games 327 (t=2955-3011), 349 (t=1762-1784) and 362 (t=3047-3064) are the same.
 -- While the commit holds, a bot whose own Tormentor desire (the mode's last answer, callDesire, read at callAt) is
--- fresh and above 0 gets a push desire PUSH_HOLD_MARGIN under it, so our mode runs and the bot is in one of the two.
+-- fresh and above 0 gets a push desire under it, so our mode runs and the bot is in one of the two. The game reads the
+-- running mode at 1.1 times the desire it returned (docs/BOT_API_RUNTIME.md), so a bot the push already has keeps it
+-- unless the cap is under callDesire / PUSH_HOLD_FACTOR (the defend split's cap, defend_split_rules.lua, the same way).
 -- A call that yields itself (a push window, a stay) answers 0 and holds nothing. pushDesire: the lane's push desire.
 -- Returns the capped desire, or nil (not held). PUSH_HOLD_FRESH: the mode answers every frame (a choice, like
--- GO_FRESH); PUSH_HOLD_MARGIN: a choice, under the mode's flips of a frame.
+-- GO_FRESH); PUSH_HOLD_MARGIN: a choice, like the defend split's DEFENDER_MARGIN.
 TormentorRules.PUSH_HOLD_FRESH = 1
-TormentorRules.PUSH_HOLD_MARGIN = 0.05
+TormentorRules.PUSH_HOLD_FACTOR = 1.1
+TormentorRules.PUSH_HOLD_MARGIN = 0.02
 function TormentorRules.PushHoldCap(pushDesire, callDesire, callAt, now)
 	if type(pushDesire) ~= "number" or type(callDesire) ~= "number" or callAt == nil or callDesire <= 0 then
 		return nil
@@ -777,7 +780,7 @@ function TormentorRules.PushHoldCap(pushDesire, callDesire, callAt, now)
 	if now < callAt or now - callAt > TormentorRules.PUSH_HOLD_FRESH then
 		return nil
 	end
-	local cap = callDesire - TormentorRules.PUSH_HOLD_MARGIN
+	local cap = callDesire / TormentorRules.PUSH_HOLD_FACTOR - TormentorRules.PUSH_HOLD_MARGIN
 	if pushDesire <= cap then
 		return nil
 	end
