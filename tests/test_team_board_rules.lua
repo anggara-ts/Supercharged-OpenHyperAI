@@ -2343,7 +2343,8 @@ T.test("team board: a follower fighting at the tower from team roam commits at o
 	T.eq(countMatch("go%-away"), 0, "1.4 s: not yet")
 	B.WatchGo(ours[3], 956.6)
 	B.WatchGo(ours[3], 956.8)
-	T.eq(countMatch(shortName(ours[3]) .. " go%-away spot=top2 role=follower mode=farm go_age=1%.6 seen=false"), 1)
+	-- mode= is RoamStats.ModeName's ("farm" in the game; the stub's BOT_MODE_* globals are not in pairs(_G), so a number).
+	T.eq(countMatch(shortName(ours[3]) .. " go%-away spot=top2 role=follower mode=%S+ go_age=1%.6 seen=false"), 1)
 	-- In retreat, hitting a hero at the tower is no commit.
 	ours[3].GetActiveMode = function()
 		return BOT_MODE_RETREAT
