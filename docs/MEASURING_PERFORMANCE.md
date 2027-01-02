@@ -120,6 +120,21 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
 
+## A change the harness cannot split: one team per arm
+
+The arms of the harness share one Lua state. A change that acts on the whole state is the same for every arm: a
+setting of the Lua collector, memory that is kept (the leak of `GetIncomingTrackingProjectiles()`), a cache that
+lives longer than a frame. Two builds in two games do not tell it either (7 to 12% apart by themselves).
+
+- Each team has its own Lua state, so one game holds both arms: the changed team and the stock team.
+- Swap the sides for a second run and take the change with the side taken out. Three headless games a run on the
+  performance cores gave the same answer in both runs for every collector setting of 2027-01-02
+  (`docs/TICK_AND_PERFORMANCE.md`, "The Lua collector's settings").
+- Write the pass line and what you expect before the games, and read the far end (the dearest tick in a thousand,
+  the ticks at 15 ms and more) as well as the share at 8 ms: pause 400 passed its line on the share and made the
+  worst ticks worse.
+- The switch is test-only: a line in the exported copy in `vscripts/bots`, not a setting that ships.
+
 ## Where the script time goes: the five-minute lines
 
 Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/perf.lua`), in every build whose
@@ -134,10 +149,22 @@ Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/p
 - `[SHy-PERFALL]` (#543): the same 5 minutes in full. `kind=fn` lists every timed entry point as
   `<name>=<ms>ms/<calls>`, `kind=detail` every named helper; a list is cut into lines (`line=1/2`) because the
   console cuts a line at about 1024 characters. `top=6` named only 74 to 75% of a bot's script time.
+- `[SHy-PERFALLOC]` (#543): which code allocates. `kind=fn` lists every timed entry point as
+  `<name>=<kb>kb/<n>`: the Lua memory its calls ended higher by in those 5 minutes, and how many of its calls
+  ended with less memory than they started with (a collection freed inside them; what they allocated is not known
+  and not in the sum, so the figures are a lower bound, by 2 to 3% of the calls). It costs no memory read: the timer
+  reads the memory around every timed call anyway. `Perf.AllocParts(true)` adds `kind=part` (the parts of
+  `ItemUsageThink`) and `kind=detail` (the `Perf.Step` steps of the desires) with one memory read per boundary.
+  It is off: switch it on for a measurement game with a last line `Perf.AllocParts(true) -- TEST-ONLY #<pr>`
+  before `return Perf` in the exported copy of `bots/lib/systems/perf.lua`, never in the clone.
+  What it is for: the collector starts a new cycle when the memory has doubled, so half the garbage is half the
+  cycles. It does not say what stays alive, which is what the long step of a cycle walks.
 
 `node tools/perf-split.js <log> [<log> ...]` adds the bots up and prints each name in ms per server tick and as a
 share of the timed script, with calls per second and the time of one call for the entry points. With several logs
 it prints the mean and the lowest and highest game: one game's ranking moves with its heroes and its length.
+With `[SHy-PERFALLOC]` lines in the log it adds the same tables for memory: kb per game second with all bots added
+up, by entry point (with the share of its calls a collection freed in), by part of `ItemUsageThink` and by step.
 
 `node tools/perf-split.js <log> --windows` prints the timed script as a timeline, with one column per 5 game
 minutes (the game minute the window ends at). For the entry points it prints four tables, all bots added up: ms
@@ -189,3 +216,35 @@ What it can and cannot say:
   time. Which module spends the time comes from a CPU recording of a lobby game (`tools/cpu-trace.bat`,
   `tools/cpu-trace-read.js`; `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"). Function names need the
   engine's own profiler, which is open.
+
+## How evenly the time falls over the ticks: the per-tick line
+
+A mean per second hides a dear tick. A bot's modes are asked for their desires about 3.2 times a second, and the
+item think runs its heavy part on one tick in three while a bot is calm: when several bots' lumps land on one tick,
+that tick is long and its neighbours are short. (That the engine asks all modes of a bot on one tick is the reading
+so far; the probe checks it: five bots give about 16 rounds a second per team, and far more means the modes are
+spread over several ticks.) `[SHy-PERFTICK]` (#543,
+`bots/lib/systems/perf_tick.lua`) keeps, for every tick and per team, the timed script time (`ms`), the bots whose
+modes were asked for a desire (`rounds`), the bots whose item think ran its heavy part (`heavy`) and whether a
+collection ran inside a timed call (`gc`), in every build whose `[SHy-*]` console lines are on.
+
+| Line | What it holds |
+|---|---|
+| `window`, every 300 game seconds | `frames=` ticks, `ms=` mean and `sd=` standard deviation of a tick, `desireMs=` the part inside `GetDesire` calls, `gc=<ticks>/<mean ms>`, `over4=` and `over8=` as `<ticks>/<mean ms>/<mean rounds>/<mean heavy>/<with a collection>`, and `cells=<rounds>.<heavy>:<ticks>:<mean ms>,...` for every pair that occurred. |
+| `sample`, every 15th game second | One value per tick of that second: `at=` (ms into the second), `ms=`, `rounds=`, `heavy=`, `gc=`. Both teams print the same seconds with the same `at=` values. |
+
+`node tools/perf-ticks.js <log>` prints per team the spread, how much of the variance lies between ticks with
+different numbers of rounds or heavy thinks, the count tables, and what the ticks of 4 and 8 ms and more hold; from
+the samples it adds the two teams up tick by tick. For the desire rounds the table has an "if independent" column:
+the shares five bots would show if each one's round fell on a tick without regard to the others, worked out per
+window line (the rate changes over a game) and added up. There is none for the heavy item thinks: a bot in danger
+runs its heavy part on every tick and a calm one on every third, so no single rate describes them; their clumping
+is read from the sample lines instead (a `heavy=` list that repeats N,0,0 means calm bots run it on the same tick).
+
+What it can and cannot say:
+
+- It shows whether our script time comes in lumps and what the lumps are. Both are our own code's doing, in a lobby
+  game and in a headless one.
+- It does not show a frame: a tick's script time is one part of a tick frame. Whether evening the lumps out makes the
+  frames even needs a frame capture of a lobby game, before and after.
+- A team sees only its own calls. The two teams are added up only for the sampled seconds.
