@@ -11128,9 +11128,38 @@ end
 -- The tower is the live target of #615's open-lane switch on this lane (OpenLane.Target), so the no-creep hold leaves
 -- it to the push (headless game 301 t=3184-3200: the lock chose goodguys_tower3_top, and the hold's act=leave-hg walked
 -- the bot off it, its act=base-hit why=t4-near pulled the group to the T4 before).
+-- The switch's own lane counts, not the bot's (#615's agent, games 365, 411, 416, 425, 434: in the second of a switch
+-- the record is on the new lane while the bot's push mode is still on the old one, and the hold printed
+-- `tower-no-creep-hold act=base-hit why=t4-near` at the switched T3 for 1-2 s; game 434's T3 was hit 4 s later). A bot
+-- on another lane than the record's prints `[SHy-PUSH] open-lane-hold-skip lane= switch= tower=` (once per 5 s per bot).
 function Push.OpenLaneTargetIs(bot, lane, tower)
 	local openLane = Push.OpenLane
-	return openLane ~= nil and openLane.Target ~= nil and openLane.Target(lane, bot) == tower
+	if openLane == nil or openLane.Target == nil then
+		return false
+	end
+	local record = openLane.Record ~= nil and openLane.Record(GetTeam()) or nil
+	local switchLane = (record ~= nil and not record.ended and record.lane ~= nil) and record.lane or lane
+	if openLane.Target(switchLane, bot) ~= tower then
+		return false
+	end
+	if switchLane ~= lane and bot ~= nil then
+		local now = DotaTime()
+		if now >= (bot._openLaneHoldSkipLogAt or -999) then
+			bot._openLaneHoldSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s open-lane-hold-skip lane=%s switch=%s tower=%s",
+					now,
+					ShortHeroName(bot),
+					tostring(lane),
+					tostring(switchLane),
+					(string.gsub(tower:GetUnitName(), "npc_dota_", ""))
+				)
+			)
+		end
+	end
+	return true
 end
 function Push.LaneSwitchRecord()
 	local states = Fu.Utils.GameStates

@@ -546,6 +546,37 @@ T.test("no-creep hold: leaves #615's open-lane target to the push (headless game
 	P.OpenLane = saved
 end)
 
+-- #615's agent (games 365, 411, 416, 425, 434): in the second of an open-lane switch the record is on the new lane while
+-- the bot's push mode is still on the old one; the hold must leave the switched T3 to the push all the same.
+T.test("no-creep hold: the open-lane target counts on the switch's lane, not the bot's (game 434)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	local saved = P.OpenLane
+	local t3 = T.stub.newUnit({ name = "npc_dota_goodguys_tower3_top", team = TEAM_RADIANT, hero = false })
+	local record = { lane = 1 }
+	P.OpenLane = {
+		Record = function()
+			return record
+		end,
+		Target = function(lane)
+			return lane == 1 and t3 or nil
+		end,
+	}
+	T.stub.printed = {}
+	T.ok(P.OpenLaneTargetIs(bot, 2, t3), "the bot still on lane 2: the switch's T3 on lane 1 counts")
+	local seen = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(tostring(line), "open-lane-hold-skip lane=2 switch=1 tower=goodguys_tower3_top", 1, true) then
+			seen = seen + 1
+		end
+	end
+	T.eq(seen, 1, "the line")
+	T.ok(P.OpenLaneTargetIs(bot, 1, t3), "on the switch's lane")
+	record.ended = true
+	T.ok(not P.OpenLaneTargetIs(bot, 2, t3), "an ended record: the bot's own lane")
+	P.OpenLane = saved
+end)
+
 -- Headless game 307 (build 2a21de7): finish-here on towers nobody hit. t=1884 Sniper, Techies and Invoker at
 -- badguys_tower3_mid (`towerHp=2500 holdFall=8.7-9.3 real5s=-`, arrive 0.7-2.1, 6 s into a window-end walk); t=3063
 -- Techies, Wisp and Sniper at badguys_tower4 (`towerHp=2600 holdFall=8.7`, nobody hitting).
