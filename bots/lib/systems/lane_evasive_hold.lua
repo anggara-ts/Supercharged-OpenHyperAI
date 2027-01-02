@@ -47,7 +47,7 @@ local function ReadyCreep(bot, tower, ctx)
 		local hit = creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL)
 		local towerHit = 0
 		if towerTarget ~= nil and towerTarget == creep then
-			towerHit = creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+			towerHit = creep:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL)
 		end
 		if Rules.Ready(creep:GetHealth(), hit, towerHit) then
 			if best == nil or creep:GetHealth() < best:GetHealth() then

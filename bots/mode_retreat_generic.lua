@@ -86,9 +86,11 @@ local function RefreshNearby()
 					then
 						nearby.enemyNearbyExtra = nearby.enemyNearbyExtra + 1
 					end
-					if string.find(unitName, "tower") then
+					-- A tower's damage from the game files (#348) and its attack speed through Fu.TowerValues (the
+					-- engine's while seen, the table's in fog); a name with no tier (a watch tower) reads none.
+					if Fu.TowerValues.TierFromName(unitName) ~= nil then
 						local towerDamage = bot:GetActualIncomingDamage(
-							unit:GetAttackDamage() * unit:GetAttackSpeed() * 5.0,
+							Fu.TowerValues.Damage(unit) * Fu.TowerValues.AttackSpeed(unit) * 5.0,
 							DAMAGE_TYPE_PHYSICAL
 						) - healthRegen * 5.0
 						if towerDamage / botHealth >= 0.5 then
@@ -3238,12 +3240,13 @@ local function TowerChaseRun()
 	if not towerOnBot and not entering and not approaching then
 		return 0
 	end
+	-- The tower's interval and damage from the game files (#348).
 	local okRate, rawRate = pcall(function()
-		return tower:GetSecondsPerAttack()
+		return Fu.TowerValues.SecondsPerAttack(tower)
 	end)
 	local shotEvery = (okRate and type(rawRate) == "number" and rawRate > 0) and rawRate or 1.0
 	local window = Clamp(shotEvery * 2, 1.5, 3.0)
-	local shotDamage = bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL) or 0
+	local shotDamage = bot:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL) or 0
 	local teamDamage, targetHealth, backup = 0, 0, 0
 	if hasTarget and not approaching then
 		targetHealth = botTarget:GetHealth()

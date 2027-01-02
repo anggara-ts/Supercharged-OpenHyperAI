@@ -686,8 +686,9 @@ local function Compute(bot, frame)
 	if towerHit then
 		local tower = (bot:GetNearbyTowers(900, true) or {})[1]
 		if Fu.IsValidBuilding(tower) then
-			towerDps = bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
-				/ math.max(0.1, tower:GetSecondsPerAttack())
+			-- The tower's damage and interval from the game files (#348), never the engine.
+			towerDps = bot:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL)
+				/ math.max(0.1, Fu.TowerValues.SecondsPerAttack(tower) or 1)
 			towerSecs = math.max(
 				0,
 				(tower:GetAttackRange() or 700) + Rules.REACH_BUFFER - GetUnitToUnitDistance(bot, tower)
@@ -1371,8 +1372,8 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			and GetUnitToUnitDistance(tower, target) <= (tower:GetAttackRange() or 700) + 100
 		then
 			towerDps = towerDps
-				+ bot:GetActualIncomingDamage(tower:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
-					/ math.max(0.1, tower:GetSecondsPerAttack() or 1)
+				+ bot:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL)
+					/ math.max(0.1, Fu.TowerValues.SecondsPerAttack(tower) or 1)
 		end
 	end
 	-- The Aegis on the target does not hold the jump (maintainer, 2026-12-13: against solo he "must use the ulti");

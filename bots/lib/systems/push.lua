@@ -3640,11 +3640,8 @@ function Push.TowerLastHitDamage(tower, startAt, window)
 		then
 			local ok, damage = pcall(function()
 				local raw = ally:GetAttackDamage() or 0
-				local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
-				if type(perHit) ~= "number" or perHit <= 0 then
-					local armor = tower:GetArmor() or 0
-					perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
-				end
+				-- No engine read on a tower in fog (#348): the game-file armor then.
+				local perHit = Fu.TowerValues.HitOn(tower, raw)
 				local reach = ally:GetAttackRange() + ally:GetBoundingRadius() + tower:GetBoundingRadius()
 				local distance = GetUnitToUnitDistance(ally, tower)
 				local travel = math.max(0, distance - reach) / math.max(100, ally:GetCurrentMovementSpeed() or 0)
@@ -6302,8 +6299,9 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 	local killTime = travel + enemyHero:GetHealth() / math.max(1, damage3s / 3)
 	-- The tower's hits on this bot per second (its attack after our armor).
 	local okTower, towerDps = pcall(function()
-		return bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
-			/ math.max(0.5, tower:GetSecondsPerAttack())
+		-- The tower's damage and interval from the game files (#348).
+		return bot:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL)
+			/ math.max(0.5, Fu.TowerValues.SecondsPerAttack(tower) or 1)
 	end)
 	-- Plus the enemy heroes seen within 1200 of the target, the target included (game 099 16:20: survive 5.5-8.3
 	-- counted the tower only, against four defenders; three chasers died). Their own 3s estimate on this bot.
@@ -6662,8 +6660,9 @@ function Push.PushThink(bot, lane)
 		else
 			-- Attacks per second is 1 / GetSecondsPerAttack(); GetAttackSpeed() is a multiplier (about 1), not a rate
 			-- (cursor review fix A.9, the error 892011c1 fixed in the Glyph leave).
-			local towerDamage = enemyTowers[1]:GetAttackDamage()
-					/ math.max(0.5, enemyTowers[1]:GetSecondsPerAttack() or 1)
+			-- The tower's damage and interval from the game files (#348).
+			local towerDamage = (Fu.TowerValues.Damage(enemyTowers[1]) or 0)
+					/ math.max(0.5, Fu.TowerValues.SecondsPerAttack(enemyTowers[1]) or 1)
 					* 5
 				- bot:GetHealthRegen() * 5
 			local towerShare = bot:GetActualIncomingDamage(towerDamage, DamageType.Physical)

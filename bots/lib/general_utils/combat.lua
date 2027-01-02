@@ -3,6 +3,11 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 local function installCombat(Fu)
+	-- A tower's attack values (#348): every script reads them through Fu.TowerValues, never the engine's
+	-- GetAttackDamage / GetSecondsPerAttack on a tower. Damage from the game files; the attack speed from the engine
+	-- while the tower is seen, the game files' 1.10 in fog (decision D6, 2027-01-02).
+	local TowerValues = require(GetScriptDirectory() .. "/lib/systems/tower_values")
+	Fu.TowerValues = TowerValues
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
 			return false
@@ -514,7 +519,7 @@ local function installCombat(Fu)
 				local travelReach = projectileSpeed * timeWindow * 0.95
 				local distance = GetUnitToLocationDistance(unit, projectile.location)
 				if travelReach > distance * 1.02 then
-					totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+					totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 				end
 			end
 		end
@@ -533,7 +538,7 @@ local function installCombat(Fu)
 				and projectile.caster ~= nil
 				and GetUnitToLocationDistance(unit, projectile.location) < radius
 			then
-				totalDamage = totalDamage + projectile.caster:GetAttackDamage() * 1
+				totalDamage = totalDamage + TowerValues.UnitDamage(projectile.caster) * 1
 			end
 		end
 		return totalDamage
@@ -736,8 +741,8 @@ local function installCombat(Fu)
 				* math.sqrt(
 					Max(
 						0,
-						allyTowers[1]:GetAttackDamage()
-							* allyTowers[1]:GetAttackSpeed()
+						(TowerValues.Damage(allyTowers[1]) or 0)
+							* (TowerValues.AttackSpeed(allyTowers[1]) or 0)
 							* 5.0
 							* glyphFactor(allyTowers[1], enemyHeroes)
 					)
@@ -754,7 +759,10 @@ local function installCombat(Fu)
 					* math.sqrt(
 						Max(
 							0,
-							enemyTowers[1]:GetAttackDamage() * enemyTowers[1]:GetAttackSpeed() * 5.0 * glyphMultiplier
+							(TowerValues.Damage(enemyTowers[1]) or 0)
+								* (TowerValues.AttackSpeed(enemyTowers[1]) or 0)
+								* 5.0
+								* glyphMultiplier
 						)
 					)
 		end

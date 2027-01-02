@@ -45,7 +45,8 @@ function X.Hitters(bot, creep, attackersEnemy, late)
 		if projectile.is_attack and caster ~= nil and not caster:IsNull() and caster ~= bot and projectile.location then
 			local speed = caster:GetAttackProjectileSpeed()
 			hitters[#hitters + 1] = {
-				hit = creep:GetActualIncomingDamage(caster:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL),
+				-- A tower's damage from the game files (#348); any other caster's from the engine.
+				hit = creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(caster), DAMAGE_TYPE_PHYSICAL),
 				first = (type(speed) == "number" and speed > 0)
 						and GetUnitToLocationDistance(creep, projectile.location) / speed
 					or 0,
@@ -56,15 +57,15 @@ function X.Hitters(bot, creep, attackersEnemy, late)
 	local function add(unit, kind)
 		if Fu.IsValid(unit) and unit ~= bot and unit:GetAttackTarget() == creep then
 			hitters[#hitters + 1] = {
-				hit = creep:GetActualIncomingDamage(unit:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL),
+				hit = creep:GetActualIncomingDamage(Fu.TowerValues.UnitDamage(unit), DAMAGE_TYPE_PHYSICAL),
 				first = Rules.HitterFirst(
 					now,
 					unit:GetLastAttackTime(),
-					unit:GetSecondsPerAttack(),
+					Fu.TowerValues.UnitSecondsPerAttack(unit),
 					flightTime(unit, creep),
 					late
 				),
-				interval = unit:GetSecondsPerAttack(),
+				interval = Fu.TowerValues.UnitSecondsPerAttack(unit),
 				kind = kind,
 			}
 			return true

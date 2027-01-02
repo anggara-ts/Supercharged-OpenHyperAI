@@ -425,6 +425,27 @@ her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up);
     `badguys_tower3_mid` as `targetHp=666.00`, i.e. the wrapped `GetHealth` (666 for an unseen unit) over a refused
     max HP of 1 or less. Check `CanBeSeen()` first. The `GetMaxHealth` wrapper in `global_overrides.lua` has no
     such guard.
+  - `GetAttackDamage()` on an enemy tower in fog (a 2026-12-21 game, 6:20): "'CDOTA_Bot_Script::GetAttackDamage'
+    called on an entity (npc_dota_goodguys_tower1_top ...) that cannot be seen!", from the Glyph leave check. A tower's
+    damage is constant by tier (`scripts/npc/npc_units.txt`), so the scripts read a tower's `GetAttackDamage` /
+    `GetSecondsPerAttack` from `bots/lib/systems/tower_values.lua` (`Fu.TowerValues`, which reads
+    `bots/lib/data/game_values.lua`) instead, seen or not. The attack speed is the engine's `GetAttackSpeed` while the
+    tower is seen (0.5-5, else the table's 1.10) and the table's in fog; the interval is `AttackRate` (0.9) over it. Headless games (2026-12-28) still printed it 20-75 times a
+    game from the reads left on the engine then (the enemy tower's shot on a creep a bot denies, `last_hit_timing.lua`
+    `TowerShotBefore`; the laning tower checks): all go through `Fu.TowerValues` now. Its one probe per tower,
+    while the tower is seen, prints
+    the engine's reads next to the table's: `[SHy-API] tower-damage tier= api= table= dDmg= apiRate= rate= dRate= apiSpeed= speed= src=` (`rate`: the interval the scripts use, with the live speed; `speed`: the table's).
+    Answered by games 243-395 (2839 lines): `GetAttackDamage` is the table's 90 / 172 on every line; `GetAttackSpeed` is
+    `BaseAttackSpeed / 100` (1.100) on 2837, and `GetSecondsPerAttack` is `AttackRate / GetAttackSpeed` on all of them.
+    The two others read a buffed speed: 1.450 (Ogre Magi's Bloodlust, `bonus_attack_speed 35` at level 1, targets
+    buildings) and 1.400 (Assault Cuirass, `aura_attack_speed 30`). So the engine's tower attack speed holds buffs and
+    auras, and a buffed tower prints `[SHy-API] tower-speed apiSpeed= speed=1.10 rate=`.
+  - `GetArmor()` and `GetActualIncomingDamage()` on an enemy tower in fog (headless games, 2026-12-28: 37 and 100 of
+    each a game, "'CDOTA_Bot_Script::GetArmor' called on an entity (npc_dota_badguys_tower1_mid ...) that cannot be
+    seen!", in pairs, on a tower the team had just left; the scripts that ask both are the finish-damage reads of a
+    hit on a tower, in the push and the tower hold). A hit on a
+    tower goes through `Fu.TowerValues.HitOn`: the engine's read while the tower is seen, else the armor formula on
+    the tier's `ArmorPhysical` (T1 12, T2-T3 16, T4 21; bonus armor not counted).
   - `GetCooldown()` on an enemy hero's ability or item handle (game 107): "'CDOTABaseAbility_BotScript::GetCooldown'
     called on an ability that is not a teammate!". It never gave a value there anyway (game 068: 0 `cdSrc=api` in 235
     `[SHy-ENEMYCD] seen` lines). `bots/lib/systems/enemy_spell_tracker.lua` no longer asks it and takes the cooldown

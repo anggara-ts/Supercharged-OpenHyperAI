@@ -199,7 +199,9 @@ local function towerFacts(bot)
 				out = math.max(out, reach - dist + Rules.EXIT_PAD)
 				local okD, damage = pcall(tower.GetEstimatedDamageToTarget, tower, true, bot, 1.0, DAMAGE_TYPE_PHYSICAL)
 				if not okD or type(damage) ~= "number" or damage <= 0 then
-					damage = (tower:GetAttackDamage() or 0) / math.max(0.5, tower:GetSecondsPerAttack() or 1) -- armour not counted
+					-- The tower's damage and interval from the game files (#348); armour not counted.
+					damage = (Fu.TowerValues.Damage(tower) or 0)
+						/ math.max(0.5, Fu.TowerValues.SecondsPerAttack(tower) or 1)
 				end
 				dps = math.max(dps, damage)
 			end

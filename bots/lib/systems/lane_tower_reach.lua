@@ -75,13 +75,14 @@ function X.NearAttack(bot, hero, attackRange)
 end
 
 -- The kill exception (LaneTowerRules.TowerKillOk): the hero dies to our next KILL_HITS hits and we survive the tower's
--- shots and his hits meanwhile. Damage after armor (GetActualIncomingDamage), the tower's damage read from the unit.
+-- shots and his hits meanwhile. Damage after armor (GetActualIncomingDamage), the tower's damage from the game files.
 function X.KillOk(bot, hero, tower)
 	if not Fu.IsValidHero(hero) or tower == nil or tower:IsNull() then
 		return false
 	end
 	local ourHit = hero:GetActualIncomingDamage(bot:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
-	local towerHit = bot:GetActualIncomingDamage(tower:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
+	-- The tower's damage from the game files (#348): an enemy tower in fog refuses GetAttackDamage.
+	local towerHit = bot:GetActualIncomingDamage(Fu.TowerValues.Damage(tower) or 0, DAMAGE_TYPE_PHYSICAL)
 	local heroHit = bot:GetActualIncomingDamage(hero:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
 	local ok = LaneTowerRules.TowerKillOk(hero:GetHealth(), ourHit, bot:GetHealth(), towerHit, heroHit)
 	if ok and DotaTime() >= (bot._towerKillLogAt or -999) then

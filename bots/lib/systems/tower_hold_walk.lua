@@ -269,11 +269,8 @@ function TowerHoldWalk.TryFinish(bot, hold, tower)
 	end
 	local ok, s, distance = pcall(function()
 		local raw = bot:GetAttackDamage() or 0
-		local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
-		if type(perHit) ~= "number" or perHit <= 0 then
-			local armor = tower:GetArmor() or 0
-			perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
-		end
+		-- No engine read on a tower in fog (#348): the game-file armor then.
+		local perHit = Fu.TowerValues.HitOn(tower, raw)
 		local attackRange = bot:GetAttackRange() or 150
 		local reach = attackRange + bot:GetBoundingRadius() + tower:GetBoundingRadius()
 		local dist = GetUnitToUnitDistance(bot, tower)
