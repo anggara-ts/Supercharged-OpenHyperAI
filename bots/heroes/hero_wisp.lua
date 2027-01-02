@@ -1207,21 +1207,42 @@ end
 -- invisible=false, all why=landed, so the Cape's modifier was still on her while IsInvisible() read false. Leads, none
 -- proven: an enemy Dust within its 1050 radius (game 261 t=2034, 955 away), an enemy line that saw True Sight on her
 -- (305 t=4748 sentry-skip why=true-sight), an enemy Dust in the same second (288 t=2432). Checked on the hold's thinks
--- only, printed once per Relocate: when the invisibility goes from on to off, or at the return if it never came. The
--- reveal modifier names are the ones hero_templar_assassin.lua reads (X.MeldRevealed), unverified there too.
--- Line: [SHy-WISP] glimmer-lost after=hidden|never sinceReturn= cape= truesight= dust= action= ability= hitAgo= mods=.
-local function glimmerLost(state, h, now)
-	if h.lostLogged then
-		return
+-- only, at most one line of each kind per Relocate: "never" when the invisibility has not come once the fade can be
+-- over (RelocateRules.GlimmerNeverDue), "hidden" when it goes from on to off (also after a "never": game 439 t=2877
+-- printed "never" at the landing of a late Cape, and nothing of what came after). The reveal modifier names are the
+-- ones hero_templar_assassin.lua reads (X.MeldRevealed), unverified there too. towerDist: the nearest enemy tower
+-- (RelocateRules.CapeHidden), -1 when none within 1600.
+-- Line: [SHy-WISP] glimmer-lost after=hidden|never sinceReturn= cape= truesight= dust= towerDist= action= ability=
+-- hitAgo= mods=.
+local function enemyTowerDist()
+	local nearest = -1
+	for _, tower in pairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			local distance = GetUnitToUnitDistance(bot, tower)
+			if nearest < 0 or distance < nearest then
+				nearest = distance
+			end
+		end
 	end
+	return nearest
+end
+local function glimmerLost(state, h, now)
 	if bot:IsInvisible() then
 		h.seen = true
 		return
 	end
-	if not h.seen and now < state.returnAt then
+	local kind = "hidden"
+	if not h.seen then
+		if not RelocateRules.GlimmerNeverDue(now, state.returnAt, state.glimmerCastAt or state.glimmerOrderAt) then
+			return
+		end
+		kind = "never"
+	end
+	h.lost = h.lost or {}
+	if h.lost[kind] then
 		return
 	end
-	h.lostLogged = true
+	h.lost[kind] = true
 	local active = bot:GetCurrentActiveAbility()
 	local mods = {}
 	-- The whole list (a late-game Io carries about 14), so a reveal applied last is not cut off.
@@ -1233,14 +1254,15 @@ local function glimmerLost(state, h, now)
 	end
 	print(
 		string.format(
-			"[SHy-WISP] t=%.0f wisp glimmer-lost after=%s sinceReturn=%.1f cape=%s truesight=%s dust=%s action=%s"
-				.. " ability=%s hitAgo=%.1f mods=%s",
+			"[SHy-WISP] t=%.0f wisp glimmer-lost after=%s sinceReturn=%.1f cape=%s truesight=%s dust=%s towerDist=%.0f"
+				.. " action=%s ability=%s hitAgo=%.1f mods=%s",
 			now,
-			h.seen and "hidden" or "never",
+			kind,
 			now - state.returnAt,
 			tostring(bot:HasModifier("modifier_item_glimmer_cape_fade")),
 			tostring(bot:HasModifier("modifier_truesight")),
 			tostring(bot:HasModifier("modifier_item_dustofappearance")),
+			enemyTowerDist(),
 			tostring(bot:GetCurrentActionType()),
 			(active ~= nil and active.GetName ~= nil) and active:GetName() or "-",
 			math.min(bot:TimeSinceDamagedByAnyHero(), 99),
@@ -1248,14 +1270,28 @@ local function glimmerLost(state, h, now)
 		)
 	)
 end
+-- Is Io hidden by her Cape now, or did an enemy reveal her (RelocateRules.CapeHidden)? Returns the text of the
+-- hidden= reveal= towerDist= fields of the glimmer-hold end and relocate-back lines.
+local function capeVerdict(state)
+	local cast = state.glimmerCast == true
+	local towerDist = cast and enemyTowerDist() or -1
+	local hidden, reveal = RelocateRules.CapeHidden({
+		cast = cast,
+		invisible = bot:IsInvisible(),
+		dust = bot:HasModifier("modifier_item_dustofappearance"),
+		truesight = bot:HasModifier("modifier_truesight"),
+		towerDist = towerDist,
+	})
+	return string.format("hidden=%s reveal=%s towerDist=%.0f", hidden, reveal, towerDist)
+end
 -- The glimmer hold (RelocateRules.GlimmerHold): while Io's own Cape fades or hides her around the return, move orders
 -- only. The cast hold (bot._castHoldUntil, renewed every think) skips our Lua mode Thinks (OhaCastGuard) and the item
 -- think, which calls X.CastHoldTick and so this; Io's own casts wait as this returns true. The move goes out after the
 -- mode Think of the frame, so it also replaces an attack from Valve's attack mode. She walks to the ally who comes
 -- along on the tether (it holds), else stands until the return and walks home after it. Returns true when it ordered.
 -- Lines (once per Relocate): [SHy-WISP] glimmer-hold start left= tethered= and glimmer-hold end why= secs= moves=
--- attacks= atReturn= invisible= (attacks: thinks that found an attack order to replace; atReturn: invisible at the
--- first think after the return).
+-- attacks= atReturn= invisible= hidden= reveal= towerDist= (attacks: thinks that found an attack order to replace;
+-- atReturn: invisible at the first think after the return; hidden, reveal: capeVerdict).
 local function glimmerHold(state, now)
 	local hold, why = RelocateRules.GlimmerHold({
 		ordered = state.glimmerOrdered == true,
@@ -1278,14 +1314,15 @@ local function glimmerHold(state, now)
 			h.ended = true
 			print(
 				string.format(
-					"[SHy-WISP] t=%.0f wisp glimmer-hold end why=%s secs=%.1f moves=%d attacks=%d atReturn=%s invisible=%s",
+					"[SHy-WISP] t=%.0f wisp glimmer-hold end why=%s secs=%.1f moves=%d attacks=%d atReturn=%s invisible=%s %s",
 					now,
 					why,
 					now - h.at,
 					h.moves,
 					h.attacks,
 					h.atReturn == nil and "-" or tostring(h.atReturn),
-					tostring(bot:IsInvisible())
+					tostring(bot:IsInvisible()),
+					capeVerdict(state)
 				)
 			)
 		end
@@ -1651,13 +1688,14 @@ local function relocateTick()
 	if now >= state.returnAt + RelocateRules.GLIMMER_HOLD_AFTER then
 		print(
 			string.format(
-				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d glimmer=%s invisible=%s",
+				"[SHy-WISP] t=%.0f wisp relocate-back ally=%s ioFountain=%d allyFountain=%d glimmer=%s invisible=%s %s",
 				now,
 				state.allyName,
 				Fu.GetDistanceFromAllyFountain(bot),
 				unitAlive(state.ally) and Fu.GetDistanceFromAllyFountain(state.ally) or -1,
 				tostring(state.glimmerCast == true),
-				tostring(bot:IsInvisible())
+				tostring(bot:IsInvisible()),
+				capeVerdict(state)
 			)
 		)
 		returnWatch = {

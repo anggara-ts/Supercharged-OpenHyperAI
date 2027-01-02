@@ -315,7 +315,8 @@ end
 -- returnAt }.
 -- Returns hold, why: true "invisible" | "fading"; false "none" | "dead" | "not-cast" | "landed" | "gone".
 RelocateRules.GLIMMER_HOLD_AFTER = 1.5
--- Seconds from the order in which neither the modifier nor the invisibility shows yet (initial_fade_delay 0.5 + thinks).
+-- Seconds from the order in which neither the modifier nor the invisibility shows yet (initial_fade_delay 0.5 + thinks;
+-- datafeed item 254, 2027-01-03: initial_fade_delay 0.5, AbilityCooldown 15).
 RelocateRules.GLIMMER_FADE_GRACE = 0.8
 -- The cast hold (bot._castHoldUntil) is set this far ahead, every think: it runs out by itself if her think stops.
 RelocateRules.GLIMMER_HOLD_STEP = 0.3
@@ -339,6 +340,49 @@ function RelocateRules.GlimmerHold(o)
 		return true, "fading"
 	end
 	return false, "gone"
+end
+
+-- The glimmer-lost "never" line waits until the Cape's fade can be over: at the return, or GLIMMER_FADE_GRACE after the
+-- cast when that is later. Game 439 t=2877: the Cape was ordered 0.4 s before the return (its 15 s cooldown, datafeed
+-- item 254, had run from a Cape on herself 1 s before the Relocate), the line fired at the landing while the fade still
+-- ran, and the later loss of the invisibility was never printed.
+function RelocateRules.GlimmerNeverDue(now, returnAt, orderAt)
+	return now >= math.max(returnAt or 0, (orderAt or -math.huge) + RelocateRules.GLIMMER_FADE_GRACE)
+end
+
+-- Is Io hidden by her Cape after the return, and if not, did an enemy reveal her (#47, game 439)? The verdict of the
+-- glimmer-hold end and relocate-back lines (hidden= reveal=). Games 258-439: 31 of 216 Cape returns ended with
+-- invisible=false; of the 20 with a glimmer-lost line, 18 had an enemy Dust on her (game 439 t=3858: primal_beast
+-- "use why=about-to-fade on=wisp"). Game 439 t=2878: no Dust, no True Sight modifier read, she landed where she left,
+-- near the Radiant bottom T3 she had been pushing (likely, not measured), and Primal Beast, who had blinked onto her,
+-- was hitting her 1 s later. Towers reveal: the game's
+-- modifier_tower_truesight_aura reads "Reveals nearby invisible units" (resource/localization/abilities_english.txt,
+-- game files 2026-12-23); npc_units.txt gives the towers no ability and no radius for it, so TOWER_TRUESIGHT is
+-- unverified and the lines print the raw towerDist= as well. modifier_truesight read false on all 27 glimmer-lost
+-- lines, so a sentry or Gem may not show under that name.
+-- o = { cast = her Cape went off on this Relocate, invisible = IsInvisible(), dust, truesight = the reveal modifiers on
+-- her, towerDist = the nearest enemy tower (-1: none within 1600) }.
+-- Returns hidden, reveal: "-" "-" (no Cape); "true" "-"; "revealed" "dust" | "truesight" | "tower"; "false" "-" (not
+-- hidden and no reveal read: ours to find).
+RelocateRules.TOWER_TRUESIGHT = 700
+function RelocateRules.CapeHidden(o)
+	if not o.cast then
+		return "-", "-"
+	end
+	if o.invisible then
+		return "true", "-"
+	end
+	if o.dust then
+		return "revealed", "dust"
+	end
+	if o.truesight then
+		return "revealed", "truesight"
+	end
+	local towerDist = o.towerDist or -1
+	if towerDist >= 0 and towerDist <= RelocateRules.TOWER_TRUESIGHT then
+		return "revealed", "tower"
+	end
+	return "false", "-"
 end
 
 -- Rescue Relocate (maintainer, 2026-11-22: tether a healthy, ready ally and Relocate onto a gank in another lane,

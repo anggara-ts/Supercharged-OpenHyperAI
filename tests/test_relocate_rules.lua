@@ -466,6 +466,37 @@ T.test("relocate: move orders only while Io's own Glimmer Cape hides her around 
 	T.ok(R.GLIMMER_HOLD_STEP < R.GLIMMER_FADE_GRACE, "a stopped think lets go soon")
 end)
 
+-- Game 439 t=2877: a Cape ordered 0.4 s before the return printed glimmer-lost after=never at the landing, mid-fade.
+T.test("relocate: the glimmer-lost never line waits for the Cape's fade (game 439)", function()
+	local R = load()
+	T.ok(not R.GlimmerNeverDue(99.9, 100, 98.5), "before the return")
+	T.ok(R.GlimmerNeverDue(100, 100, 98.5), "an early Cape: at the return")
+	T.ok(not R.GlimmerNeverDue(100, 100, 99.6), "a late Cape still fading at the landing")
+	T.ok(R.GlimmerNeverDue(99.6 + R.GLIMMER_FADE_GRACE, 100, 99.6), "a late Cape: once the fade can be over")
+	T.ok(R.GlimmerNeverDue(100, 100, nil), "no order time: at the return")
+end)
+
+-- Game 439: of two Cape returns that ended visible, one was an enemy Dust (t=3858), one likely a tower (t=2878).
+T.test("relocate: hidden by the Cape after the return, or revealed by the enemy (game 439)", function()
+	local R = load()
+	local function ask(changes)
+		local o = { cast = true, invisible = false, dust = false, truesight = false, towerDist = -1 }
+		for key, value in pairs(changes) do
+			o[key] = value
+		end
+		local hidden, reveal = R.CapeHidden(o)
+		return hidden .. " " .. reveal
+	end
+	T.eq(ask({ cast = false, invisible = true }), "- -", "no Cape on this Relocate")
+	T.eq(ask({ invisible = true }), "true -")
+	T.eq(ask({ invisible = true, dust = true }), "true -", "still hidden: nothing to explain")
+	T.eq(ask({ dust = true }), "revealed dust")
+	T.eq(ask({ truesight = true }), "revealed truesight")
+	T.eq(ask({ towerDist = R.TOWER_TRUESIGHT }), "revealed tower")
+	T.eq(ask({ towerDist = R.TOWER_TRUESIGHT + 1 }), "false -", "a tower farther off")
+	T.eq(ask({}), "false -", "no reveal read: ours to find")
+end)
+
 T.test("relocate: the tether goes to the most hurt candidate (#47, game 240)", function()
 	local R = load()
 	T.eq(R.TetherPick({}), nil)
