@@ -1690,6 +1690,20 @@ local function ConsiderBuyback()
 		local enemiesNearAncient = Fu.GetEnemiesAroundLoc(ancient:GetLocation(), 1500)
 		local alliesNearAncient = Fu.GetAlliesNearLoc(ancient:GetLocation(), 1500)
 		if enemiesNearAncient > 1 and #alliesNearAncient == 0 and remainingRespawnTime > 20 then
+			-- [SHy-BUYBACK] controlled-creep (#14): a creep an enemy hero controls is in the score behind this buyback.
+			pcall(function()
+				local note = Fu.ControlledCreepThreat(ancient:GetLocation(), 1500, 1)
+				if note ~= nil then
+					print(
+						string.format(
+							"[SHy-BUYBACK] t=%.0f %s controlled-creep what=buyback %s",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							note
+						)
+					)
+				end
+			end)
 			Buyback.BuybackNow("ancient-hp", ancientHp, remainingRespawnTime)
 			return
 		end
