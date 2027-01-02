@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -148,6 +149,33 @@ local primalRoarAbility =
 -- Hidden without the Scepter (Fu.CanCastAbility checks IsHidden).
 local summonThunderhideAbility =
 	SafeAbility(bot:GetAbilityByName("beastmaster_summon_thunderhide"), "beastmaster_summon_thunderhide", "beastmaster")
+-- The reworked Summon Raptor (#348): its two hawks take no orders, circle him (roaming_radius 280) and attack enemies
+-- within attack_radius 500 (game data 2026-12-11, npc_dota_hero_beastmaster.txt beastmaster_summon_raptor). The cast
+-- reach for an engaged or chasing hero is that attack radius (the old 450 was from the old hawk).
+local raptorReach = GameValues.Get("beastmaster_summon_raptor", "attack_radius") or 500
+-- [SHy-BEASTMASTER] t= beastmaster summon=boar|raptor mode= target= dist= enemies= : each Razorback / Raptor order, at
+-- most once per 3 s per summon (a refused order repeats every think; boar and raptor have their own throttle, so a
+-- raptor cast right after a boar is not lost). The target is passed in: this helper is defined above the
+-- `local botTarget` of SkillsComplement, so the name here would be an unset global.
+local function LogSummon(which, target)
+	local now = DotaTime()
+	bot._shySummonLogAtBy = bot._shySummonLogAtBy or {}
+	if now < (bot._shySummonLogAtBy[which] or -999) then
+		return
+	end
+	bot._shySummonLogAtBy[which] = now + 3
+	print(
+		string.format(
+			"[SHy-BEASTMASTER] t=%.0f beastmaster summon=%s mode=%d target=%s dist=%.0f enemies=%d",
+			now,
+			which,
+			bot:GetActiveMode(),
+			Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "-",
+			Fu.IsValid(target) and GetUnitToUnitDistance(bot, target) or -1,
+			#Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
+		)
+	)
+end
 local wildAxesDesire, wildAxesLocation
 local summonRazorbackDesire
 local summonRaptorDesire
@@ -205,6 +233,7 @@ function X.SkillsComplement()
 	end
 	summonRazorbackDesire = X.ConsiderCallOfTheWildBoar()
 	if summonRazorbackDesire > 0 then
+		LogSummon("boar", botTarget)
 		bot:Action_UseAbility(summonRazorbackAbility)
 		return
 	end
@@ -229,6 +258,7 @@ function X.SkillsComplement()
 	end
 	summonRaptorDesire = X.ConsiderCallOfTheWildHawk()
 	if summonRaptorDesire > 0 then
+		LogSummon("raptor", botTarget)
 		bot:Action_UseAbility(summonRaptorAbility)
 		return
 	end
@@ -494,7 +524,7 @@ function X.ConsiderCallOfTheWildHawk()
 		if
 			Fu.IsValidTarget(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
-			and Fu.IsInRange(bot, botTarget, 450)
+			and Fu.IsInRange(bot, botTarget, raptorReach)
 			and not Fu.IsSuspiciousIllusion(botTarget)
 			and not Fu.IsDisabled(botTarget)
 			and not Fu.IsTaunted(botTarget)
@@ -515,7 +545,7 @@ function X.ConsiderCallOfTheWildHawk()
 			and enemiesNearby
 			and Fu.IsValidHero(enemiesNearby[1])
 			and Fu.CanCastOnNonMagicImmune(enemiesNearby[1])
-			and Fu.IsInRange(bot, enemiesNearby[1], 450)
+			and Fu.IsInRange(bot, enemiesNearby[1], raptorReach)
 			and Fu.IsRunning(enemiesNearby[1])
 			and enemiesNearby[1]:IsFacingLocation(bot:GetLocation(), 30)
 			and not Fu.IsSuspiciousIllusion(enemiesNearby[1])

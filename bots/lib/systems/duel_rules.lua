@@ -18,6 +18,7 @@
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 local FogFight = require(GetScriptDirectory() .. "/lib/systems/fog_fight")
 local FogFightRules = require(GetScriptDirectory() .. "/lib/systems/fog_fight_rules")
+local CastCensus = require(GetScriptDirectory() .. "/lib/systems/cast_census")
 
 local DuelRules = {}
 
@@ -1396,6 +1397,8 @@ function DuelRules.Read(bot)
 	-- The fogged-cast listener (fog_fight.lua, [SHy-FOGCAST]): installed once per team's Lua state; the Roshan kill
 	-- read once a second.
 	pcall(FogFight.Tick)
+	-- Our heroes' spell and item casts, counted and printed every 5 minutes (cast_census.lua, [SHy-CASTS], #47).
+	pcall(CastCensus.Tick)
 	if not bot:IsAlive() or bot:IsIllusion() then
 		bot._duelHeld = nil
 		return nil, nil

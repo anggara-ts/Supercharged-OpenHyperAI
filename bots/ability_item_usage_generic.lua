@@ -2233,6 +2233,32 @@ function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
 	end
 	return true
 end
+-- No farm TP while the bot answers a human order (#684; maintainer, 2026-12-31: "yes" to the default; game 341 t=2292:
+-- Invoker on the way to a Tormentor order, `tpscroll why=飞鞋带线 targetLane=bot` took him to the bottom T2 and the
+-- order gave up). Called last in each farm TP's condition, so it logs only a TP it stops. Line (once per 10s per bot):
+-- [SHy-TP] tp-skip why=order reason= id= kind=.
+function Usage.FarmTpOrderSkip(unit, reason)
+	local order = require(GetScriptDirectory() .. "/lib/systems/human_orders").Responding(unit)
+	if order == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpOrderLogAt or -999) then
+		unit._farmTpOrderLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=order reason=%s id=%s kind=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(order.id),
+				tostring(order.kind)
+			)
+		)
+	end
+	return true
+end
 -- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
 -- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
 -- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
@@ -2300,6 +2326,8 @@ function Usage.NoteHeavyThink(unit, waits)
 	end
 	if not waits then
 		stat.ran = stat.ran + 1
+		-- The tick the heavy part ran in, for [SHy-PERFTICK] heavy= (bots/lib/systems/perf_tick.lua).
+		unit._heavyThinkRanAt = now
 	elseif unit._heavyThinkCalm then
 		stat.calmWait = stat.calmWait + 1
 	else
@@ -3528,6 +3556,8 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 end
 -- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
 Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+-- Area initiators open into packed enemies when allies can follow (#228, the blink-hold branch below).
+Usage.AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 Usage.BLINK_ITEMS = {
 	item_blink = true,
 	item_overwhelming_blink = true,
@@ -4033,6 +4063,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 				end
 			else
+				-- (#228) An area initiator may still go in: 3+ enemy heroes in its spell's radius at the spot and 2+
+				-- allies who can follow within 3.5s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
+				local areaDesire, areaLocation = Usage.AreaOpen.BlinkOpen(bot, castRange, botTarget)
+				if areaDesire > 0 then
+					return areaDesire, areaLocation, "ground", nil
+				end
 				Usage.LogBlinkInitiate("blink-hold", 10, #alliesNearTarget, enemyCountNearTarget, weAreStronger)
 			end
 		end
@@ -8108,7 +8144,17 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
-		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
+		-- Not while our base needs the bot (#294, game 245 t=2004: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim).
+		-- The fountain TPs back to a lane (tower, front, safe front) are farm TPs too (#684, game 343 t=4160: Invoker
+		-- obeyed a Tormentor order at the fountain, dist=14051, and in the same second `tpscroll why=fountain TP out`
+		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown). Asked last, so it logs only a
+		-- TP it stops.
+		if
+			fountainTpLocation ~= nil
+			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not require(GetScriptDirectory() .. "/lib/systems/defend").FountainTpHold(bot, fountainTpLocation)
+			and not Usage.FarmTpOrderSkip(bot, "fountain-out")
+		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
 			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
@@ -8766,6 +8812,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if tpLocation ~= nil and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "farm") then
 			tpLocation = nil
 		end
+		if tpLocation ~= nil and Usage.FarmTpOrderSkip(bot, "fountain-farm") then
+			tpLocation = nil
+		end
 		if tpLocation ~= nil then
 			hEffectTarget = tpLocation
 			castReason = "出去发育"
@@ -8812,6 +8861,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
 					and #alliesNearLane == 0
 					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+					and not Usage.FarmTpOrderSkip(bot, "boots-lane")
 				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
@@ -8835,6 +8885,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
 				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
+				and not Usage.FarmTpOrderSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
@@ -16581,10 +16632,11 @@ function Usage.SaveBuffLeft()
 	return Fu.SaveBuffLeft(bot)
 end
 -- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
--- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+-- retreating when the buff landed (Fu.SaveLandingLeaving: the note retreat's desire takes, or taken here on the landing
+-- think; game 320 t=2241 beastmaster printed `tp-skip why=grave-fight` there before the note existed).
 function Usage.GraveLeaving()
 	local selfCast = (bot._graveUntil or -999) > DotaTime()
-	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	local leaving = Fu.SaveLandingLeaving(bot)
 	return selfCast, leaving
 end
 function Usage.LeavesUnderSave()

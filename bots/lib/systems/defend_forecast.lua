@@ -1543,6 +1543,20 @@ function DefendForecast.TowerLow(tower)
 	return Rules.GivenUp(hp, heroAge, GlyphReady()) or DefendForecast.GivenUpTower(tower)
 end
 
+-- The team's forecast of a hero group on one of our outer towers (Rules.LaneWhy with Rules.MIN_GROUP heroes:
+-- tower-fell / group-near, not a "wave"), read within 2 s: { lane = "top" / "mid" / "bot", tier =, enemies = }, else
+-- nil. A read of the team's last forecast, no tick (every bot's defend desire ticks it). human_orders.lua reads it: a
+-- Roshan or Tormentor order is refused while it holds ("Defend mid first", #222; maintainer, 2026-12-30: "yes bot may
+-- refuse to prioritize defending lane over roshan/tormentor").
+function DefendForecast.HeroPush()
+	local st = teams[GetTeam()]
+	local forecast = st ~= nil and st.forecast or nil
+	if forecast == nil or DotaTime() - (st.at or -999) > 2 or (forecast.enemies or 0) < Rules.MIN_GROUP then
+		return nil
+	end
+	return { lane = LANE_NAMES[forecast.lane], tier = forecast.tier, enemies = forecast.enemies }
+end
+
 -- The team is pre-defending (Rules.TeamPreDefend, live game 131): a pre-defend trade and a sent bot whose defend lift
 -- holds on the forecast lane (DefendDesire stamps it), both read within Rules.LIFT_FRESH seconds. A read of the team's
 -- last forecast, no tick (every bot's defend desire ticks it). Returns on, the forecast lane, and the lift's age.

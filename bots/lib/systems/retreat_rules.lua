@@ -243,7 +243,7 @@ end
 -- Retreating at the landing: retreat was the active mode, or the retreat desire was at least GRAVE_RETREAT_DESIRE
 -- within GRAVE_RETREAT_WINDOW seconds before the modifier was first seen (highAt: the last time it was; nil: never).
 -- Decided once when the modifier is first seen (Fu.NoteSaveLanding), so the mode change the buff causes (retreat
--- switches off under a grave) doesn't flip it.
+-- switches off under a grave for a hero that fights on, RetreatRules.SaveBuffRetreatOff) doesn't flip it.
 RetreatRules.GRAVE_RETREAT_DESIRE = 0.9
 RetreatRules.GRAVE_RETREAT_WINDOW = 1.0
 function RetreatRules.RetreatingAtLanding(retreatActive, now, highAt)
@@ -289,6 +289,31 @@ function RetreatRules.GraveTp(left, channel, ttd, hp, homeDist, disabled, selfCa
 		return true, "low-hp"
 	end
 	return false, "grave-safe"
+end
+
+-- Does retreat switch off under the buff (#375, game 120 review)? Under a grave a hero can't die, so retreat lets go
+-- while more than SAVE_BUFF_OFF seconds are left and the hero fights on (maintainer, 2026-12-13: "huskar that is
+-- committing and being graved is the good combo"). But a hero that leaves under it (the same rule as the TP home:
+-- it cast the save on itself, or it was retreating when the buff landed) kept losing its walk out: with retreat off,
+-- Valve's evasive mode held it. Game 256, t=3230-3235: Dazzle graved himself at 26% HP, both death samples
+-- `mode=evasive/1.00` at the same spot -2797,-3548, dead as the 5s grave ended; game 257 t=1302-1308: graved himself
+-- at 43% HP, `before: mode=evasive/1.00`, dead at the end of it. A leaving hero keeps retreat on and walks home.
+--   left      seconds left of the Shallow Grave / False Promise modifier (0 without one)
+--   tping     it is channelling a TP, or the grave TP has just been ordered (Usage.GraveTp, bot._graveTpUntil)
+--   selfCast, leaving: as in RetreatRules.GraveTp
+-- Returns: off (retreat returns NONE), why: nil (no buff or too little left) | "tp" | "leave" | "fight".
+RetreatRules.SAVE_BUFF_OFF = 3
+function RetreatRules.SaveBuffRetreatOff(left, tping, selfCast, leaving)
+	if left == nil or left <= RetreatRules.SAVE_BUFF_OFF then
+		return false, nil
+	end
+	if tping then
+		return false, "tp"
+	end
+	if selfCast or leaving then
+		return false, "leave"
+	end
+	return true, "fight"
 end
 
 -- Would the bot die before its finishing hit lands? Then the retreat rules give no "finish the kill" exemption.

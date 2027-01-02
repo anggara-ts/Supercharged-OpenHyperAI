@@ -80,8 +80,38 @@ Measured on the maintainer's laptop (build bebd18b, Dota client closed):
   while N stays under the core count (memory per server not measured).
 - Each server showed about 8% of the laptop's CPU in Task Manager (maintainer, 2026-12-27: "same ~8% cpu usage each
   instance so i think we can run up to 4 instances in parallel when you need it, or in series depending on your
-  needs"): up to `--instance 4` side by side.
+  needs"). That was later capped at three (see Several servers: the limit and the efficiency cores).
 - The default stays at 4, the measured ceiling.
+
+### Several servers: the limit and the efficiency cores
+
+- **At most three servers at a time** (maintainer, 2026-12-31: "4 headless is too much, next we run max 3"). With four side by
+  side, four cores ran at full load and the other eight stayed low ("why only 4 cpu at max util? other 8 low util").
+- **Name a console by its last nine digits, not four.** The ids of two rounds can end alike: on 2027-01-02 a reader
+  that took "the console ending 3601" found two files and left that game out.
+- **The exception: three more on the efficiency cores.** Pinned by CPU affinity, three servers on the performance cores
+  and three on the efficiency cores ran together (maintainer approved it as a trial, 2026-12-31). On this laptop the
+  masks were `0xC03` (performance) and `0x3FC` (efficiency), set about a minute after each server starts (PowerShell
+  `(Get-Process -Id <pid>).ProcessorAffinity = 0xC03`, the server found by the `-port` in its command line).
+  Game seconds per wall second, by game phase, in that 3 + 3 round:
+
+  | Game time | Performance cores | Efficiency cores |
+  |---|---:|---:|
+  | 0-15 min | 2.43 | 1.94 |
+  | 15-30 min | 2.31 | 1.90 |
+  | 30-45 min | 2.53 | 2.06 |
+  | 45+ min | 2.50 | 2.21 |
+
+  Three servers alone on the performance cores ran at 2.5 to 3.2. With 3 + 3, six games took about 30 minutes, against
+  four in about 27 minutes before: about 50% more games per hour. An efficiency-core game plays every tick like the
+  others, only slower, so its bot decisions are the same; its `[SHy-PERF]` times are not comparable with a
+  performance-core game.
+- **A different lineup per server.** All servers play the one `vscripts/bots`, and only `hero_selection.lua` reads the
+  lineup (`Customize.Radiant_Heros` / `Dire_Heros`), when the server loads the map. So servers started one at a time,
+  with the exported `customize/general.lua` replaced before each start and the next one started once the last has printed
+  its ten `[SHy-PICK] ... pick team=` lines, each play their own ten heroes (the all-heroes sweep, 2027-01-02: six
+  servers, each with its intended picks). `headless-game.js` starts all its instances at once, so this needs one run of
+  it per server, each with its own port.
 
 ## Does a sped-up game play like a normal one?
 
@@ -97,8 +127,11 @@ Yes, as far as the bots can tell (checked against the lobby game 257 of the same
   match trace) and by `pause_diff.lua`, which calls a think gap a pause when wall time runs ahead of game time: at a
   timescale above 1 it can miss a pause, never invent one. No script uses the engine's asynchronous path query
   (`GeneratePath`), whose answer could come back after more ticks in a sped-up game.
-- **Script cost per tick is comparable.** `[SHy-PERF]` ms are CPU time per game second; the first 11 minutes read about
-  24-25 ms/s per bot headless and about 20 ms/s in game 257 (few samples, other load on the laptop). Each bot's first
+- **Script cost per tick compares between headless games run the same way, not with a lobby game.** `[SHy-PERF]` ms
+  are CPU time per game second. For the same code and heroes the timed script reads 11 to 23% higher in a lobby than
+  on one headless server, and two servers side by side read about 1.5 times as much as one (#543, 2026-12-29;
+  `docs/TICK_AND_PERFORMANCE.md`, "Words and meters"). The first read went the other way, about 24-25 ms/s per bot
+  headless against about 20 ms/s in game 257 (few samples, other load on the laptop). Each bot's first
   over-budget window after the pre-game start reads about 10x (`ItemUsageThink=.../3002`): the game clock goes from
   -5 back to -90 when pre-game starts, so that "10 s" window covers about 100 game seconds. Ignore it.
 - Commonly repeated advice that does not apply here: `fps_max` and graphics settings (a dedicated server draws
@@ -144,4 +177,7 @@ stubs and the sampler):
   match and stops its servers when one starts (see Beside an idle client).
 - The server warned "Version out of date (GC wants 7057, we are 7052)" and ran anyway (LAN, no matchmaking); check
   Steam for a Dota update before trusting a game's numbers against the live patch.
-- Whether a client on the same machine can join a server as a spectator is not tried yet.
+- A client does not join such a server (maintainer, 2026-12-28: "i never made to connect a client to separate server.
+  the dota still need the game coordinator even in a local host lobby"). So a headless game cannot be watched, and
+  the client's share of a lobby frame cannot be measured by pointing a client at one (#543). A CPU recording of a
+  lobby game names it by module instead (`tools/cpu-trace.bat`).

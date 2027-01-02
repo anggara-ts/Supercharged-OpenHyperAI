@@ -195,6 +195,44 @@ T.test("Perf: quiet under budget, but [SHy-PERFSUM] prints every 5 minutes", fun
 	T.ok(string.find(sums[1], "why=total ms/s=0.5 ", 1, true), "whole-window average: " .. sums[1])
 	T.ok(string.find(sums[1], "top=test.cheap=", 1, true), "top function: " .. sums[1])
 	T.ok(string.find(sums[1], " slow=0 ", 1, true), "no slow call: " .. sums[1])
+	-- #543: the same 5 minutes with every entry point; no named helper ran, so no kind=detail line.
+	local all = printedWith("[SHy-PERFALL]")
+	T.eq(#all, 1, "one full list")
+	T.ok(string.find(all[1], " kind=fn window=", 1, true), "entry points: " .. all[1])
+	T.ok(string.find(all[1], " line=1/1 ", 1, true), "one line: " .. all[1])
+	T.ok(string.find(all[1], "list=test.cheap=", 1, true), "the entry point: " .. all[1])
+end)
+
+T.test("Perf.FormatAll: every name, biggest first, in lines the console keeps whole", function()
+	local Perf = perf()
+	local map, counts = {}, {}
+	for i = 1, 60 do
+		local name = string.format("mode_number_%02d.GetDesire", i)
+		map[name] = i / 1000
+		counts[name] = i * 10
+	end
+	map["tiny.Think"] = 0.00001
+	counts["tiny.Think"] = 1
+	local lines = Perf.FormatAll(600, "lich", "fn", map, counts, 300)
+	T.ok(#lines >= 2, "more than one line: " .. #lines)
+	local seen = 0
+	for i, line in ipairs(lines) do
+		T.ok(#line < 1000, "under the console's cut: " .. #line)
+		T.ok(string.find(line, "[SHy-PERFALL] t=600 lich kind=fn window=300s ", 1, true), "head: " .. line)
+		T.ok(string.find(line, string.format(" line=%d/%d ", i, #lines), 1, true), "numbered: " .. line)
+		T.ok(string.find(line, " total=1830ms ", 1, true), "the total, with what the list leaves out: " .. line)
+		for _ in string.gmatch(line, "mode_number_%d%d%.GetDesire=") do
+			seen = seen + 1
+		end
+	end
+	T.eq(seen, 60, "every name once")
+	local first = "list=mode_number_60.GetDesire=60.0ms/600,mode_number_59.GetDesire=59.0ms/590,"
+	T.ok(string.find(lines[1], first, 1, true), "biggest first, with call counts: " .. lines[1])
+	T.ok(not string.find(table.concat(lines, " "), "tiny.Think", 1, true), "an entry under 0.05 ms is left out")
+	local helpers = Perf.FormatAll(600, "lich", "detail", { EatForage = 0.0123, item_tango = 0.004 }, nil, 300)
+	T.eq(#helpers, 1, "one line of helpers")
+	T.ok(string.find(helpers[1], "list=EatForage=12.3ms,item_tango=4.0ms", 1, true), "no call counts: " .. helpers[1])
+	T.eq(#Perf.FormatAll(600, "lich", "detail", nil, nil, 300), 0, "nothing to list, no line")
 end)
 
 T.test("the item think still runs end to end with its item rules and gates timed", function()
@@ -280,6 +318,55 @@ T.test("Perf.DetailSince: steps of a helper go to detail=, nil without a clock r
 	T.ok((detail["blink.retreat"] or 0) > 0, "first step")
 	T.ok((detail["blink.farm"] or 0) > 0, "second step")
 	T.eq(detail["blink.none"], nil, "no reading, no step")
+end)
+
+T.test("Perf.Step: back-to-back steps of a desire go to detail=, the last one ended by the timed call", function()
+	local Perf = perf()
+	steppingClock()
+	local bot = GetBot()
+	local early = true
+	local desire = Perf.Wrap("team_roam.GetDesire", function()
+		Perf.Step("roam.start")
+		Perf.Step("roam.help")
+		if early then
+			return 0.4 -- an early return inside a step: the timed call ends it
+		end
+		Perf.Step("roam.hunt")
+		return 0.9
+	end)
+	T.eq(desire(), 0.4, "the desire passes through")
+	local detail = bot._perf.detail or {}
+	T.ok((detail["roam.start"] or 0) > 0, "first step")
+	T.ok((detail["roam.help"] or 0) > 0, "the step open at the early return")
+	T.eq(detail["roam.hunt"], nil, "a step never reached is not listed")
+	early = false
+	T.eq(desire(), 0.9)
+	detail = bot._perf.detail or {}
+	T.ok((detail["roam.hunt"] or 0) > 0, "the last step, ended by the call")
+	local split = 0
+	for _, seconds in pairs(detail) do
+		split = split + seconds
+	end
+	T.ok(split <= bot._perf.sum["team_roam.GetDesire"] + 1e-9, "the steps fit inside the calls")
+	-- A call that starts no step adds none: the last step ended with the call before.
+	local other = Perf.Wrap("laning.GetDesire", function() end)
+	local before = detail["roam.hunt"]
+	other()
+	T.eq((bot._perf.detail or {})["roam.hunt"], before, "nothing added outside the desire")
+	-- Perf.Step(nil) ends the running step without starting one.
+	local stopped = Perf.Wrap("farm.GetDesire", function()
+		Perf.Step("farm.scan")
+		Perf.Step(nil)
+	end)
+	stopped()
+	local scan = (bot._perf.detail or {})["farm.scan"]
+	T.ok((scan or 0) > 0, "the ended step is kept")
+	other()
+	T.eq((bot._perf.detail or {})["farm.scan"], scan, "and does not grow afterwards")
+	-- A step started outside a timed call is dropped when the next timed call starts.
+	Perf.Step("stray.step")
+	other()
+	T.eq((bot._perf.detail or {})["stray.step"], nil, "not added to the next call")
 end)
 
 T.test("Perf.Format: unsplit stays on the line when the parts are cut to the top few", function()
