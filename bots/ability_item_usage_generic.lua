@@ -16011,6 +16011,9 @@ end
 function ItemUsageThink()
 	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
 	PerfParts.Lap("trackers")
+	-- [SHy-GCRUN] (#543, test only, off unless a test copy sets Customize.Gc_Run): the script runs the Lua collector
+	-- for this team. Ahead of every gate below: a stopped collector must always get its next check.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/gc_run").Tick)
 	local _perfT0 = nil
 	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
 	pcall(Usage.BlinkSampleWantOut)
