@@ -797,8 +797,19 @@ worth 5 to 7 FPS at game 356's frame times and about 8 at game 343's.
   3,109 self-checks. The collector's long step in minutes 60 to 70 was 7.1 and 7.8 ms, against 8.8 and 10.3 ms in
   game 335 (one game each, other lineups). What is still returned comes from two places: the creep-attack damage
   read of the last hit (`Fu.GetCreepAttackProjectileWillRealDamage`, 46% of the sampled entries, 69% in the first
-  25 minutes) and the outpost mode's Chain Frost check, which asks about every allied hero near the bot on each
-  desire call (31%, 45% after minute 25; that game had no Lich).
+  25 minutes) and the outpost mode's Chain Frost check, which asked about every allied hero near the bot on each
+  desire call (31%, 45% after minute 25; that game had no Lich). That check no longer reads projectiles: it finds a
+  Chain Frost by the cast callback and the modifiers the orb leaves (`bots/lib/systems/chain_frost.lua`; three
+  headless games with a Lich: 45 casts reported, and none of the 202 lines of the projectile rule came without one).
+  Before against after, three headless games each with the same ten heroes, to game second 2900 (games 393 to
+  395 after; 2027-01-02):
+  - Script time: about the same. The outpost desire against the rune desire of the same game is 0.98 to 0.99
+    before and 0.94 to 0.95 after, about 0.005 ms a tick for ten bots. The old read was not heavy.
+  - The leak: calls of the leaking method go from 18,200 to 19,100 per five minutes (both teams) to 12,500 to
+    12,600, the entries leaked from 1,590 to 1,770 to 1,420 to 1,490, and the outpost check from 25 to 27% of the
+    sampled leaking reads to none.
+  - What a Chain Frost does to the team: 2.55 heroes slowed a cast before (40 casts), 2.26 after (145 casts, with
+    games 396 to 407). About a tenth fewer; the before sample is too small to call it proven.
 
 ### Looked at and not done
 
@@ -850,9 +861,8 @@ A slow game is not always the scripts. Check these first:
 - Repeat "enemy heroes in sight" on a second captured game, then find the timed part that rises.
 - A call trace game, to settle steps 2 to 4 and 8 to 10 of the tick order.
 - The `GetIncomingTrackingProjectiles()` leak: the per-frame read saves 37% to 41% of the entries (game 343). Of
-  what is left, the outpost mode's Chain Frost check could run only when the enemy can cast Chain Frost (proposed,
-  not decided); the last-hit damage read could only ask less often, which changes last-hit timing and is a decision
-  for the maintainer. Also what the memory from before the horn is.
+  what is left, the outpost mode's Chain Frost check is gone (see above); the last-hit damage read could only ask
+  less often, which changes last-hit timing and is a decision for the maintainer. Also what the memory from before the horn is.
 - A second traced game, with a recording after minute 60, where the tick frame is longest.
 - A full team fight on screen by module: the two fights the recordings of game 343 caught are small (8 and 9
   seconds) and probably off screen. More traced games will catch one; a recording cannot be started by hand
