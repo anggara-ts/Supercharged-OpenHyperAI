@@ -509,8 +509,8 @@ What is left, and what each can buy:
 - **Less garbage: fewer cycles, not a shorter long step.** A cycle starts when the memory has doubled, so half the
   garbage is half the cycles. Ticks with a collection are 60 to 79% of the ticks at 8 ms and more, so that would
   remove about a third of those at most, and about 0.07 ms a tick per team. Unlike pause 400 it does not pay with a
-  longer step, because no more piles up per cycle. Half is not in reach by cutting a few places ("Which code
-  allocates" below).
+  longer step, because no more piles up per cycle. Where the garbage is made is known by entry point, not yet by
+  cause ("Which code allocates" below).
 - **Less that stays alive: a shorter long step.** The step's floor follows the live tables, as the leak table above
   says (about 4 ms with an empty projectile answer, 11 ms with the real call, late in a game). What else stays
   alive (28 MB a minute after the scripts load) is not measured.
@@ -524,25 +524,31 @@ What is left, and what each can buy:
 `[SHy-PERFALLOC]` (`docs/MEASURING_PERFORMANCE.md`) in three headless games of 2027-01-02 (test/next `efc18d4`,
 game 356's heroes, the part readings switched on, first 2900 game seconds): the Lua memory the timed calls ended
 higher by, all ten bots, is 5.07 MB a game second. 2.6% of the calls ended with less memory and are left out, about
-6% of every big name's calls alike.
+6% of every big name's calls alike. It fits the heap: 2.5 MB a second per team over a cycle of 9 s is about 23 MB,
+and the memory swings between about 25 and 50 MB.
 
 | By kind of entry point | kb a second | Share of the memory | Share of the script time |
 |---|---|---|---|
-| The desires (`GetDesire` of all modes) | 3,189 | 63% | about 43% |
+| The desires (`GetDesire` of all modes) | 3,189 | 63% | 43% |
 | `ItemUsageThink` | 1,399 | 28% | 45% |
 | The modes' `Think` | 341 | 7% | |
 | The other every-tick thinks | 144 | 3% | |
 
 - **A desire round of one bot allocates about 100 kb** (3,189 kb a second over 32 rounds a second). That is why a
   collection costs more the more rounds a tick holds.
-- **No single culprit.** Defend's three lanes 859 kb a second (17%; its steps `defend.threat` 323 and
+- **Spread over the entry points.** Defend's three lanes 859 kb a second (17%; its steps `defend.threat` 323 and
   `defend.building` 231), the hero spells 418, the retreat desire 394 (`retreat.read` 115), team roam 312
   (`roam.specialUnits` 124), the item rules 291, push's three lanes 281, farm 270, ward 248, outpost 240, roam
   hits 211, rune 197, Roshan 180, the laning think 178, self-items 165.
-- **So less garbage is a small lever.** Defend's two steps halved would be about 5% less garbage and perhaps 3%
-  fewer dear ticks. Take it where a step is cut for its time anyway, not as a campaign.
-- **What it points to is where the collector's work falls**: on the ticks with desire rounds. That is the
-  script-run collector above.
+- **This is by caller, not by cause.** Per ms of their own script time the desires allocate alike: 44 to 64 kb
+  (retreat 47, team roam 46, farm 49, rune 46, Roshan 44, ward 62, outpost 61, defend top 64; defend mid and bot
+  85 and 91, push top 34). The item think is at 21 (its item rules 25, self-items 17, trackers 16, watchers 11;
+  the hero spells 44). A rate that steady across unrelated desires points to a kind of work they share, such as
+  the unit and hero lists the engine returns as new tables on every call. What inside an entry point allocates is
+  not measured. First places to read: the ward desire (its two supports allocate about 19 kb a call; the cores
+  leave in its first lines) and defend's two steps.
+- **The collector's work falls on the ticks with desire rounds** either way. That is the script-run collector
+  above.
 
 ### The same meters with Valve's bots
 
@@ -833,8 +839,8 @@ A slow game is not always the scripts. Check these first:
   module names only.
 - Why our tick frames are more uneven than Valve's at the same median cost (game 356: 5.3% against 1.9% of them
   5 ms or more above the median). From the script's side the lumps are known ("What a dear tick holds": desire
-  rounds, and a collection on top of them), the collector's settings do not help, and the garbage is spread over
-  everything a desire round does ("Which code allocates"). Open: the script running the collector. Also
+  rounds, and a collection on top of them), the collector's settings do not help, and the garbage is made mostly
+  by the desires ("Which code allocates"). Open: what inside them allocates, and the script running the collector. Also
   open: what stays alive, which sets the long step; spreading the desire rounds of a team's bots over the ticks
   (not looked at); and a lobby capture joined with the per-tick line, to see what a dear tick does to a frame.
 - Why the light frames grow with our bots in game 356 (3.2 to 4.6 ms) and not with Valve's. (Its lighter picture,
