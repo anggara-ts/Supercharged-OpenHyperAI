@@ -15,6 +15,10 @@
 -- to TA that has empty backpack slot". With all nine slots full the item put aside can't come back (one item stays
 -- on the ground), so a core whose nine slots are full (bagFull) goes after a core with any free slot. An item put aside is the cheapest one the bot can spare (boots or a passive like
 -- Octarine Core only if it must), and it is never sold.
+-- Maintainer (2027-01-02, open question 5, "apply the default answers to the delegated questions"): the underfarmed
+-- hand-over applies only when the offlaner is within UNDERFARMED_DIST (800) of the Aegis; farther away the normal
+-- claim order picks the taker. Games 398 (t=2364, dist=3321) and 407 (t=4563, dist=3802): the underfarmed claim went
+-- to Kunkka 3300-3800 away while four allies stood at the Aegis, and it was left on the ground.
 local RoshanDropRules = {}
 
 -- Allies within this range of the Aegis count as near (the walking range the claim already used).
@@ -26,6 +30,9 @@ RoshanDropRules.KEEP = 6000
 -- lost. A claimer that can stay comes first: HP at least FIT_HP, not retreating, within FIT_DIST of the Aegis.
 RoshanDropRules.FIT_HP = 0.35
 RoshanDropRules.FIT_DIST = 800
+-- The underfarmed hand-over only to an offlaner this close to the Aegis (maintainer, 2027-01-02, open question 5:
+-- "only within 800"). A value of the decision, not game data; the same number as FIT_DIST, kept apart on purpose.
+RoshanDropRules.UNDERFARMED_DIST = 800
 -- The claimer so far hands the claim over when it has to leave (retreating, or HP under LEAVE_HP: lower than
 -- FIT_HP, so a claimer hit once at the pit doesn't flip it) and an ally who can stay is there.
 RoshanDropRules.LEAVE_HP = 0.25
@@ -120,15 +127,17 @@ end
 -- humanWait = true while a human near still gets the first go }. Every tier below picks the first by Before (a
 -- core, then the most kills, then KDA, then the nearer).
 -- Returns the claimer's entry (nil: nobody), why, and on a handover why the claimer so far left (Leaving); on
--- why "underfarmed" the fourth value is the pos 1/2 entry that was passed over. Before puts a core with a free slot
--- ahead of a bagFull core in every tier (fit, handover, walk, weak, far):
+-- why "underfarmed" the fourth value is the pos 1/2 entry that was passed over. The fifth value: the offlaner the
+-- underfarmed hand-over would have picked but for his distance (farther than UNDERFARMED_DIST), else nil. Before puts
+-- a core with a free slot ahead of a bagFull core in every tier (fit, handover, walk, weak, far):
 --   kept       the claimer so far, still alive, able and within KEEP (staying, or nobody fit to take over)
 --   handover   the claimer so far has to leave and a fit bot near takes over; the caller excludes the old one
 --   human      a human ally is near and still gets the first go (bots leave it to the player)
 --   most-kills, support-free, put-aside
 --              the first of the fit bots (Fit: HP, not retreating, within FIT_DIST); why is its Rank
 --   underfarmed that first bot is pos 1 or 2 with a net worth under the offlaner's (pos 3, alive, able, near,
---              staying): the offlaner takes it, unless his nine slots are full and the first bot's are not
+--              staying, within UNDERFARMED_DIST): the offlaner takes it, unless his nine slots are full and the
+--              first bot's are not. Farther than UNDERFARMED_DIST, the first bot keeps its rank (fifth value)
 --   walk       nobody fit: the first of the bots near that can stay (further than FIT_DIST)
 --   weak       nobody near can stay: the first of the bots near (one that has to leave still beats nobody)
 --   far        nobody near can take it: the first of the rest within KEEP
@@ -185,7 +194,11 @@ local function ClaimByRule(cands, o)
 				and (fit.nw or 0) < (offlaner.nw or 0)
 				and not (offlaner.bagFull == true and fit.bagFull ~= true)
 			then
-				return offlaner, "underfarmed", nil, fit
+				if (offlaner.dist or math.huge) <= RoshanDropRules.UNDERFARMED_DIST then
+					return offlaner, "underfarmed", nil, fit
+				end
+				-- Only the distance bars him (2027-01-02, open question 5): the normal order; the caller logs the skip.
+				return fit, RoshanDropRules.Rank(fit), nil, nil, offlaner
 			end
 		end
 		return fit, RoshanDropRules.Rank(fit)
@@ -306,15 +319,17 @@ end
 -- nearest has to put an item aside (FreeSlotFirst). Against such a taker, neither the pick's own walk nor `kept` holds
 -- the claim for a pick or claimer that has to put an item aside, unless the pick's nine slots are full (it keeps the
 -- claim while no ally is nearer).
+-- The fifth value (the offlaner a far underfarmed hand-over skipped, ClaimByRule) comes only with the claim rule's own
+-- pick; a contest answer drops it.
 function RoshanDropRules.AegisClaimer(cands, o)
 	o = o or {}
-	local pick, why, leaving, passed = ClaimByRule(cands, o)
+	local pick, why, leaving, passed, skipped = ClaimByRule(cands, o)
 	if pick == nil or pick.human then
-		return pick, why, leaving, passed
+		return pick, why, leaving, passed, skipped
 	end
 	local held = pick.disabled or nil
 	if not o.contest and held == nil then
-		return pick, why, leaving, passed
+		return pick, why, leaving, passed, skipped
 	end
 	local current, nearest = nil, nil
 	for _, c in ipairs(cands) do
@@ -340,7 +355,7 @@ function RoshanDropRules.AegisClaimer(cands, o)
 		nearest = free
 	end
 	if nearest == nil or nearest == pick then
-		return pick, why, leaving, passed
+		return pick, why, leaving, passed, skipped
 	end
 	-- The pick goes for it itself (it is only left out of the takers for a full bag, or it ties with the nearest):
 	-- the claim does not move away from the Aegis. Unless a taker with a free main slot goes first (FreeSlotFirst) and
@@ -352,7 +367,7 @@ function RoshanDropRules.AegisClaimer(cands, o)
 		and nearest.dist >= (pick.dist or math.huge)
 		and not (pick.bagFull ~= true and RoshanDropRules.FreeSlotFirst(nearest, pick))
 	then
-		return pick, why, leaving, passed
+		return pick, why, leaving, passed, skipped
 	end
 	if
 		current ~= nil

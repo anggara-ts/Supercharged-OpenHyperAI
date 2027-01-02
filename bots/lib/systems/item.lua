@@ -1728,8 +1728,8 @@ function Item.AegisAsideItem(hero)
 	return RoshanDropRules.AsideItem(items)
 end
 -- One Aegis claim per team (#15). Who: maintainer 2026-12-13, the core with the most kills (the offlaner when the
--- pos 1/2 is underfarmed), full main slots no reason to pass him over, all nine full puts him after a core with room
--- (replacing 2026-12-03 "aegis to core first unless
+-- pos 1/2 is underfarmed and, since 2027-01-02, the offlaner is within 800 of the Aegis), full main slots no reason
+-- to pass him over, all nine full puts him after a core with room (replacing 2026-12-03 "aegis to core first unless
 -- inventory full"): RoshanDropRules.Before and AegisClaimer.
 -- Games 058, 063 and 067: two bots each dropped an item for the same Aegis (`room dropped ... for=aegis` from two
 -- heroes within 2s), because the claim went to the closest core and flipped as both walked in. Now the claim is
@@ -1743,6 +1743,10 @@ end
 -- claim. The claim line then reads why=contest or why=disabled, released=<the claimer before>:<contest, or what
 -- holds it>, and every claim line ends with enemy=<the enemy hero seen nearest to the Aegis>:<its distance to it>
 -- (enemy=- with none seen in the last CONTEST_SECONDS).
+-- The underfarmed hand-over only within RoshanDropRules.UNDERFARMED_DIST of the Aegis (maintainer, 2027-01-02, open
+-- question 5; games 398 and 407 left it on the ground for an offlaner 3300-3800 away): a claim line whose pick kept
+-- its normal rank because the offlaner was too far reads skip=underfarmed-far skipHero=<the offlaner>
+-- skipDist=<his distance to the Aegis>; every other claim line reads skip=-.
 local AEGIS_STUCK_SECONDS = 10
 local aegisClaims = {}
 -- What keeps a hero from walking to the Aegis or picking it up now, or nil: the "disabled" of the contest rule. The
@@ -1831,7 +1835,7 @@ local function AegisCandidates(loc)
 	end
 	return cands
 end
-local function AegisClaimLog(state, pick, why, cands, passed)
+local function AegisClaimLog(state, pick, why, cands, passed, skipped)
 	local runnerUp = nil
 	for _, c in ipairs(cands) do
 		if
@@ -1857,11 +1861,21 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 	if state.enemyAt ~= nil and DotaTime() - state.enemyAt <= RoshanDropRules.CONTEST_SECONDS then
 		enemy = string.format("%s:%.0f", tostring(state.enemyName), state.enemyDist or -1)
 	end
+	-- The underfarmed hand-over skipped for the offlaner's distance (2027-01-02, open question 5), or "-".
+	local skip = "-"
+	if skipped ~= nil then
+		skip = string.format(
+			"underfarmed-far skipHero=%s skipDist=%.0f skipNw=%.0f",
+			HeroShort(skipped.unit),
+			skipped.dist or -1,
+			skipped.nw or 0
+		)
+	end
 	pcall(
 		print,
 		string.format(
 			"[SHy-ROSH] t=%.0f %s aegis-claim hero=%s kda=%.2f why=%s pos=%d dist=%.0f near=%d next=%s released=%s"
-				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s bagFull=%s enemy=%s",
+				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s bagFull=%s enemy=%s skip=%s",
 			DotaTime(),
 			pick ~= nil and HeroShort(pick.unit) or "team",
 			pick ~= nil and HeroShort(pick.unit) or "none",
@@ -1880,7 +1894,8 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 			pick ~= nil and pick.nw or 0,
 			passed ~= nil and string.format("%s:nw=%.0f", HeroShort(passed.unit), passed.nw or 0) or "-",
 			pick ~= nil and (pick.bagFull and "yes" or "no") or "-",
-			enemy
+			enemy,
+			skip
 		)
 	)
 	state.released = nil
@@ -1972,7 +1987,7 @@ function Item.AegisClaim(loc)
 		state.contestUntil = now + RoshanDropRules.CONTEST_SECONDS
 		state.enemyName, state.enemyDist, state.enemyAt = HeroShort(enemy), enemyDist, now
 	end
-	local pick, why, leaving, other = RoshanDropRules.AegisClaimer(cands, {
+	local pick, why, leaving, other, skipped = RoshanDropRules.AegisClaimer(cands, {
 		current = state.current,
 		excluded = state.excluded,
 		humanWait = RoshanDropRules.HumanFirstGo(now - state.seen),
@@ -2005,7 +2020,7 @@ function Item.AegisClaim(loc)
 		state.logged = true
 		state.current = id
 		state.bestDist, state.bestAt = pick ~= nil and pick.dist or nil, now
-		AegisClaimLog(state, pick, why, cands, passed)
+		AegisClaimLog(state, pick, why, cands, passed, skipped)
 	end
 	state.unit = pick ~= nil and pick.unit or nil
 	state.why = why

@@ -601,6 +601,7 @@ T.test("aegis claim: one claimer for the team (best KDA of one rank), one line",
 		"one claim line"
 	)
 	T.eq(printed("aegis%-claim"), 1, "and no other")
+	T.eq(printed("aegis%-claim .* enemy=%S+ skip=%-"), 1, "no underfarmed hand-over skipped: skip=-")
 	-- The claimer takes it: the Aegis leaves the ground and turns up in his bag.
 	_G.GetDroppedItemList = function()
 		return {}

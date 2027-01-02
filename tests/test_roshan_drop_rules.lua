@@ -154,6 +154,52 @@ T.test("aegis rules: an underfarmed carry or mid hands it to the offlaner", func
 	T.eq(why, "most-kills", "why")
 end)
 
+T.test("aegis rules: the underfarmed hand-over only to an offlaner within 800 (2027-01-02, question 5)", function()
+	local R = rules()
+	T.eq(R.UNDERFARMED_DIST, 800, "the decision's distance")
+	local carry = cand(10, 6, 1, 300, { kills = 8, nw = 9000 })
+	local pick, why, _, passed, skipped = R.AegisClaimer({ carry, cand(12, 2, 3, 800, { nw = 11000 }) })
+	T.eq(pick.id, 12, "800 away: the offlaner, as before")
+	T.eq(why, "underfarmed", "why")
+	T.eq(passed.id, 10, "the passed core")
+	T.eq(skipped, nil, "nothing skipped")
+	pick, why, _, passed, skipped = R.AegisClaimer({ carry, cand(12, 2, 3, 801, { nw = 11000 }) })
+	T.eq(pick.id, 10, "801 away: the normal order, the carry")
+	T.eq(why, "most-kills", "why: the carry's own rank")
+	T.eq(passed, nil, "no core passed over")
+	T.eq(skipped.id, 12, "the offlaner skipped for his distance")
+	-- Game 398, t=2364: Kunkka (pos 3, nw 15763) 3321 from the Aegis got it over Viper (pos 1, nw 13074) at the pit,
+	-- with four allies near; nobody took it.
+	local viper = cand(10, 9, 1, 150, { kills = 9, nw = 13074 })
+	local kunkka = cand(12, 29, 3, 3321, { kills = 11, nw = 15763 })
+	pick, why, _, _, skipped = R.AegisClaimer({ viper, kunkka, cand(14, 3, 5, 200), cand(15, 2, 4, 250) })
+	T.eq(pick.id, 10, "game 398: Viper at the pit")
+	T.eq(why, "most-kills", "why")
+	T.eq(skipped.id, 12, "Kunkka skipped")
+	-- Game 407, t=4563: the same with a free main slot on Kunkka (3802 away).
+	pick, why, _, _, skipped = R.AegisClaimer({
+		cand(10, 13, 1, 180, { kills = 10, nw = 23468 }),
+		cand(12, 10.25, 3, 3802, { kills = 10, nw = 32706, freeSlot = true }),
+	})
+	T.eq(pick.id, 10, "game 407: the carry at the pit")
+	T.eq(skipped.id, 12, "the far offlaner skipped")
+	-- Not the distance alone: no skip to report.
+	pick, why, _, _, skipped = R.AegisClaimer({ carry, cand(12, 2, 3, 3000, { nw = 8000 }) })
+	T.eq(pick.id, 10, "not underfarmed")
+	T.eq(skipped, nil, "not underfarmed: no skip")
+	pick, why, _, _, skipped = R.AegisClaimer({ carry, cand(12, 2, 3, 3000, { nw = 11000, retreating = true }) })
+	T.eq(skipped, nil, "the offlaner has to leave: no skip")
+	-- A contest answer drops the skip (the claim moves to the nearest that can take it).
+	pick, why, _, _, skipped = R.AegisClaimer({
+		cand(10, 6, 1, 700, { kills = 8, nw = 9000 }),
+		cand(12, 2, 3, 3000, { nw = 11000 }),
+		cand(14, 1, 5, 100, { freeSlot = true }),
+	}, { contest = true })
+	T.eq(pick.id, 14, "a contest: the nearest with a free slot")
+	T.eq(why, "contest", "why")
+	T.eq(skipped, nil, "no skip on a contest answer")
+end)
+
 T.test("aegis rules: the order applies inside a tier: a fit support beats a core not at the pit", function()
 	local R = rules()
 	local support = cand(14, 9, 5, 212, { freeSlot = true })
