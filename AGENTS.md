@@ -231,8 +231,12 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    - What it cannot decide: items that need a human, the lobby bot difficulty or the client FPS stay pending, and no
      strategy decision or open question is settled from a headless game. Write it down for the maintainer (the
      `/goodnight` morning report, the issue card or PR) with the default answer and the evidence.
-   - A headless pass counts like any game pass for an item's verdict. A behaviour change the maintainer decided on
-     still waits for one game the maintainer watched before its PR merges.
+   - A headless pass counts like any game pass for an item's verdict, and a PR whose items all settle from the logs
+     merges on headless passes, a behaviour change the maintainer decided on included (maintainer, 2027-01-02: "if
+     the items can be settled using only logs, then you can merge. unless you need human to spectate"). A watched
+     game is needed only for an item whose effect a log line cannot show; write such an item as "needs the maintainer
+     watching" and say why the log can't settle it. An item that needs a human playing (a ping, an order, a chat
+     command, a human near a spot) still waits for a lobby game.
    - Never while the maintainer plays: a server takes a CPU core from the game. With the client idle in the menu it may
      run (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool reads the client's console,
      refuses while it is in a match and stops every server as soon as it starts one (`docs/HEADLESS_GAME.md`). Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
