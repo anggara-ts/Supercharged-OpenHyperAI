@@ -67,9 +67,9 @@ end)
 
 T.test("tormentor: the not-ready line names the first unmet gate, once per 60s per team (game 102)", function()
 	local R = load()
-	-- Spawn: 20 minutes (10 in turbo), and 10 minutes after a kill (5 in turbo).
-	T.eq(R.SpawnUp(19 * 60, false, 0), false, "before the first spawn")
-	T.eq(R.SpawnUp(20 * 60, false, 0), true, "first spawn")
+	-- Spawn: 15 minutes (Valve 7.38; 10 in turbo), and 10 minutes after a kill (5 in turbo).
+	T.eq(R.SpawnUp(15 * 60 - 1, false, 0), false, "before the first spawn")
+	T.eq(R.SpawnUp(15 * 60, false, 0), true, "first spawn")
 	T.eq(R.SpawnUp(10 * 60, true, 0), true, "turbo first spawn")
 	T.eq(R.SpawnUp(25 * 60, false, 20 * 60), false, "killed at 20:00: not back at 25:00")
 	T.eq(R.SpawnUp(30 * 60, false, 20 * 60), true, "back at 30:00")

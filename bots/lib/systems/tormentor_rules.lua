@@ -56,6 +56,8 @@ end
 -- (state), and a team give-up clears it. tormentorHp: the Tormentor's HP read by this bot now (nil: not in its view).
 -- Returns giveUp, writeKillTime: the kill time is written only when this bot has the Tormentor in view (a failed
 -- attempt on a live Tormentor blocks a respawn interval, as before); a bot that never got there just retries later.
+-- Its HP reads 1.00 as long as it lives (1 HP behind a shield), so TIMEOUT_KEEP_HP never holds in a game; a take that
+-- is under way is kept by the hits on it (tormentor_take_rules.lua TakeRuns).
 TormentorRules.TIMEOUT_SECONDS = 60
 TormentorRules.TIMEOUT_KEEP_HP = 0.3
 function TormentorRules.TimeoutGiveUp(state, startTime, now, tormentorHp)
@@ -86,9 +88,10 @@ function TormentorRules.StayWhy(smoked, killFresh, buyback, alliesAlive, enemies
 	return nil
 end
 
--- Spawn times: the values mode_assemble_with_humans_generic.lua has always used (first spawn at 20 minutes, 10 in
--- turbo; back 10 minutes after a kill, 5 in turbo). Not checked against the game data here (unverified).
-TormentorRules.FIRST_SPAWN_MINUTES = 20
+-- Spawn times: the first one at 15 minutes (Valve's patch notes, 7.38: "Tormentor now spawns for the first time at
+-- 15:00"; it was 20 here), and back 10 minutes after a kill. Turbo (10 and 5) and the respawn: the values the mode has
+-- always used, not checked against the game data (unverified).
+TormentorRules.FIRST_SPAWN_MINUTES = 15
 TormentorRules.FIRST_SPAWN_MINUTES_TURBO = 10
 TormentorRules.RESPAWN_MINUTES = 10
 TormentorRules.RESPAWN_MINUTES_TURBO = 5

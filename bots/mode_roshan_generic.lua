@@ -2007,6 +2007,22 @@ do
 		return roshanThink(...)
 	end
 end
+-- A committed Tormentor call holds the Roshan call for 20 s, renewed while the group goes at the Tormentor (#495 Q31 / Q50,
+-- bots/lib/systems/tormentor_tp.lua RoshanHold): the TPs are spent. A human's Roshan order and a committed take go on.
+-- After the raises above, so none of them lifts it; push.lua reads bot._roshDesireNow, so it gets the held answer too.
+-- Log [SHy-ROSH] tormentor-hold.
+do
+	local TormentorTp = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp")
+	local roshanGetDesire = GetDesire
+	GetDesire = function(...)
+		local desire = roshanGetDesire(...)
+		local held = TormentorTp.RoshanHold(bot, DotaTime(), desire)
+		if held ~= desire then
+			bot._roshDesireNow = held
+		end
+		return held
+	end
+end
 -- The answer the engine gets (after the strength-push and Roshan-window raises above), read by Think's think-hold
 -- guard: no commit or gather while the last answer was 0 (#12, game 088 t=1736).
 do

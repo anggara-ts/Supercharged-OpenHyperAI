@@ -89,6 +89,7 @@ end)
 local TEAM_CALL_KEYS = {
 	"can_try_tormentor",
 	"say_tormentor_ready",
+	"say_tormentor_ask",
 	"say_come_def",
 	"say_harass",
 	"say_assemble",

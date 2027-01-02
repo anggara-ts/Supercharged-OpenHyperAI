@@ -862,6 +862,10 @@ local function TickTeam(bot)
 			ok, why = false, "roshan-first"
 		end
 	end
+	-- A committed Tormentor call first (#495 game 306, TormentorTp.StrengthHold).
+	if ok and require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").StrengthHold(team, now, "start") then
+		ok, why = false, "tormentor-call"
+	end
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
 	end
@@ -937,6 +941,13 @@ local function Joins(bot, lane, everyone, roshanOk)
 	if Fu.IsDoingRoshan(bot) and not roshanOk then
 		return false
 	end
+	-- Nor a bot on a committed Tormentor call (#495 game 306, TormentorTp.StrengthHold).
+	if
+		bot.tormentor_state == true
+		and require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").StrengthHold(GetTeam(), DotaTime(), "join")
+	then
+		return false
+	end
 	local mode = bot:GetActiveMode()
 	if
 		(mode == BOT_MODE_DEFEND_TOWER_TOP or mode == BOT_MODE_DEFEND_TOWER_MID or mode == BOT_MODE_DEFEND_TOWER_BOT)
@@ -1005,6 +1016,12 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	if okSplit and splitDefender then
 		return splitDesire
 	end
+	-- A bot on a committed Tormentor call stays on it: its push desire (the group push's join included) stays under its
+	-- Tormentor desire while the commit holds (#495 item 22, TormentorTp.PushHold). [SHy-PUSH] push-hold why=tormentor-call.
+	local heldDesire, held = require(GetScriptDirectory() .. "/lib/systems/tormentor_tp").PushHold(bot, lane, base)
+	if held then
+		return heldDesire
+	end
 	if not okTick then
 		return baseDesire
 	end
@@ -1042,6 +1059,18 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 		)
 	end
 	return floor
+end
+
+-- A living bot of ours is in our Tormentor mode: on the way there, waiting at the gather spot or hitting it.
+local function IsTormentorGather()
+	local mode = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules").MODE
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil and ally:IsAlive() and ally:IsBot() and ally:GetActiveMode() == mode then
+			return true
+		end
+	end
+	return false
 end
 
 -- Farm desire during a window for a bot raised by it: at most FARM_CAP, so the bot walks to the lane.
@@ -1154,6 +1183,11 @@ function StrengthPush.RoshanDesire(bot, desire)
 		return desire
 	end
 	if not Rules.ROSH_BOOSTABLE[Rules.RoshBase(bot._roshWhy)] then
+		return desire
+	end
+	-- Not during a Tormentor gather (#495). Game 253, t=2110: four had answered the Tormentor call, one of them was
+	-- raised to Roshan, the others followed him in the same second (why=team-call), and both takes fell apart.
+	if IsTormentorGather() then
 		return desire
 	end
 	if not bot:IsAlive() or bot:IsIllusion() or bot:GetLevel() < 6 or Fu.GetHP(bot) < MIN_HP then
