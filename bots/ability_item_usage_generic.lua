@@ -16047,11 +16047,11 @@ function ItemUsageThink()
 	pcall(AeonHold.Track, bot)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
-	pcall(Usage.WatchStillUnderHit)
-	pcall(Usage.WatchArrivals)
 	-- The team's defend go (#466, PR #514 items 3 and 60): a bot it counts on that fights at the tower from another mode
 	-- commits to it at once (team_board.lua WatchGo); before any gate below, in every mode.
 	pcall(Usage.WatchBoardGo)
+	pcall(Usage.WatchStillUnderHit)
+	pcall(Usage.WatchArrivals)
 	pcall(Usage.DumpBotApi)
 	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
 	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
