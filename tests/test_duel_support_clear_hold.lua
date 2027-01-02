@@ -95,17 +95,13 @@ end)
 
 T.test("duel Q35: a support's held leave, pure (DuelRules.LaneGangSupportHeld)", function()
 	local R = rules()
-	local held = { verdict = "leave", at = 262, support = true, target = "dazzle", why = "lane-gang" }
-	T.ok(R.LaneGangSupportHeld(held, 262.25, 2, true), "0.25 s after the leave read")
-	T.ok(R.LaneGangSupportHeld(held, 265, 2, true), "3 s: still held")
-	T.ok(not R.LaneGangSupportHeld(held, 265.1, 2, true), "past VERDICT_HOLD_SECONDS")
-	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, false), "the held hero is gone")
-	T.ok(not R.LaneGangSupportHeld(held, 262.25, 1, true), "one enemy: not the two-hero read")
-	T.ok(not R.LaneGangSupportHeld(nil, 262.25, 2, true), "nothing held")
-	held.support = nil
-	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, true), "a core's (or the old rule's) leave is not latched")
-	held.support, held.verdict = true, "take"
-	T.ok(not R.LaneGangSupportHeld(held, 262.25, 2, true), "a take")
+	-- The bot's own support leave (bot._laneGangSupportLeave), not the held record (#661 item 3, games 386 / 415).
+	local leave = { at = 262, since = 262 }
+	T.ok(R.LaneGangSupportHeld(leave, 262.25, 2), "0.25 s after the leave read")
+	T.ok(R.LaneGangSupportHeld(leave, 265, 2), "3 s: still held")
+	T.ok(not R.LaneGangSupportHeld(leave, 265.1, 2), "past VERDICT_HOLD_SECONDS")
+	T.ok(not R.LaneGangSupportHeld(leave, 262.25, 1), "one enemy: not the two-hero read")
+	T.ok(not R.LaneGangSupportHeld(nil, 262.25, 2), "no support leave")
 end)
 
 T.test("duel Q35: game 328 t=262 Techies, one leave and one line across the 2x edge", function()
@@ -164,7 +160,7 @@ T.test("duel Q35: game 328 t=262 Techies, one leave and one line across the 2x e
 	T.near(bot._duelHeld.since, 262, 1e-6, "and keeps when the leave began")
 	-- t=266: trade reads past VERDICT_HOLD_SECONDS from the last real leave read: the leave ends.
 	at(266, 360, 4.12)
-	T.ok(not R.LaneGangSupportHeld(bot._duelHeld, 266, 2, true), "the latch has run out")
+	T.ok(not R.LaneGangSupportHeld(bot._laneGangSupportLeave, 266, 2), "the latch has run out")
 	-- t=266.3: a new leave prints a new line, sinceLast= since the first.
 	T.eq((at(266.3, 360, 3.7)), "leave", "a new leave")
 	T.eq(supportLines(), 2, "a new line for a new leave")
@@ -175,6 +171,91 @@ T.test("duel Q35: game 328 t=262 Techies, one leave and one line across the 2x e
 		end
 	end
 	T.ok(last ~= nil and string.find(last, "sinceLast=4.3", 1, true) ~= nil, "sinceLast= " .. tostring(last))
+end)
+
+-- A pos 4 Lich (as game 415) with two heroes near: R, bot, at(time, health, toDieEst) and the count of printed lines
+-- that contain a text.
+local function lichScene(time)
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", team = TEAM_RADIANT, time = time })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+	R.BotPosition = function()
+		return 4
+	end
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	for i = 1, 5 do
+		ours[i]._loc = Vector(-6000 + 100 * i, -6000, 0)
+		theirs[i]._loc = Vector(6000, 6000 + 100 * i, 0)
+	end
+	bot._loc, bot._maxHp = Vector(0, 0, 0), 600
+	theirs[1]._loc, theirs[2]._loc = Vector(200, 0, 0), Vector(300, 100, 0)
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	-- Our 256 per 3 s on a 700 HP hero: toKill = 8.2 s.
+	bot.GetEstimatedDamageToTarget = function()
+		return 256
+	end
+	local function at(now, health, toDieEst)
+		Stub.time, bot._hp = now, health
+		for i = 1, 2 do
+			theirs[i]._hp, theirs[i]._maxHp = 700, 700
+			theirs[i].GetEstimatedDamageToTarget = function()
+				return health / toDieEst / 2 * 3
+			end
+		end
+		return R.Read(bot)
+	end
+	local function lines(text)
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) ~= nil then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	return R, bot, at, lines
+end
+
+T.test("duel Q35: game 415 t=182 Lich, one leave and one line through half HP and back (#661 item 3)", function()
+	local _, bot, at, lines = lichScene(182)
+	-- t=182: hp=0.80, toDieEst=3.7 against toKill=8.2: the support leave and its line.
+	T.eq((at(182, 480, 3.7)), "leave", "the support leave")
+	T.eq(lines("lane-gang-support act=leave"), 1, "its line")
+	-- t=183: HP 0.56. The game's 1-v-1 stay read ended the held record here (Keep why=hp, no line): cleared by hand.
+	bot._duelHeld = nil
+	-- t=183.7: hp=0.49, toDieEst=2.5: the old under-half rule's leave, no support rule.
+	T.eq((at(183.7, 294, 2.5)), "leave", "the under-half leave")
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "it continues the support's leave")
+	T.near(bot._duelHeld.since, 182, 1e-6, "the leave began at t=182")
+	-- t=185: hp=0.54 after a tango, toDieEst=3.0: the support rule again, the same leave (game 415: a second line,
+	-- sinceLast=2.7).
+	T.eq((at(185, 324, 3.0)), "leave")
+	T.eq(lines("lane-gang-support act=leave"), 1, "one line per leave")
+end)
+
+T.test("duel Q35: game 415 t=588 Lich, a cleared held record inside the support's leave prints act=continue", function()
+	local _, bot, at, lines = lichScene(588)
+	T.eq((at(588, 432, 3.7)), "leave", "the support leave")
+	T.eq(lines("lane-gang-support act=leave"), 1, "its line")
+	-- Another read cleared the held record with no line (game 415 t=588 -> 589: a second line, sinceLast=0.3).
+	bot._duelHeld = nil
+	T.eq((at(588.3, 432, 3.7)), "leave", "still the leave")
+	T.eq(lines("lane-gang-support act=leave"), 1, "no second act=leave line")
+	T.eq(lines("lane-gang-support act=continue"), 1, "the continue line")
+	T.eq(lines("held=-"), 1, "it names the held record it found (none)")
+	T.ok(bot._duelHeld ~= nil and bot._duelHeld.support == true, "the held record is a support's leave again")
+	T.near(bot._duelHeld.since, 588, 1e-6, "since the leave began")
+	-- Cleared again inside the same leave: no second continue line (once per leave).
+	bot._duelHeld = nil
+	at(588.6, 432, 3.7)
+	T.eq(lines("lane-gang-support act=continue"), 1, "once per leave")
+	-- Dead: the support's leave ends with the bot.
+	bot._alive = false
+	at(589, 432, 3.7)
+	T.eq(bot._laneGangSupportLeave, nil, "a dead bot has no support leave")
 end)
 
 T.test("duel Q35: a support's held leave names every hero near at its leave read, pure (DuelRules.HeldFoe)", function()

@@ -305,19 +305,27 @@ end
 -- exactly the 2x edge; the next read 0.25 s later was just under it (why=trade, a stay), and the read after that a
 -- leave again, printed as a second lane-gang-support line in the same second. The held leave itself had stayed (the
 -- gap read kept it), only the read and its line had restarted. Now a "trade" stay read of the two-hero lane read does
--- not end a support's held leave: it stays a leave while the held record (bot._duelHeld, support = true) is
--- VERDICT_HOLD_SECONDS or less from its last leave read and the hero it names is still near (enemyCount 2+, as the
--- two-hero read needs). A latched read does not renew held.at, so the leave ends VERDICT_HOLD_SECONDS after the last
--- read that really said leave. The old rule's kill-first stay (why=kill) is not latched: it ends the leave as before.
--- HP lost does not end it (that is a reason to keep leaving; under half HP the old rule reads the estimate anyway).
--- Pure: true when the held record is such a leave.
-function DuelRules.LaneGangSupportHeld(held, now, enemyCount, heldNear)
-	return held ~= nil
-		and held.verdict == "leave"
-		and held.support == true
-		and heldNear == true
-		and (enemyCount or 0) >= 2
-		and now - (held.at or -999) <= DuelRules.VERDICT_HOLD_SECONDS
+-- not end a support's held leave: it stays a leave while the support's leave (below) is VERDICT_HOLD_SECONDS or less
+-- from its last leave read (enemyCount 2+, as the two-hero read needs). A latched read does not renew it, so the leave
+-- ends VERDICT_HOLD_SECONDS after the last read that really said leave. The old rule's kill-first stay (why=kill) is
+-- not latched. HP lost does not end it (that is a reason to keep leaving; under half HP the old rule reads the
+-- estimate anyway).
+-- The held leave belongs to the bot, not to its held record (#661 item 3, games 386 and 415, builds with the game 328
+-- fix above and the game 335 fix below): the record in bot._duelHeld is also written and cleared by the 1-v-1 read,
+-- the gap read and the fog and rupture rules, some of them with no line. Game 415 lich t=182: the support leave at
+-- hp=0.80; at t=183 HP 0.56 (probably a 1-v-1 stay read: Keep ends a held verdict on a 0.2 HP drop, why=hp, and a
+-- stay writes no line); the two-hero read's under-half leave at t=183.7 came with no support tag, and at t=185 (HP
+-- 0.54 after a tango) a second lane-gang-support line, sinceLast=2.7. Game 415 lich t=588 -> 589 (0.3 s, same target
+-- necrolyte) and game 386 oracle t=89 -> 91 (1.6 s, same target zuus, after Zeus's jump) lost the tag with no duel
+-- line in between; the log does not show which writer did it. So the leave is now a record on the bot itself
+-- (bot._laneGangSupportLeave { at, since }): opened by a support-rule leave read of the two-hero lane read, renewed
+-- by every leave read of that read (any rule, any target) while it is open, and open VERDICT_HOLD_SECONDS past the
+-- last one. The latch above and the one line per leave read it, not bot._duelHeld. A support-rule leave read inside
+-- it while the held record has no support tag prints `lane-gang-support act=continue` (once per leave) where the old
+-- code printed a second act=leave line.
+-- Pure: true when the bot's support leave (leave) is open; enemyCount: the enemy heroes near (the two-hero read).
+function DuelRules.LaneGangSupportHeld(leave, now, enemyCount)
+	return leave ~= nil and (enemyCount or 0) >= 2 and now - (leave.at or -999) <= DuelRules.VERDICT_HOLD_SECONDS
 end
 -- The held leave names every enemy hero near at its leave read (#661 item 3, game 335 t=585-586): primal_beast left
 -- Techies and Magnus at t=585 (target techies), and 1 s later Techies was out of the read with Magnus and a third hero
@@ -1288,15 +1296,10 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		return nil
 	end
 	local estimate = reach > 0 and bot:GetHealth() / math.max(1, theirDps) or nil
-	-- A support's held leave (DuelRules.LaneGangSupportHeld): a hero it names still near (DuelRules.HeldFoe).
+	-- A support's held leave: the bot's own record (DuelRules.LaneGangSupportHeld), not bot._duelHeld.
 	local prevHeld = bot._duelHeld
-	local heldNear = false
-	if prevHeld ~= nil and prevHeld.support == true then
-		for _, enemy in ipairs(enemies) do
-			heldNear = heldNear or DuelRules.HeldFoe(prevHeld, enemy)
-		end
-	end
-	local supportHeld = DuelRules.LaneGangSupportHeld(prevHeld, now, #enemies, heldNear)
+	local supportLeave = bot._laneGangSupportLeave
+	local supportHeld = DuelRules.LaneGangSupportHeld(supportLeave, now, #enemies)
 	-- The bot's position, read only when the support rule could change the answer (DuelRules.LaneGangSupport).
 	local position = DuelRules.LaneGangSupport(hp, estimate, toKill) and DuelRules.BotPosition(bot) or nil
 	local verdict, why, toDie, rule = DuelRules.LaneGang({
@@ -1310,6 +1313,31 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 	local latched = verdict ~= "leave" and why == "trade" and supportHeld
 	if latched then
 		verdict, why = "leave", "held"
+	end
+	-- [SHy-FIGHT] t= <hero> lane-gang-support act=continue target= hp= age= since= held=: a support-rule leave read
+	-- inside the bot's open support leave while the held record has no support tag (another read replaced or cleared
+	-- it; the old code printed a second act=leave line here). Once per leave. age= the seconds since the leave's last
+	-- leave read, since= since it began, held= the held record then (verdict:why, "-": none).
+	if
+		rule == "support"
+		and supportHeld
+		and not (prevHeld ~= nil and prevHeld.verdict == "leave" and prevHeld.support == true)
+		and supportLeave.continueLogged ~= true
+	then
+		supportLeave.continueLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s lane-gang-support act=continue target=%s hp=%.2f age=%.1f since=%.1f held=%s",
+				now,
+				Short(bot),
+				Short(target),
+				hp,
+				now - supportLeave.at,
+				now - supportLeave.since,
+				prevHeld ~= nil and (tostring(prevHeld.verdict) .. ":" .. tostring(prevHeld.why)) or "-"
+			)
+		)
 	end
 	-- [SHy-FIGHT] t= <hero> lane-gang-support act=leave pos= target= hp= targetHp= toKill= toDieEst= toDieMeas=
 	-- enemies= reach= allies= lane= sinceLast=: a pos 4 / 5 leaving a lost lane trade on the estimate (Q35), once per
@@ -1366,13 +1394,19 @@ local function LaneGangRead(bot, enemies, hp, toDieMeas, now, laneBy)
 		)
 	end
 	bot._laneGang = { at = now, target = verdict == "leave" and target or nil }
-	-- A latched read leaves the held record as it is (its at is not renewed). A leave read that continues a support's
-	-- held leave keeps its since (an agreeing read renews held.at, not since; DuelRules.LeavingAlly) and its tag.
+	-- A latched read leaves the held record and the bot's support leave as they are (not renewed). A leave read that
+	-- continues a support's leave keeps its since (an agreeing read renews held.at, not since; DuelRules.LeavingAlly)
+	-- and its tag, whatever the held record became in between (DuelRules.LaneGangSupportHeld).
 	if verdict == "leave" and not latched then
+		if supportHeld then
+			supportLeave.at = now
+		elseif rule == "support" then
+			bot._laneGangSupportLeave = { at = now, since = now }
+		end
 		bot._duelHeld = {
 			verdict = "leave",
 			at = now,
-			since = supportHeld and prevHeld.since or now,
+			since = supportHeld and supportLeave.since or now,
 			hp = hp,
 			target = target,
 			why = why,
@@ -1401,6 +1435,7 @@ function DuelRules.Read(bot)
 	pcall(CastCensus.Tick)
 	if not bot:IsAlive() or bot:IsIllusion() then
 		bot._duelHeld = nil
+		bot._laneGangSupportLeave = nil
 		return nil, nil
 	end
 	-- The HP share lost over the last LANE_BURST_SECONDS (game 186 fix, lane-burst): sampled before the no-read return
