@@ -1690,6 +1690,20 @@ local function ConsiderBuyback()
 		local enemiesNearAncient = Fu.GetEnemiesAroundLoc(ancient:GetLocation(), 1500)
 		local alliesNearAncient = Fu.GetAlliesNearLoc(ancient:GetLocation(), 1500)
 		if enemiesNearAncient > 1 and #alliesNearAncient == 0 and remainingRespawnTime > 20 then
+			-- [SHy-BUYBACK] controlled-creep (#14): a creep an enemy hero controls is in the score behind this buyback.
+			pcall(function()
+				local note = Fu.ControlledCreepThreat(ancient:GetLocation(), 1500, 1)
+				if note ~= nil then
+					print(
+						string.format(
+							"[SHy-BUYBACK] t=%.0f %s controlled-creep what=buyback %s",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							note
+						)
+					)
+				end
+			end)
 			Buyback.BuybackNow("ancient-hp", ancientHp, remainingRespawnTime)
 			return
 		end
@@ -5756,8 +5770,17 @@ Usage.ConsiderItemDesire["item_helm_of_the_dominator"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
+	-- "I already hold a dominated ancient" (#14). No unit has modifier_dominated (docs/BOT_API_RUNTIME.md): a creep a
+	-- hero controls reads IsDominated() and that hero's player ID. This rule takes no ancient itself (below), so the
+	-- guard only holds for one this bot got another way.
+	local botPlayerId = bot:GetPlayerID()
 	for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS)) do
-		if Fu.IsValid(creep) and creep:HasModifier("modifier_dominated") and creep:IsAncientCreep() then
+		if
+			Fu.IsValid(creep)
+			and creep:IsDominated()
+			and creep:GetPlayerID() == botPlayerId
+			and creep:IsAncientCreep()
+		then
 			return BOT_ACTION_DESIRE_NONE, hEffectTarget, "sCastType", castReason
 		end
 	end

@@ -593,6 +593,27 @@ local function installTeamInfo(Fu)
 		end
 		return Fu.GetEnemiesAroundLoc(GetAncient(bot:GetTeam()):GetLocation(), radius, detail)
 	end
+	-- For a log line where this score decides against a limit (#14): nil when no hero-controlled creep is counted,
+	-- else "threat= old=<the score with such a creep counted once, as before #14> limit= x2=<those creeps>
+	-- flipped=<yes: the score is above the limit only because they count twice> counted=<the units>".
+	function Fu.ControlledCreepThreat(location, radius, limit)
+		local counted = {}
+		local threat = Fu.GetEnemiesAroundLoc(location, radius, counted)
+		local controlled = counted.controlled or 0
+		if controlled == 0 then
+			return nil
+		end
+		local old = threat - controlled
+		return string.format(
+			"threat=%.1f old=%.1f limit=%s x2=%d flipped=%s counted=%s",
+			threat,
+			old,
+			tostring(limit),
+			controlled,
+			(threat > limit and old <= limit) and "yes" or "no",
+			table.concat(counted, ",")
+		)
+	end
 	function Fu.GetEnemiesAroundLoc(location, radius, detail)
 		if not radius then
 			radius = 2000
@@ -642,12 +663,22 @@ local function installTeamInfo(Fu)
 				end
 				if unit:IsCreep() then
 					threat = threat + 1
+					-- A creep an enemy hero controls counts twice, like an ancient (#14): it reads IsDominated(); no unit
+					-- has modifier_dominated (docs/BOT_API_RUNTIME.md), so Helm and Enchant creeps counted once before.
+					-- The detail entry of a creep that counts twice ends in ":x2".
 					if
 						unit:IsAncientCreep()
 						or unit:HasModifier("modifier_chen_holy_persuasion")
-						or unit:HasModifier("modifier_dominated")
+						or unit:IsDominated()
 					then
 						threat = threat + 1
+						if detail ~= nil then
+							detail[#detail] = detail[#detail] .. ":x2"
+							-- detail.controlled: the creeps only IsDominated() doubles, which counted once before #14.
+							if not (unit:IsAncientCreep() or unit:HasModifier("modifier_chen_holy_persuasion")) then
+								detail.controlled = (detail.controlled or 0) + 1
+							end
+						end
 					end
 				elseif string.find(unit:GetUnitName(), "spiderling") then
 					threat = threat + 0.1

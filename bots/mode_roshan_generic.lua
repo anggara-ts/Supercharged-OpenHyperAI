@@ -851,7 +851,26 @@ function GetDesireHelper()
 	end
 	-- Re-checked every think. A team that was strong enough once is not strong enough for the rest of the game.
 	hasEnoughDps = Fu.HasEnoughDPSForRoshan(aliveAllies)
-	if Fu.GetEnemiesAroundAncient(bot, 2000) > 2 or Fu.GetHP(GetAncient(bot:GetTeam())) < 0.6 then
+	local scoreCallsOff = Fu.GetEnemiesAroundAncient(bot, 2000) > 2
+	if scoreCallsOff or Fu.GetHP(GetAncient(bot:GetTeam())) < 0.6 then
+		-- [SHy-ROSH] controlled-creep (#14): a creep an enemy hero controls is in the score behind this call-off.
+		-- At most every 10 s per bot.
+		if scoreCallsOff and DotaTime() >= (bot._roshCreepLogAt or -99) then
+			bot._roshCreepLogAt = DotaTime() + 10
+			pcall(function()
+				local note = Fu.ControlledCreepThreat(GetAncient(bot:GetTeam()):GetLocation(), 2000, 2)
+				if note ~= nil then
+					print(
+						string.format(
+							"[SHy-ROSH] t=%.0f %s controlled-creep what=call-off %s",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							note
+						)
+					)
+				end
+			end)
+		end
 		return Ret(BOT_MODE_DESIRE_NONE, "base-threat")
 	end
 	-- A human's danger ping at the pit called Roshan off (#222, game 251: the four X-pinged bots backed off for about
