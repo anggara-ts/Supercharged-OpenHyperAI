@@ -240,6 +240,18 @@ T.test("chain frost: the marks are counted on living units in range (#543)", fun
 	T.eq(bound, 0)
 end)
 
+T.test("chain frost: the moved line shows the gain on the nearest ally (#543)", function()
+	local ChainFrost = load()
+	T.eq(
+		ChainFrost.FormatMoved(
+			622.4,
+			"lina",
+			{ rule = "few", after = 2.03, moved = 412, allyDist0 = 180, allyDist1 = 655, slowed = true }
+		),
+		"[SHy-OUTPOST] t=622 lina chain-frost-moved rule=few after=2.0 moved=412 allyDist0=180 allyDist1=655 gain=475 slowed=yes"
+	)
+end)
+
 T.test("chain frost: no cast, no work; a cast at a hero near the bot makes it leave (#543)", function()
 	local ChainFrost, hook = load()
 	local bot = GetBot()
@@ -275,6 +287,11 @@ T.test("chain frost: no cast, no work; a cast at a hero near the bot makes it le
 	-- The flight window is over and nobody carries a mark: nothing to answer.
 	T.stub.time = T.stub.time + 2
 	T.eq(ChainFrost.Consider(bot), false, "no mark near after the cast window")
+	-- Two seconds after the first spread decision: where the bot stands against its nearest ally.
+	local moved = lines("chain-frost-moved")
+	T.eq(#moved, 1, "one line per spread decision")
+	T.ok(string.find(moved[1], " chain-frost-moved rule=few after=2.1 moved=0 ", 1, true) ~= nil, moved[1])
+	T.ok(string.find(moved[1], " gain=0 slowed=no", 1, true) ~= nil, moved[1])
 	-- The ally carries the slow: the orb is bouncing there.
 	mark(near[1], { modifier_lich_chainfrost_slow = true })
 	T.stub.time = T.stub.time + 0.5

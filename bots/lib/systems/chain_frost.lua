@@ -41,6 +41,9 @@
 --              heroSeconds=<hero seconds of slow> maxCreeps= frostbound=<samples with a Frostbound carrier>
 --              lasted=<s from the cast to the last mark seen> samples=      what the cast did to the team
 --   [SHy-PROJ] t= <hero> chain-frost-own-cast cooldown=      this bot's own Chain Frost went on cooldown
+--   [SHy-OUTPOST] t= <hero> chain-frost-moved rule= after=<s since the spread decision> moved=<units from where
+--       it stood> allyDist0= allyDist1=<its nearest other allied hero at the decision and now> gain=<the second
+--       minus the first> slowed=<yes|no: the bot carries the slow now>      did the bot step away from its allies?
 local GameValues = require(GetScriptDirectory() .. "/lib/data/game_values")
 
 local ChainFrost = {}
@@ -59,6 +62,8 @@ ChainFrost.ACTIVE_AFTER_CAST = 12 -- the longest burst of the three games lasted
 ChainFrost.ACTIVE_AFTER_MARK = 3 -- the slow lasts 2.5 s, Frostbound 2 s
 ChainFrost.CAST_KEPT = 30 -- seconds a cast is remembered for sinceCast=
 ChainFrost.RESULT_AFTER = 4 -- seconds without a mark before a cast's result prints
+ChainFrost.MOVED_AFTER = 2 -- seconds after a spread decision the bot's distance to its nearest ally is read again
+ChainFrost.MOVED_KEPT = 5 -- seconds a decision waits for that reading (a dead bot's desire is not asked)
 ChainFrost.TARGET_WITHIN = 100 -- the callback's spot was exactly a hero's position in 45 of 45 casts
 
 local logOn = nil
@@ -218,6 +223,23 @@ function ChainFrost.FormatResult(now, teamName, r)
 		r.bound,
 		(r.carrierAt or r.castAt) - r.castAt,
 		r.samples
+	)
+end
+
+-- Pure: tests read it. `m` holds the fields of the line.
+function ChainFrost.FormatMoved(now, heroName, m)
+	return string.format(
+		"[SHy-OUTPOST] t=%.0f %s chain-frost-moved rule=%s after=%.1f moved=%d allyDist0=%d allyDist1=%d"
+			.. " gain=%d slowed=%s",
+		now,
+		heroName,
+		tostring(m.rule),
+		m.after,
+		m.moved,
+		m.allyDist0,
+		m.allyDist1,
+		m.allyDist1 - m.allyDist0,
+		m.slowed and "yes" or "no"
 	)
 end
 
@@ -396,6 +418,51 @@ local function Track(bot, now)
 	end
 end
 
+-- The bot's nearest other living allied hero: the distance, -1 when there is none.
+local function NearestAllyDistance(bot)
+	local nearest = -1
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		pcall(function()
+			if ally ~= nil and ally ~= bot and not ally:IsNull() and ally:IsAlive() then
+				local distance = GetUnitToUnitDistance(bot, ally)
+				if nearest < 0 or distance < nearest then
+					nearest = distance
+				end
+			end
+		end)
+	end
+	return nearest
+end
+
+-- [SHy-OUTPOST] chain-frost-moved: the spread decision is a desire, and a desire is not a step. MOVED_AFTER seconds
+-- after a bot was told to leave, its distance to its nearest ally is read again, so a log shows the stepping apart.
+local function WatchMove(bot, now)
+	local m = bot._chainFrostMove
+	if m == nil then
+		return
+	end
+	if now < m.at or now - m.at > ChainFrost.MOVED_KEPT then
+		bot._chainFrostMove = nil
+		return
+	end
+	if now - m.at < ChainFrost.MOVED_AFTER then
+		return
+	end
+	bot._chainFrostMove = nil
+	local allyDist = NearestAllyDistance(bot)
+	if m.allyDist < 0 or allyDist < 0 then
+		return
+	end
+	print(ChainFrost.FormatMoved(now, ShortName(bot), {
+		rule = m.rule,
+		after = now - m.at,
+		moved = GetUnitToLocationDistance(bot, Vector(m.x, m.y, 0)),
+		allyDist0 = m.allyDist,
+		allyDist1 = allyDist,
+		slowed = bot:HasModifier(ChainFrost.SLOW),
+	}))
+end
+
 -- The orb near this bot, and what to do about it. Raises when the engine refuses a call: the caller answers false.
 local function Evaluate(bot, now)
 	local watch = ChainFrost.WATCH_RANGE
@@ -464,6 +531,10 @@ local function Evaluate(bot, now)
 	if verdict == nil then
 		return false
 	end
+	if verdict == "leave" and bot._chainFrostMove == nil and LogOn() then
+		local spot = bot:GetLocation()
+		bot._chainFrostMove = { at = now, x = spot.x, y = spot.y, allyDist = NearestAllyDistance(bot), rule = rule }
+	end
 	if LogOn() and now - (bot._chainFrostLogAt or -100) >= 2 then
 		bot._chainFrostLogAt = now
 		pcall(function()
@@ -490,6 +561,7 @@ function ChainFrost.Consider(bot)
 	ChainFrost.Listen()
 	local now = DotaTime()
 	pcall(Track, bot, now)
+	pcall(WatchMove, bot, now)
 	if activeUntil == nil or now > activeUntil then
 		return false
 	end
