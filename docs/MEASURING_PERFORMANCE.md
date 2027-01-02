@@ -149,10 +149,22 @@ Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/p
 - `[SHy-PERFALL]` (#543): the same 5 minutes in full. `kind=fn` lists every timed entry point as
   `<name>=<ms>ms/<calls>`, `kind=detail` every named helper; a list is cut into lines (`line=1/2`) because the
   console cuts a line at about 1024 characters. `top=6` named only 74 to 75% of a bot's script time.
+- `[SHy-PERFALLOC]` (#543): which code allocates. `kind=fn` lists every timed entry point as
+  `<name>=<kb>kb/<n>`: the Lua memory its calls ended higher by in those 5 minutes, and how many of its calls
+  ended with less memory than they started with (a collection freed inside them; what they allocated is not known
+  and not in the sum, so the figures are a lower bound, by 2 to 3% of the calls). It costs no memory read: the timer
+  reads the memory around every timed call anyway. `Perf.AllocParts(true)` adds `kind=part` (the parts of
+  `ItemUsageThink`) and `kind=detail` (the `Perf.Step` steps of the desires) with one memory read per boundary.
+  It is off: switch it on for a measurement game with a last line `Perf.AllocParts(true) -- TEST-ONLY #<pr>`
+  before `return Perf` in the exported copy of `bots/lib/systems/perf.lua`, never in the clone.
+  What it is for: the collector starts a new cycle when the memory has doubled, so half the garbage is half the
+  cycles. It does not say what stays alive, which is what the long step of a cycle walks.
 
 `node tools/perf-split.js <log> [<log> ...]` adds the bots up and prints each name in ms per server tick and as a
 share of the timed script, with calls per second and the time of one call for the entry points. With several logs
 it prints the mean and the lowest and highest game: one game's ranking moves with its heroes and its length.
+With `[SHy-PERFALLOC]` lines in the log it adds the same tables for memory: kb per game second with all bots added
+up, by entry point (with the share of its calls a collection freed in), by part of `ItemUsageThink` and by step.
 
 `node tools/perf-split.js <log> --windows` prints the timed script as a timeline, with one column per 5 game
 minutes (the game minute the window ends at). For the entry points it prints four tables, all bots added up: ms
