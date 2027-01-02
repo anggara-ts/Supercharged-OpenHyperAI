@@ -16045,13 +16045,13 @@ function ItemUsageThink()
 	pcall(ChargeTracker.Tick, bot)
 	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
 	pcall(AeonHold.Track, bot)
-	-- The team's defend go (#466, PR #514 items 3 and 60): a bot it counts on that fights at the tower from another mode
-	-- commits to it at once (team_board.lua WatchGo); before any gate below, in every mode.
-	pcall(Usage.WatchBoardGo)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
+	-- The team's defend go (#466, PR #514 items 3 and 60): a bot it counts on that fights at the tower from another mode
+	-- commits to it at once (team_board.lua WatchGo); before any gate below, in every mode.
+	pcall(Usage.WatchBoardGo)
 	pcall(Usage.DumpBotApi)
 	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
 	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
