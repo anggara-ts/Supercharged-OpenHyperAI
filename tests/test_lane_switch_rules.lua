@@ -906,3 +906,31 @@ T.test(
 		)
 	end
 )
+
+-- #327 item 62 (game 314 t=2907-2911): a fresh stay the stay rule drops prints one stay-stop line, at most once per 3 s.
+T.test("no-creep hold: a dropped fresh stay prints stay-stop once per 3 s; a stale one prints nothing", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_puck" })
+	local P = require(GetScriptDirectory() .. "/lib/systems/push")
+	local t3 = T.stub.newUnit({ name = "npc_dota_goodguys_tower3_mid", team = TEAM_RADIANT, hero = false })
+	local now = T.stub.time
+	local function lines()
+		local n = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), "stay-stop why=hold-fall tower=goodguys_tower3_mid", 1, true) then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	T.stub.printed = {}
+	bot._stayHere = { tower = t3, at = now - 0.5, towerHp = 2233 }
+	T.eq(P.NoCreepStayStop(bot, t3, now, "hold-fall", 11.2, 0), nil)
+	T.eq(lines(), 1, "the line")
+	T.eq(bot._stayHere, nil, "the stay is gone")
+	bot._stayHere = { tower = t3, at = now, towerHp = 2233 }
+	P.NoCreepStayStop(bot, t3, now + 1, "hold-fall", 11.2, 0)
+	T.eq(lines(), 1, "no second line within 3 s")
+	bot._stayHere = { tower = t3, at = now + 2, towerHp = 2233 }
+	P.NoCreepStayStop(bot, t3, now + 6, "hold-fall", 11.2, 0)
+	T.eq(lines(), 1, "a stale stay: no line")
+end)

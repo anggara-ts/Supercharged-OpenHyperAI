@@ -10551,14 +10551,17 @@ end
 -- old, one line names why (#327 item 62: game 314 t=2907-2911 three finish-here bots turned to other work with no line
 -- saying what ended the stay). why: hold-fall (the hold's read is over STAY_FALL_SECONDS or gone), unseen, walk-home,
 -- damage-check (this bot fails the tower damage check), stay-rule (LaneSwitchRules.StayHere: the tower not hit yet, or
--- the bot can't get there before it falls), t4-unsafe. A finish-end line (no real damage) has its own act. Returns nil.
+-- the bot can't get there before it falls), t4-unsafe. A finish-end line (no real damage) has its own act. Once per 3 s
+-- per bot. Returns nil.
 -- Line: [SHy-PUSH] stay-stop why= tower= towerHp= was= holdFall= real5s= age=.
 function Push.NoCreepStayStop(bot, tower, now, why, holdFallSecs, real5s)
 	local stay = Push.StayFresh(bot, tower, now)
 	bot._stayHere = nil
-	if stay == nil then
+	-- At most once per 3 s per bot: a stay flipping around its bounds would print every other think.
+	if stay == nil or now < (bot._stayStopLogAt or -999) then
 		return nil
 	end
+	bot._stayStopLogAt = now + 3
 	pcall(
 		print,
 		string.format(
@@ -10588,7 +10591,8 @@ end
 -- The item think asks (ability_item_usage_generic.lua Usage.DeflectStayYield): does this bot's tower back-off
 -- walk-out (no creep of ours to click while `tower` shoots it) yield to its stay on that tower
 -- (LaneSwitchRules.StayDeflectYields, #327 item 62)? The deflect's own escape yields (retreat, channel, under 40% HP)
--- come first. Line (once per 3 s per bot): [SHy-PUSH] stay-deflect-yield tower= towerHp= was= hp= dist= reach= age=.
+-- come first, and Push.PushThink's own step-out (the tower on the bot with it under 60% HP, or 5 s of tower hits over
+-- 40% of its HP) runs before the no-creep hold and returns, so the stay never keeps a bot in reach past those. Line (once per 3 s per bot): [SHy-PUSH] stay-deflect-yield tower= towerHp= was= hp= dist= reach= age=.
 function Push.StayDeflectYield(bot, tower)
 	local now = DotaTime()
 	local stay = Push.StayFresh(bot, tower, now)
