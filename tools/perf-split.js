@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Where the timed script time of a game goes (#543): by entry point, by part of ItemUsageThink, by named helper and
 // by hero, in ms per server tick with all bots added up. Reads the 5-minute lines of bots/lib/systems/perf.lua:
-// [SHy-PERFALL] (every entry point and every helper) and [SHy-PERFSUM] (the parts, and the totals).
+// [SHy-PERFALL] (every entry point and every helper) and [SHy-PERFSUM] (the parts, and the totals). With
+// [SHy-PERFALLOC] lines it adds which code allocates: kb of Lua memory per game second, all bots added up.
 //
 //   node tools/perf-split.js <log> [<log> ...] [--from <game s>] [--to <game s>] [--rows 20] [--windows]
 //
@@ -53,6 +54,8 @@ if (args.length === 0) {
 const SUM = /\[(?:SHy|OHA)-PERFSUM\] t=(-?\d+) (\S+) why=total ms\/s=([\d.]+) calls=(\d+) window=(\d+)s top=(\S+) parts=(\S+) detail=(\S+)/;
 const ALL = /\[SHy-PERFALL\] t=(-?\d+) (\S+) kind=(\w+) window=(\d+)s line=\d+\/\d+ total=\d+ms list=(\S+)/;
 const ENTRY = /^(.+)=([\d.]+)ms(?:\/(\d+))?$/;
+const ALLOC = /\[SHy-PERFALLOC\] t=(-?\d+) (\S+) kind=(\w+) window=(\d+)s line=\d+\/\d+ total=\d+kb list=(\S+)/;
+const ENTRY_KB = /^(.+)=(\d+)kb(?:\/(\d+))?$/;
 
 function add(map, key, value) {
 	map[key] = (map[key] || 0) + value;
@@ -67,6 +70,16 @@ function eat(text, map, calls) {
 		sum += Number(m[2]);
 	}
 	return sum;
+}
+
+// One [SHy-PERFALLOC] list: kb into `map`, the calls a collection freed in into `swept`.
+function eatKb(text, map, swept) {
+	for (const entry of text.split(",")) {
+		const m = ENTRY_KB.exec(entry);
+		if (!m) continue;
+		add(map, m[1], Number(m[2]));
+		if (swept && m[3] !== undefined) add(swept, m[1], Number(m[3]));
+	}
 }
 
 // Game seconds the windows cover, each second once. Not the windows of one name added up: a second script instance
@@ -99,6 +112,7 @@ function readGame(file) {
 	const game = { file, total: 0, windows: [], unitSeconds: 0, hero: {}, parts: {}, lines: 0 };
 	const sum = { fn: {}, calls: {}, detail: {}, named: 0 };
 	const all = { fn: {}, calls: {}, detail: {}, named: 0, lines: 0 };
+	const alloc = { fn: {}, swept: {}, part: {}, detail: {}, lines: 0 };
 	// --windows: the same sums per 5-minute column. The teams' windows end a second or two apart, and a game's last
 	// window is short: both land in the column of the nearest 5-minute mark.
 	const columns = {};
@@ -140,8 +154,19 @@ function readGame(file) {
 				const col = column(t);
 				eat(m[5], col.allFn, col.allCalls);
 			} else if (m[3] === "detail") eat(m[5], all.detail);
+			continue;
+		}
+		m = ALLOC.exec(line);
+		if (m) {
+			const t = Number(m[1]);
+			if (t - Number(m[4]) < from || t > to) continue;
+			alloc.lines++;
+			if (m[3] === "fn") eatKb(m[5], alloc.fn, alloc.swept);
+			else if (m[3] === "part") eatKb(m[5], alloc.part);
+			else if (m[3] === "detail") eatKb(m[5], alloc.detail);
 		}
 	}
+	game.alloc = alloc;
 	const full = all.lines > 0;
 	const source = full ? all : sum;
 	game.full = full;
@@ -268,3 +293,49 @@ table("By entry point", "fn", (name) => {
 table("Parts of ItemUsageThink", "parts");
 table("Named helpers (inside the entry points above)", "detail");
 table("By hero", "hero");
+
+// Which code allocates ([SHy-PERFALLOC]): kb per game second with all bots added up. `whole` gives the kb a share is
+// taken of, per game.
+function allocTable(title, key, whole, extra) {
+	const with_ = games.filter((game) => Object.keys(game.alloc[key]).length > 0);
+	if (with_.length === 0) return;
+	const names = new Set();
+	for (const game of with_) for (const name of Object.keys(game.alloc[key])) names.add(name);
+	const range = (list, digits) =>
+		with_.length > 1 ? ` (${Math.min(...list).toFixed(digits)} to ${Math.max(...list).toFixed(digits)})` : "";
+	const list = [...names]
+		.map((name) => {
+			const kb = with_.map((game) => (game.alloc[key][name] || 0) / game.gameSeconds);
+			const share = with_.map((game) => (100 * (game.alloc[key][name] || 0)) / whole(game));
+			return { name, kb, share, mean: mean(kb) };
+		})
+		.sort((a, b) => b.mean - a.mean);
+	console.log(`\n${title} (${list.length} names; kb per game second, share)`);
+	for (const row of list.slice(0, rows)) {
+		console.log(
+			`  ${row.name.padEnd(32)} ${row.mean.toFixed(0)}${range(row.kb, 0)}  ${mean(row.share).toFixed(1)}%` +
+				(extra ? extra(row.name, with_) : "")
+		);
+	}
+	const rest = list.slice(rows);
+	if (rest.length > 0) console.log(`  the other ${rest.length}: ${rest.reduce((a, row) => a + row.mean, 0).toFixed(0)}`);
+}
+const sumOf = (map) => Object.values(map).reduce((a, b) => a + b, 0);
+const withAlloc = games.filter((game) => game.alloc.lines > 0);
+if (withAlloc.length > 0) {
+	const perSecond = withAlloc.map((game) => sumOf(game.alloc.fn) / game.gameSeconds);
+	const sweptShare = withAlloc.map((game) => (100 * sumOf(game.alloc.swept)) / sumOf(game.calls));
+	console.log(
+		`\nLua memory allocated inside the timed calls: ${mean(perSecond).toFixed(0)} kb per game second, all bots` +
+			` (${withAlloc.length} game${withAlloc.length > 1 ? "s" : ""}). A lower bound: ${mean(sweptShare).toFixed(1)}% of the calls ended with` +
+			" less memory than they started with (a collection freed in them) and are not in it."
+	);
+	allocTable("Memory by entry point", "fn", (game) => sumOf(game.alloc.fn), (name, list) => {
+		const share = list
+			.filter((game) => game.calls[name] > 0)
+			.map((game) => (100 * (game.alloc.swept[name] || 0)) / game.calls[name]);
+		return share.length > 0 ? `  ${mean(share).toFixed(1)}% of its calls left out` : "";
+	});
+	allocTable("Memory by part of ItemUsageThink (share of ItemUsageThink's)", "part", (game) => game.alloc.fn.ItemUsageThink || 1);
+	allocTable("Memory by step of a desire (share of all)", "detail", (game) => sumOf(game.alloc.fn));
+}

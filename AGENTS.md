@@ -406,6 +406,10 @@ came with (or a small `docs/` PR).
   command or a human on Dire) and which lineup hero the seat leaves out. Pick the seat that leaves out the
   lineup hero whose pending items matter least. Record every decision the maintainer makes on the issue card or PR it is about (a comment
   that quotes it), so later sessions and agents see it.
+- **Commits and pushes do not wait for a match** (maintainer, 2027-01-02: "you can commit and push even when i'm in a
+  match. why'd you waiting?"). A commit with its hook, a push, a PR, a GitHub comment and a wait for CI go ahead
+  while the maintainer plays. What waits is what takes a CPU core for minutes: a headless server (Testing in a
+  game, item 4) or a render.
 - **Questions come with a default** (maintainer, 2026-12-23: "when need a decision for me, please always give your
   default answer with reasoning. but final verdict is from me"). Every question to the maintainer (in chat, a
   morning report, an issue or PR) states the answer you would pick and why, from the log, the game data or the code.
