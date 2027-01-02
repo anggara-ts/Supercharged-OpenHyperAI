@@ -250,3 +250,43 @@ T.test("glyph escape: past the reach a lane walk dips at most 25, inside up to 1
 	local small = { { x = 1000, y = 800, kind = "back-far" } }
 	T.eq(kinds(R.GlyphEscapeCandidates(0, 1000, small, nil, nil, nil, 868)), "back-far", "a dip of about 20: kept")
 end)
+
+T.test("glyph escape: every lane walk blocked and the edge within 200: step straight out (decision D10b)", function()
+	local R = rules()
+	-- Game 407 t=4642: Luna 751 from the tower, reach 868 (117 inside the edge), both lane walks blocked.
+	local asked = 0
+	local function clear()
+		asked = asked + 1
+		return "clear"
+	end
+	local take, why = R.GlyphStraightOut("blocked", 751, 868, false, true, clear)
+	T.eq(take, true, "blocked lane walks, the edge 117 away, a clear straight walk: taken")
+	T.eq(why, "taken", "its answer")
+	T.eq(select(2, R.GlyphStraightOut("blocked", 668, 868, false, true, "clear")), "taken", "exactly 200: taken")
+	-- The lane-first order stays otherwise.
+	T.eq(select(2, R.GlyphStraightOut("clear", 751, 868, false, true, "clear")), nil, "a clear lane walk: not asked")
+	T.eq(select(2, R.GlyphStraightOut("trees", 751, 868, false, true, "clear")), nil, "a tree-lined lane walk: kept")
+	T.eq(select(2, R.GlyphStraightOut("level", 751, 868, false, true, "clear")), nil, "a walk to another level: kept")
+	T.eq(select(2, R.GlyphStraightOut("blocked", 900, 868, false, true, "clear")), nil, "past the reach: not asked")
+	-- Game 421 t=1393: Bristleback 342 out (526 inside the edge); game 423 t=4557: Underlord 630 out (238 inside).
+	asked = 0
+	T.eq(select(2, R.GlyphStraightOut("blocked", 342, 868, false, true, clear)), "far", "526 from the edge: far")
+	T.eq(select(2, R.GlyphStraightOut("blocked", 630, 868, false, true, clear)), "far", "238 from the edge: far")
+	T.eq(asked, 0, "the straight walk is not read when the edge is far")
+	T.eq(select(2, R.GlyphStraightOut("blocked", 751, 868, true, true, "clear")), "tried", "stalled from here: no")
+	T.eq(select(2, R.GlyphStraightOut("blocked", 751, 868, false, false, "clear")), "fountain", "toward their fountain")
+	for _, walk in ipairs({ "trees", "level", "blocked" }) do
+		T.eq(select(2, R.GlyphStraightOut("blocked", 751, 868, false, true, walk)), "unclear", "straight " .. walk)
+	end
+	-- The goal: straight out through the bot, EXIT_MARGIN past the reach.
+	local gx, gy = R.GlyphStraightPoint(0, 751, 868)
+	T.near(gx, 0, 1e-6, "straight out: x")
+	T.near(gy, 868 + R.EXIT_MARGIN, 1e-6, "straight out: y")
+	gx, gy = R.GlyphStraightPoint(300, 400, 868)
+	T.near(math.sqrt(gx * gx + gy * gy), 868 + R.EXIT_MARGIN, 1e-6, "its distance from the tower")
+	T.near(gx / gy, 300 / 400, 1e-6, "on the tower -> bot line")
+	T.eq(R.GlyphStraightPoint(0, 0, 868), nil, "the bot on the centre: none")
+	-- The straight walk never dips: its closest point to the tower is the bot's own spot.
+	local _, minDist = R.GlyphWalkExit(300, 400, gx, gy, nil)
+	T.near(minDist, 500, 1e-6, "no dip")
+end)

@@ -1386,6 +1386,51 @@ function LaneTowerRules.GlyphEscapePick(candidates, tried, ax, ay, walkOf)
 	end
 	return nil
 end
+-- The straight step out (decision D10b, maintainer 2027-01-02: he delegated the open questions and said to apply the
+-- default answers). It bends his 2026-12-29 "go forward or back, never aside of the lane" for one case only: inside
+-- the reach, every lane candidate's walk is blocked (GlyphEscapePick gave "blocked"), and the reach's edge is within
+-- GLYPH_STRAIGHT_EDGE straight out on a clear walk. Then the bot steps straight away from the tower, off the lane, to
+-- GlyphStraightPoint. Game 407 t=4642: Luna stood 117 inside the edge, both lane walks blocked, and walked about 190
+-- nearer the tower instead. The 200 is the decision's number, not game data.
+LaneTowerRules.GLYPH_STRAIGHT_EDGE = 200
+-- The straight step's goal as an offset from the tower: straight out through the bot, EXIT_MARGIN past the reach (a
+-- walk of at most GLYPH_STRAIGHT_EDGE + EXIT_MARGIN). (ax, ay): tower -> bot. nil when the bot is on the centre.
+function LaneTowerRules.GlyphStraightPoint(ax, ay, reach)
+	local d = math.sqrt((ax or 0) ^ 2 + (ay or 0) ^ 2)
+	if d < 1e-6 or type(reach) ~= "number" then
+		return nil
+	end
+	local r = reach + LaneTowerRules.EXIT_MARGIN
+	return ax * r / d, ay * r / d
+end
+-- Whether to take the straight step (D10b). laneWalk: the escape pick's walk; tried: the straight walk stalled from
+-- this spot already (GlyphEscapeTried, kind "straight"); fountainOk: it does not end nearer the enemy fountain (the
+-- 2026-12-12 rule still holds; a forward bot past the tower passes true); straightWalk: its walk ("clear" | "trees" |
+-- "level" | "blocked"), or a function that reads it (called last, only when everything else holds). Returns true,
+-- "taken" or false and why: nil (not the case: a lane walk that is not blocked, or past the reach), "far" (the edge is
+-- more than GLYPH_STRAIGHT_EDGE away), "tried", "fountain", "unclear" (the straight walk is not clear).
+function LaneTowerRules.GlyphStraightOut(laneWalk, dist, reach, tried, fountainOk, straightWalk)
+	if laneWalk ~= "blocked" or type(dist) ~= "number" or type(reach) ~= "number" or dist > reach then
+		return false, nil
+	end
+	if reach - dist > LaneTowerRules.GLYPH_STRAIGHT_EDGE then
+		return false, "far"
+	end
+	if tried == true then
+		return false, "tried"
+	end
+	if fountainOk ~= true then
+		return false, "fountain"
+	end
+	local walk = straightWalk
+	if type(walk) == "function" then
+		walk = walk()
+	end
+	if walk ~= "clear" then
+		return false, "unclear"
+	end
+	return true, "taken"
+end
 -- A walk-out holds its spot (pick=stay) only when the bot is already past the reach (#297 Q52). Inside it the
 -- escape pick moves it instead.
 function LaneTowerRules.GlyphStayOk(dist, reach)

@@ -14840,8 +14840,10 @@ end
 -- pick= walk=clear|trees|level|blocked way=back|forward|none from= n= tried= cands= same=0|1
 -- cycle= dist= reach= hp= bx= by= tx= ty= gx= gy= trees= goalGain= (the goal's tower distance minus the bot's)
 -- planDip= (how much nearer the tower the straight walk comes than the bot) step=yes|no (a short lane step)
--- walks=<kind>:<walk>,... (each candidate the pick read, in order) (one per pick; picks run at the start, on a repath, at
--- most once per second, and on an arrival).
+-- walks=<kind>:<walk>,... (each candidate the pick read, in order) edgeGap= out= (decision D10b, maintainer 2027-01-02:
+-- when every lane walk is blocked inside the reach, the gap to its edge and the straight step's answer,
+-- LaneTowerRules.GlyphStraightOut; out=taken is pick=esc-straight, a step straight out and off the lane; "-" otherwise)
+-- (one per pick; picks run at the start, on a repath, at most once per second, and on an arrival).
 function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	local esc = GlyphLeave.EscapeState(hold)
 	local towerLoc = tower:GetLocation()
@@ -14905,6 +14907,30 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			pick, walk = candidates[1], WalkOf(candidates[1])
 		end
 	end
+	-- Decision D10b (maintainer 2027-01-02): inside the reach, every lane walk blocked and the edge within 200 straight
+	-- out on a clear walk: step straight out, off the lane (LaneTowerRules.GlyphStraightOut). out= on the switch line.
+	local outWhy, edgeGap = nil, nil
+	if walk == "blocked" and inside and points ~= nil then
+		edgeGap = math.floor(reach - dist)
+		local sx, sy = LaneTowerRules.GlyphStraightPoint(ax, ay, reach)
+		if sx ~= nil then
+			local straight = { x = sx, y = sy, kind = "straight", forward = way == "forward" }
+			local take
+			take, outWhy = LaneTowerRules.GlyphStraightOut(
+				walk,
+				dist,
+				reach,
+				LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, sx, sy, "straight"),
+				straight.forward or LaneTowerRules.GlyphFountainOk(ax, ay, sx, sy, ex, ey),
+				function()
+					return WalkOf(straight)
+				end
+			)
+			if take then
+				pick, walk = straight, "clear"
+			end
+		end
+	end
 	local same = LaneTowerRules.GlyphEscapeTried(esc.tried, ax, ay, pick.x, pick.y, pick.kind)
 	local from = hold ~= nil and hold.pick or GlyphLeave.goalPick
 	esc.n = esc.n + 1
@@ -14923,7 +14949,7 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d goalGain=%d planDip=%d step=%s walks=%s",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-switch why=%s pick=%s walk=%s way=%s from=%s n=%d tried=%d cands=%d same=%d cycle=%s dist=%d reach=%d hp=%.2f bx=%d by=%d tx=%d ty=%d gx=%d gy=%d trees=%d goalGain=%d planDip=%d step=%s walks=%s edgeGap=%s out=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why or "-",
@@ -14952,7 +14978,11 @@ function GlyphLeave.Escape(hold, tower, reach, dist, why)
 			-- for a short lane step (item 30: at most GLYPH_STEP_DIP).
 			planDip,
 			string.find(pick.kind or "", "-step", 1, true) ~= nil and "yes" or "no",
-			#walks > 0 and table.concat(walks, ",") or "-"
+			#walks > 0 and table.concat(walks, ",") or "-",
+			-- edgeGap= / out= (decision D10b): only when every lane walk was blocked inside the reach; the gap to the
+			-- edge and the straight step's answer, taken | far | tried | fountain | unclear.
+			edgeGap ~= nil and tostring(edgeGap) or "-",
+			tostring(outWhy or "-")
 		)
 	)
 	return goal
@@ -14961,6 +14991,8 @@ end
 -- aside of the lane"): the escape pick first, before the older picks (the bent stand-off spot, the straight-away ring
 -- goals turned up to 50 degrees, the lane walk by the engine's path), which stay only for a tower with no lane within
 -- 1200 of the bot. A bot past the tower inside the reach walks forward, toward the enemy fountain; on our side, back.
+-- One exception (decision D10b, maintainer 2027-01-02): inside the reach with every lane walk blocked and the edge
+-- within 200 straight out on a clear walk, the escape pick steps straight out, off the lane (pick=esc-straight).
 -- Past the reach only a lane walk that stays past it is taken (the 12-28 rule), else the bot holds its spot
 -- (pick=stay). The goal, or nil (no lane near; inside the reach also when no lane point keeps the rules). Asked by
 -- StandOff, AwayPoint and ExitDirect: at the start, on a repath and when a goal is cleared.
@@ -15163,6 +15195,10 @@ function GlyphLeave.NoteGoal(hold, goal)
 		hold.stalls = math.max(hold.stalls or 0, 2)
 		hold.escSwitches = (hold.escSwitches or 0) + 1
 		hold.escPlanDip, hold.escWalk = GlyphLeave.goalPlanDip, GlyphLeave.goalWalk
+		-- straight= on glyph-leave-end: the straight steps of this hold (decision D10b).
+		if pick == "esc-straight" then
+			hold.escStraight = (hold.escStraight or 0) + 1
+		end
 		-- The first pick's time and dist (escOut=short on glyph-leave-end, item 33).
 		if hold.escAt == nil then
 			hold.escAt = DotaTime()
@@ -15997,7 +16033,12 @@ function GlyphLeave.EndHold(why, dist)
 		latchTail = latchTail .. " escOut=" .. escOut
 		-- The last escape pick's planned dip and walk (decision D10).
 		latchTail = latchTail
-			.. string.format(" planDip=%d walk=%s", hold.escPlanDip or 0, tostring(hold.escWalk or "-"))
+			.. string.format(
+				" planDip=%d walk=%s straight=%d",
+				hold.escPlanDip or 0,
+				tostring(hold.escWalk or "-"),
+				hold.escStraight or 0
+			)
 	end
 	local endX, endY = hold.lastX, hold.lastY
 	if why ~= "death" or endX == nil then
