@@ -3,6 +3,104 @@ local X = {}
 local bot
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local SpecialUnitRules = require(GetScriptDirectory() .. "/lib/systems/special_unit_rules")
+-- The walks over the enemy unit list (#543). GetDesire used to walk GetUnitList(UNIT_LIST_ENEMIES), every enemy unit
+-- the team sees, four times and more per call (the serpent ward check for the bot and for every ally within 1800, the
+-- deward fallback, the nearest Tombstone, the main loop), and two of those walks asked Fu.CanBeAttacked (some 15
+-- engine calls) for every unit before any cheaper test. Now:
+--   one walk per call (X.SpecialCandidates) keeps the valid units a rule of this file can pick, in the engine's
+--   order, and the other walks go over that short list: the units a rule names (X.SPECIAL_NAME_PARTS) and, within the
+--   main loop's 1600, the units a rule picks by a modifier (X.SPECIAL_MODIFIERS);
+--   the cheap test comes first: the range before Fu.CanBeAttacked in the main loop, the ward's name before it in the
+--   deward fallback (the same tests joined by "and", in another order).
+-- Measured against the old code with the A/B harness in 15 headless games with two lineups: 0.05 to 0.10 ms less per
+-- team frame, faster in every read; this form (with the modifier units) in the last three: 0.052 and 0.069 ms (issue
+-- 543, rounds 3 to 6).
+-- No decision changes (tests/test_special_units_scan.lua: the short list against every enemy unit, in 13 scenes).
+-- One field differs: after a desire of 0, bot.special_unit_target is nil or a unit of the short list, where the old
+-- loop left the last attackable unit in range. Nothing reads it then: mode_team_roam_generic.lua reads it behind
+-- hasSpecialUnitTarget, which a desire call sets only with a target it chose itself (the Swarm beetle rule, which
+-- returns before this step, or a special-unit desire above 0), and X.Think has no caller.
+-- Every text a rule of this file looks for in an enemy unit's name (the main loop of GetDesire, the serpent ward,
+-- ward and Tombstone helpers). A new rule adds its text here: tests/test_special_units_scan.lua compares the list
+-- with the string.find calls of this file.
+X.SPECIAL_NAME_PARTS = {
+	"rattletrap_cog",
+	"zeus_cloud",
+	"land_mine",
+	"juggernaut_healing_ward",
+	"roshans_banner",
+	"ignis_fatuus",
+	"siege",
+	"shadow_shaman_ward",
+	"invoker_forged_spirit",
+	"venomancer_plague_ward",
+	"clinkz_skeleton_archer",
+	"pugna_nether_ward",
+	"grimstroke_ink_creature",
+	"tidehunter_anchor",
+	"gyrocopter_homing_missile",
+	"lone_druid_bear",
+	"npc_dota_brewmaster",
+	"visage_familiar",
+	"lycan_wolf",
+	"eidolon",
+	"beastmaster_boar",
+	"beastmaster_greater_boar",
+	"furion_treant",
+	"broodmother_spiderling",
+	"skeleton_warrior",
+	"observer_wards",
+	"sentry_wards",
+	"phoenix_sun",
+	"tombstone",
+	"undying_zombie",
+	"warlock_golem",
+}
+local specialNameKnown = {} -- unit name -> true / false, filled as names are met (a game has a few dozen)
+function X.IsSpecialName(name)
+	local known = specialNameKnown[name]
+	if known == nil then
+		known = false
+		for index = 1, #X.SPECIAL_NAME_PARTS do
+			if string.find(name, X.SPECIAL_NAME_PARTS[index], 1, true) then
+				known = true
+				break
+			end
+		end
+		specialNameKnown[name] = known
+	end
+	return known
+end
+-- Every modifier a rule of the main loop picks an enemy unit by, whatever the unit's name: a creep under Helm of the
+-- Dominator or Chen's Holy Persuasion keeps its creep name. A new such rule adds its modifier here and asks
+-- X.HasSpecialModifier: tests/test_special_units_scan.lua refuses a unit:HasModifier call in the loop.
+X.SPECIAL_MODIFIERS = { "modifier_dominated", "modifier_chen_holy_persuasion" }
+function X.HasSpecialModifier(unit)
+	for index = 1, #X.SPECIAL_MODIFIERS do
+		if unit:HasModifier(X.SPECIAL_MODIFIERS[index]) then
+			return true
+		end
+	end
+	return false
+end
+-- The valid enemy units a rule of this file can pick, in the engine's order: the named ones at any
+-- distance (the helpers have their own ranges), and the ones with a listed modifier within the main loop's 1600 of
+-- the thinking bot (no other walk uses them).
+function X.SpecialCandidates(thinker)
+	local list = {}
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+		if
+			Fu.IsValid(unit)
+			and (
+				X.IsSpecialName(unit:GetUnitName())
+				or Fu.IsInRange(thinker, unit, 1600) and X.HasSpecialModifier(unit)
+			)
+		then
+			list[#list + 1] = unit
+		end
+	end
+	return list
+end
 -- [SHy-ROAM] t= <hero> special-unit-cloud why=in-range|near|no-enemy|even|fight|retreat-hold desire= dist= range=
 -- hp=<left>/<max> allies= enemies= base=<the distance rule> ownHp=: the bot picked an enemy Zeus's Nimbus (#526), once
 -- per 5 s or when the rule changes. why=fight|retreat-hold: that cap lowered the desire (SpecialUnitRules.CloudDesire);
@@ -69,6 +167,30 @@ function X.LogCloudSkip(unit, why, base, ctx)
 		)
 	)
 end
+-- #410: a Techies mine the bot hits (in attack range) or leaves (out of it), with the range used. 5 s per bot for each
+-- verdict (two mines, one in range, would otherwise flip it every think). enemies: enemy heroes within 1600.
+function X.LogMine(unit, desire, dist, attackRange, enemies)
+	local now = DotaTime()
+	local why = desire > 0 and "hit" or "out-of-range"
+	bot._mineLogAt = bot._mineLogAt or {}
+	if now < (bot._mineLogAt[why] or -99) then
+		return
+	end
+	bot._mineLogAt[why] = now + 5
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-mine why=%s desire=%.2f dist=%.0f range=%d enemies=%d hp=%.2f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			desire,
+			dist,
+			attackRange,
+			enemies,
+			Fu.GetHP(bot)
+		)
+	)
+end
 function X.LogCloudPick(unit, desire, why, allies, enemies, base, ownHp)
 	local now = DotaTime()
 	local pick = bot._cloudPick
@@ -131,6 +253,39 @@ function X.ThinkCloudResult()
 		)
 	)
 end
+-- [SHy-ROAM] t= <hero> special-unit-hit unit=<the unit's name> why=<the rule, - when it names none> desire= dist=
+-- hp=<the unit's, 0 to 1>: the bot's attack target is the special unit the desire call just picked, so the pick is
+-- more than a desire (#543: a log can show that bots still hit wards, Tombstones, serpent wards and summons). At most
+-- every HIT_LOG_EVERY seconds per bot and unit name. Team roam calls it right after GetDesire.
+X.HIT_LOG_EVERY = 10
+function X.LogHit(unit, desire)
+	if type(desire) ~= "number" or desire <= 0 then
+		return
+	end
+	local target = unit.special_unit_target
+	if target == nil or target:IsNull() or not target:IsAlive() or unit:GetAttackTarget() ~= target then
+		return
+	end
+	local name = target:GetUnitName()
+	local now = DotaTime()
+	unit._specialHitLogAt = unit._specialHitLogAt or {}
+	if now < (unit._specialHitLogAt[name] or -99) then
+		return
+	end
+	unit._specialHitLogAt[name] = now + X.HIT_LOG_EVERY
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-hit unit=%s why=%s desire=%.2f dist=%d hp=%.2f",
+			now,
+			(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+			name,
+			tostring(unit._specialUnitWhy or "-"),
+			desire,
+			GetUnitToUnitDistance(unit, target),
+			target:GetHealth() / math.max(1, target:GetMaxHealth())
+		)
+	)
+end
 function X.GetDesire(thinkingBot)
 	-- bot was set after these four reads, so they described the previous caller (nil at first).
 	bot = thinkingBot
@@ -157,10 +312,12 @@ function X.GetDesire(thinkingBot)
 	local nearbyEnemies = bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
 	local botTarget = Fu.GetProperTarget(bot)
 	local botName = bot:GetUnitName()
+	-- One walk over the enemy units for the whole call (#543); the helpers below take the short list.
+	local candidates = X.SpecialCandidates(bot)
 	-- Escape Shadow Shaman serpent ward traps (self or ally) before other specials.
 	-- Below teamfight priority; above creeps when no enemy hero is nearby.
 	do
-		local snakeDesire, snakeTarget = X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemies)
+		local snakeDesire, snakeTarget = X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemies, candidates)
 		if snakeDesire > 0 and Fu.IsValid(snakeTarget) then
 			bot.special_unit_target = snakeTarget
 			bot._specialUnitWhy = "serpent-escape"
@@ -169,7 +326,7 @@ function X.GetDesire(thinkingBot)
 	end
 	-- Deward: revealed enemy obs/sentry under ally true sight.
 	do
-		local wardDesire, wardTarget = X.GetDewardDesire(bot, attackRange, enemiesNearLoc)
+		local wardDesire, wardTarget = X.GetDewardDesire(bot, attackRange, enemiesNearLoc, candidates)
 		if wardDesire > 0 and Fu.IsValid(wardTarget) then
 			bot.special_unit_target = wardTarget
 			-- Team roam scales a ward by HP and drops it under retreat (#165, RoamRules.WardDesire).
@@ -184,7 +341,7 @@ function X.GetDesire(thinkingBot)
 	local tombstoneWhy, tombstoneFallback
 	do
 		local tombstoneDesire, tombstone, tombstoneHits, fallback, why =
-			X.GetTombstonePriorityDesire(bot, isRetreating, hpRatio, attackRange)
+			X.GetTombstonePriorityDesire(bot, isRetreating, hpRatio, attackRange, candidates)
 		tombstoneWhy, tombstoneFallback = why, fallback or 0
 		if tombstoneDesire > 0 and Fu.IsValid(tombstone) then
 			bot.special_unit_target = tombstone
@@ -194,8 +351,9 @@ function X.GetDesire(thinkingBot)
 			return tombstoneDesire
 		end
 	end
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
-		if Fu.IsValid(unit) and Fu.CanBeAttacked(unit) and Fu.IsInRange(bot, unit, 1600) then
+	for _, unit in ipairs(candidates) do
+		-- The range first: Fu.CanBeAttacked is some 15 engine calls (#543).
+		if Fu.IsValid(unit) and Fu.IsInRange(bot, unit, 1600) and Fu.CanBeAttacked(unit) then
 			bot.special_unit_target = unit
 			local unitName = unit:GetUnitName()
 			local botDamage = X.GetUnitAttackDamageWithinTime(bot, 8.0)
@@ -307,10 +465,17 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if
+				-- A Techies land mine: hit it only from where the bot stands (#410, SpecialUnitRules.MineDesire).
+				if string.find(unitName, "land_mine", 1, true) then
+					local mineDist = GetUnitToUnitDistance(bot, unit)
+					local mineDesire = SpecialUnitRules.MineDesire(mineDist, attackRange)
+					pcall(X.LogMine, unit, mineDesire, mineDist, attackRange, #nearbyEnemies)
+					if mineDesire > 0 then
+						return mineDesire
+					end
+				elseif
 					string.find(unitName, "juggernaut_healing_ward")
 					or string.find(unitName, "roshans_banner")
-					or string.find(unitName, "land_mine")
 					or string.find(unitName, "ignis_fatuus")
 				then
 					if Fu.IsInRange(bot, unit, attackRange) then
@@ -429,11 +594,7 @@ function X.GetDesire(thinkingBot)
 						end
 					end
 				end
-				if
-					unit:HasModifier("modifier_dominated")
-					or unit:HasModifier("modifier_chen_holy_persuasion")
-					or string.find(unitName, "visage_familiar")
-				then
+				if X.HasSpecialModifier(unit) or string.find(unitName, "visage_familiar") then
 					local unitDamage = X.GetUnitAttackDamageWithinTime(unit, 5.5)
 					botDamage = X.GetUnitAttackDamageWithinTime(bot, 5.0)
 					if
@@ -554,9 +715,9 @@ function X.GetDesire(thinkingBot)
 	return BOT_ACTION_DESIRE_NONE
 end
 -- The nearest attackable enemy Tombstone within range, and its hits left (SpecialUnitRules.TombstoneHitsLeft).
-function X.NearestTombstone(unit, range)
+function X.NearestTombstone(unit, range, candidates)
 	local best, bestDist = nil, range
-	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+	for _, enemy in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 		if
 			Fu.IsValid(enemy)
 			and string.find(enemy:GetUnitName(), "npc_dota_unit_tombstone")
@@ -638,8 +799,8 @@ function X.TombstoneFight(unit, tombstone)
 end
 -- Tombstone priority (SpecialUnitRules.TombstoneDesire): returns the desire, the Tombstone and its hits left in the
 -- priority case, else 0 (and, when the fight rule turned it down, nil, nil, the desire to use instead and why) (the old even-fight rule in the loop below handles the rest). Logs every Tombstone within 1600.
-function X.GetTombstonePriorityDesire(unit, isRetreating, hpRatio, attackRange)
-	local tombstone, dist, hitsLeft = X.NearestTombstone(unit, 1600)
+function X.GetTombstonePriorityDesire(unit, isRetreating, hpRatio, attackRange, candidates)
+	local tombstone, dist, hitsLeft = X.NearestTombstone(unit, 1600, candidates)
 	if tombstone == nil then
 		return 0
 	end
@@ -806,9 +967,9 @@ function X.IsSerpentWard(unit)
 	return string.find(unit:GetUnitName(), "shadow_shaman_ward") ~= nil
 end
 
-function X.GetEnemySerpentWardsNear(loc, radius)
+function X.GetEnemySerpentWardsNear(loc, radius, candidates)
 	local wards = {}
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+	for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 		if X.IsSerpentWard(unit) and Fu.CanBeAttacked(unit) and GetUnitToLocationDistance(unit, loc) <= radius then
 			wards[#wards + 1] = unit
 		end
@@ -816,11 +977,11 @@ function X.GetEnemySerpentWardsNear(loc, radius)
 	return wards
 end
 
-function X.IsHeroTrappedBySerpentWards(hero)
+function X.IsHeroTrappedBySerpentWards(hero, candidates)
 	if not Fu.IsValidHero(hero) or not hero:IsAlive() then
 		return false, nil
 	end
-	local wards = X.GetEnemySerpentWardsNear(hero:GetLocation(), 420)
+	local wards = X.GetEnemySerpentWardsNear(hero:GetLocation(), 420, candidates)
 	local wardCount = #wards
 	if wardCount <= 0 then
 		return false, nil
@@ -889,7 +1050,7 @@ function X.GetBestSerpentWardToKill(wards, bot, attackRange, trapped)
 	return best
 end
 
-function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
+function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes, candidates)
 	if bot == nil or Fu.CanNotUseAction(bot) or bot:IsDisarmed() then
 		return 0, nil
 	end
@@ -897,7 +1058,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 	-- 11:30: Axe in a Mass Serpent Ward ring during a fight killed some snakes, never left, died;
 	-- datafeed: 10 wards, spawn radius 150, 2 hits each, 45s).
 	local inFight = Fu.IsInTeamFight(bot, 1200)
-	if inFight and not X.IsHeroTrappedBySerpentWards(bot) then
+	if inFight and not X.IsHeroTrappedBySerpentWards(bot, candidates) then
 		return 0, nil
 	end
 
@@ -910,7 +1071,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 
 	local trapWards = nil
 	local trapped = nil
-	local selfTrapped, selfWards = X.IsHeroTrappedBySerpentWards(bot)
+	local selfTrapped, selfWards = X.IsHeroTrappedBySerpentWards(bot, candidates)
 	if selfTrapped then
 		trapWards = selfWards
 		trapped = bot
@@ -924,7 +1085,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 				and not ally:IsIllusion()
 				and GetUnitToUnitDistance(bot, ally) <= 1800
 			then
-				local allyTrapped, allyWards = X.IsHeroTrappedBySerpentWards(ally)
+				local allyTrapped, allyWards = X.IsHeroTrappedBySerpentWards(ally, candidates)
 				if allyTrapped then
 					trapWards = allyWards
 					trapped = ally
@@ -968,7 +1129,7 @@ function X.GetSerpentWardEscapeDesire(bot, attackRange, nearbyEnemyHeroes)
 	return 0.95, target
 end
 
-function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
+function X.GetDewardDesire(bot, attackRange, nearbyEnemies, candidates)
 	if bot == nil then
 		return 0, nil
 	end
@@ -981,10 +1142,8 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	local searchRange = math.max(1600, attackRange + 400)
 
 	local function consider(unit)
-		if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
-			return
-		end
-		if not X.IsEnemyWard(unit) then
+		-- The ward's name (X.IsEnemyWard asks Fu.IsValid itself) before Fu.CanBeAttacked (#543).
+		if not X.IsEnemyWard(unit) or not Fu.CanBeAttacked(unit) then
 			return
 		end
 		if bot:GetTeam() == unit:GetTeam() then
@@ -1009,7 +1168,7 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	end
 	-- Some builds only surface revealed wards on UNIT_LIST_ENEMIES.
 	if best == nil then
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES)) do
+		for _, unit in pairs(candidates or GetUnitList(UNIT_LIST_ENEMIES)) do
 			consider(unit)
 		end
 	end

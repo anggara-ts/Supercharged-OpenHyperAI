@@ -622,16 +622,7 @@ function GetDesireRaw()
 	AnnounceMessages()
 	local botLevel = bot:GetLevel()
 	local gameTime = DotaTime()
-	-- The laning-phase flag (Fu.IsInLaningPhase) comes from the clock (to 10:00), set before any return, so an early
-	-- return below no longer clears it (#352, game 107 0:31: every Dire bot's laning desire was 0 and the farm mode's
-	-- idle fallback, which waits for the laning phase to end, walked them out of their lanes).
 	local LanePhase = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
-	if overrideMode then
-		local phaseTime = GetGameMode() == 23 and gameTime * 1.65 or gameTime
-		bot.isInLanePhase = LanePhase.InOverrideLanePhase(phaseTime, botLevel, Fu.GetCoresAverageNetworth)
-	else
-		bot.isInLanePhase = LanePhase.InLanePhase(gameTime)
-	end
 	attackRange = bot:GetAttackRange()
 	allyLaneCreeps = bot:GetNearbyLaneCreeps(1200, false)
 	enemyLaneCreeps = bot:GetNearbyLaneCreeps(800, true)
@@ -668,6 +659,11 @@ function GetDesireRaw()
 	end
 	-- The lane for the "covering creeps" reads of the other modes (#71, lane_cover_count.lua).
 	require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").SetLane(bot, botLane)
+	-- The laning-phase flag (Fu.IsInLaningPhase), for every hero: until a T1 of this bot's lane falls (ours or theirs),
+	-- at most to 15:00 (#352, maintainer decision 2026-12-29; lane_phase.lua prints [SHy-LANE] laning-end). Set before
+	-- any return, so an early return below never clears it (game 107 0:31: every Dire bot's laning desire was 0 and the
+	-- farm mode's idle fallback, which waits for the laning phase to end, walked them out of their lanes).
+	bot.isInLanePhase = require(GetScriptDirectory() .. "/lib/systems/lane_phase").On(bot, botLane)
 	attackDamage = bot:GetAttackDamage()
 	if bot:GetItemSlotType(bot:FindItemSlot("item_quelling_blade")) == ITEM_SLOT_TYPE_MAIN then
 		if bot:GetAttackRange() > 310 or bot:GetUnitName() == "npc_dota_hero_templar_assassin" then
@@ -774,7 +770,9 @@ function GetDesireRaw()
 	if gameTime <= 10 then
 		return 0.268 * desireScale
 	end
-	if gameTime <= 10 * 60 then
+	-- The whole laning phase (#352: to 10:00 before; now until a T1 of this lane falls, at most 15:00), so the flag
+	-- that keeps the farm mode off never stands with the laning desire at 0.
+	if bot.isInLanePhase then
 		if Fu.IsCore(bot) and isSafe and not bot:WasRecentlyDamagedByAnyHero(5.0) and not Fu.IsRetreating(bot) then
 			return BOT_MODE_DESIRE_HIGH + 0.04
 		end
@@ -1420,7 +1418,8 @@ do
 			local okBurst, backed = pcall(
 				require(GetScriptDirectory() .. "/lib/systems/lane_burst").Think,
 				bot,
-				GetLaneT1(GetTeam(), botLane)
+				GetLaneT1(GetTeam(), botLane),
+				botLane
 			)
 			if not okBurst and not bot._laneBurstErr then
 				bot._laneBurstErr = true

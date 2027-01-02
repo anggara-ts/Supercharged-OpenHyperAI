@@ -1,6 +1,6 @@
 ---
 name: start-issue
-description: File findings or requests as grouped GitHub issue cards for OpenHyperAI and open a draft PR for each. Use after a game review, when the user reports bot behaviour, or when asked to "create an issue/card".
+description: File findings or requests as grouped GitHub issue cards for OpenHyperAI, with task items and a priority (no PR until work starts). Use after a game review, when the user reports bot behaviour, or when asked to "create an issue/card".
 ---
 
 # Start an issue
