@@ -511,6 +511,15 @@ function GetDesireHelper()
 			if why == nil and towerHold ~= nil and not towerHold.paused then
 				why = "tower-hold"
 			end
+			-- No snipe next to our team's defend ready-check or go (#466, TeamBoardRules.SnipeHeld): game 244 t=1651 the
+			-- named opener walked off to a creep as the go came and committed 2.5 s late. [SHy-ROAM] last-hit-skip
+			-- why=board-go|board-ready-check.
+			if why == nil then
+				local boardState = require(GetScriptDirectory() .. "/lib/systems/team_board").SnipeHeld(bot)
+				if boardState ~= nil then
+					why = "board-" .. boardState
+				end
+			end
 			local path = nil
 			-- Enemy lane creeps hitting the bot (RoamRules.CreepAggroWhy, #165 game 078: Winter Wyvern held on snipes
 			-- with 2 creeps on her): no snipe, neither through the overlay nor as a mode; the active mode and the kite

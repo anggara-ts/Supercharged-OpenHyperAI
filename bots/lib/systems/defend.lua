@@ -5405,6 +5405,11 @@ local function LaneDefendThink(bot, lane, building, info)
 	local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
 	local lone = Fu.TeamGroup.Lone(othersPresent, grouped)
 	if #enemies >= 1 then
+		-- 3+ enemy heroes at the tower: every defender follows the team's engage call (#466, team_board.lua).
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.LaneStep(bot, lane, laneNames[lane], building, enemies, info, DefendStep) then
+			return
+		end
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
@@ -5558,6 +5563,13 @@ local function LaneDefendThink(bot, lane, building, info)
 		)
 	end
 	bot._laneEvenSince = nil
+	-- #466 item 3: no enemy hero in sight, but the team's fresh go here holds for a bot not committed to it yet: the go's
+	-- step (wait for the opener, commit on the release), not the wave-hold or the creeps below (game 314 t=2994: Io's
+	-- `wave-hold why=not-winning` between the go's read and its release; `[SHy-BOARD] go-no-hero`).
+	local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	if TeamBoard.GoStep(bot, lane, laneNames[lane], building, info, DefendStep) then
+		return
+	end
 	-- No enemy hero in sight: those seen near the tower in the last seconds count too, and outnumbered by them the bot
 	-- waits behind the tower instead of walking to the wave (#294, game 243 t=2054: four bots took lane-wave at the top
 	-- T2 with five enemies just out of sight; DefendOutnumbered.LaneWaveSkip, log lane-wave-skip why=fog-outnumbered).
@@ -6160,6 +6172,18 @@ function Defend.DefendThink(bot, lane)
 			info.heroes = #enemiesNearMe
 			local away = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 600)
 			return DefendStep(bot, lane, "back-off", "hit-outnumbered", "move", away, info)
+		end
+	end
+	-- #466: the team's go at this T1 / T2 (the bot within the call's reach) comes before any pre-defend hold. Live game
+	-- 5037a70 t=875-881: the defend forecast's hold (#388, `forecast-hold why=wait|hold-only`) took Puck's think in the
+	-- same second as the go's `lane-fight why=board`. LaneStep logs hg-step why=board-over-forecast when it did.
+	if building ~= nil and tier ~= nil and tier <= 2 then
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.GoHere(bot, tostring(laneNames[lane]) .. tostring(tier), now) then
+			if TeamBoard.Rules.OverForecast(bot._hgPrevStep, bot._hgPrevStepAt, bot._defendWhy, now) then
+				info.boardOver = "forecast"
+			end
+			return LaneDefendThink(bot, lane, building, info)
 		end
 	end
 	local baseDefence = building == nil or tier >= 4
