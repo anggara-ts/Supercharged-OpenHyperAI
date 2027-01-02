@@ -376,3 +376,53 @@ T.test("special units scan: which names are kept, and the engine's order (#543)"
 	T.eq(SpecialUnits.HasSpecialModifier(other), false, "another modifier")
 	T.eq(SpecialUnits.HasSpecialModifier(creep), false, "no modifier")
 end)
+
+T.test("special units: a line when the bot's attack target is the unit the desire picked (#543)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900 })
+	bot._loc = Vector(0, 0, 0)
+	local tombstone = T.stub.newUnit({
+		name = "npc_dota_unit_tombstone1",
+		team = GetOpposingTeam(),
+		loc = Vector(300, 0, 0),
+		maxHp = 8,
+		hp = 4,
+		alive = true,
+		hero = false,
+	})
+	local SpecialUnits = require(GetScriptDirectory() .. MODULE)
+	local function hits()
+		local found = {}
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, "special-unit-hit", 1, true) then
+				found[#found + 1] = line
+			end
+		end
+		return found
+	end
+	bot.special_unit_target = tombstone
+	bot._specialUnitWhy = nil
+	bot.GetAttackTarget = function()
+		return nil
+	end
+	SpecialUnits.LogHit(bot, 0.9)
+	T.eq(#hits(), 0, "picked but not attacked: no line")
+	bot.GetAttackTarget = function()
+		return tombstone
+	end
+	SpecialUnits.LogHit(bot, 0)
+	T.eq(#hits(), 0, "no desire, no line")
+	SpecialUnits.LogHit(bot, 0.9)
+	T.eq(
+		hits()[1],
+		"[SHy-ROAM] t=900 lina special-unit-hit unit=npc_dota_unit_tombstone1 why=- desire=0.90 dist=300 hp=0.50"
+	)
+	SpecialUnits.LogHit(bot, 0.9)
+	T.eq(#hits(), 1, "at most one line per unit name in 10 s")
+	T.stub.time = T.stub.time + 11
+	bot._specialUnitWhy = "ward"
+	SpecialUnits.LogHit(bot, 0.9)
+	T.eq(#hits(), 2)
+	T.ok(string.find(hits()[2], " why=ward ", 1, true) ~= nil, hits()[2])
+	local roam = T.read("bots/mode_team_roam_generic.lua")
+	T.ok(string.find(roam, "pcall(SpecialUnits.LogHit, bot, specialUnitDesire)", 1, true) ~= nil, "team roam calls it")
+end)

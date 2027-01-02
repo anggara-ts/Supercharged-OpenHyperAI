@@ -253,6 +253,39 @@ function X.ThinkCloudResult()
 		)
 	)
 end
+-- [SHy-ROAM] t= <hero> special-unit-hit unit=<the unit's name> why=<the rule, - when it names none> desire= dist=
+-- hp=<the unit's, 0 to 1>: the bot's attack target is the special unit the desire call just picked, so the pick is
+-- more than a desire (#543: a log can show that bots still hit wards, Tombstones, serpent wards and summons). At most
+-- every HIT_LOG_EVERY seconds per bot and unit name. Team roam calls it right after GetDesire.
+X.HIT_LOG_EVERY = 10
+function X.LogHit(unit, desire)
+	if type(desire) ~= "number" or desire <= 0 then
+		return
+	end
+	local target = unit.special_unit_target
+	if target == nil or target:IsNull() or not target:IsAlive() or unit:GetAttackTarget() ~= target then
+		return
+	end
+	local name = target:GetUnitName()
+	local now = DotaTime()
+	unit._specialHitLogAt = unit._specialHitLogAt or {}
+	if now < (unit._specialHitLogAt[name] or -99) then
+		return
+	end
+	unit._specialHitLogAt[name] = now + X.HIT_LOG_EVERY
+	print(
+		string.format(
+			"[SHy-ROAM] t=%.0f %s special-unit-hit unit=%s why=%s desire=%.2f dist=%d hp=%.2f",
+			now,
+			(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+			name,
+			tostring(unit._specialUnitWhy or "-"),
+			desire,
+			GetUnitToUnitDistance(unit, target),
+			target:GetHealth() / math.max(1, target:GetMaxHealth())
+		)
+	)
+end
 function X.GetDesire(thinkingBot)
 	-- bot was set after these four reads, so they described the previous caller (nil at first).
 	bot = thinkingBot

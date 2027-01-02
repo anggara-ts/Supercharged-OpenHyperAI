@@ -687,6 +687,8 @@ function GetDesireHelper()
 	end
 	TeamRoam.Step("roam.specialUnits")
 	local specialUnitDesire = SpecialUnits.GetDesire(bot)
+	-- [SHy-ROAM] special-unit-hit: the bot's attack target is the unit just picked.
+	pcall(SpecialUnits.LogHit, bot, specialUnitDesire)
 	-- An enemy ward: 0 while retreat wants it, else always scaled by HP (#165, game 276: 1.15 on a sentry pulled
 	-- Techies and Io out of retreat at 13% HP). A refused ward falls through to the rest of team roam.
 	local isWard = specialUnitDesire > 0 and bot._specialUnitWhy == "ward"
