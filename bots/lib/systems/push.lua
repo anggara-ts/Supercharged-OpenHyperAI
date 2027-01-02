@@ -1366,10 +1366,21 @@ local function WindowLane(bot, lane, adv)
 		-- window the one that ended for the Aegis), else from where the bots stand.
 		local hintLane, hintWhy
 		hintLane, hintTarget, hintWhy = Push.StrengthLaneHint(adv)
+		-- A fallen target on their high ground: the neighbouring open lane (Push.OpenLaneHint, #614) before a pick
+		-- from where the bots stand.
+		if hintLane == nil and was ~= nil then
+			hintLane, hintTarget, hintWhy = Push.OpenLaneHint(bot, was)
+		end
 		if hintLane ~= nil then
 			adv.lane, why = hintLane, hintWhy
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
+		end
+	elseif was ~= nil and Push.IsBuildingStanding(adv.laneTarget) then
+		-- A switch that left this lane while the target stands (#614, game 290 t=3106): the window follows it.
+		local followLane, followTarget = Push.OpenLaneFollow(bot, adv)
+		if followLane ~= nil then
+			adv.lane, why, hintTarget = followLane, "open-lane-follow", followTarget
 		end
 	end
 	if why ~= nil then
@@ -1708,6 +1719,149 @@ function Push.HgReadyRead(bot, lane, front)
 	read.ok, read.why, read.holdUntil = ok, why, holdUntil
 	Push.hgReadyByTeam[team][lane] = read
 	return read
+end
+-- The open-lane switch and the high-ground wait (#614, bots/lib/systems/open_lane.lua), required on first use.
+function Push.OpenLaneModule()
+	if Push._openLane == nil then
+		Push._openLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
+	end
+	return Push._openLane
+end
+-- PushThink before its steps (#614): while this lane's high-ground go is held for a far ally (the team's hg-ready read
+-- of this second: not ok, far 1+), the open-lane switch or the wait back from the rim (OpenLane.HgWaitThink); else the
+-- walk to the open-lane switch's building on this lane (OpenLane.WalkThink). Returns true when it gave the order.
+-- Not on the switch's own lane: its group is still walking in, so its own read can show a far ally.
+function Push.OpenLaneThink(bot, lane)
+	local OpenLane = Push.OpenLaneModule()
+	-- A back-off (OpenLane.StartBackOff): a bot on their high ground walks off it, on any lane's push.
+	if OpenLane.BackOffThink(bot, Push.AdvantageActive(GetTeam())) then
+		return true
+	end
+	local reads = Push.hgReadyByTeam[GetTeam()]
+	local read = reads ~= nil and reads[lane] or nil
+	if
+		read ~= nil
+		and DotaTime() - (read.at or -999) <= 1
+		and not read.ok
+		and (read.far or 0) > 0
+		and OpenLane.Target(lane, bot) == nil
+	then
+		if OpenLane.HgWaitThink(bot, lane, read) then
+			return true
+		end
+	end
+	return OpenLane.WalkThink(bot, lane)
+end
+-- For WindowLane (an advantage window whose target fell on `was`): the neighbouring open lane (OpenLane.Pick, src
+-- "window") as lane, target, why "open-lane", or nil.
+function Push.OpenLaneHint(bot, was)
+	local lane, target = Push.OpenLaneModule().Pick(bot, was, nil, "window")
+	if lane == nil then
+		return nil
+	end
+	return lane, target, "open-lane"
+end
+-- [SHy-PUSH] open-lane-target lane= target= dist= was=: pickPushTarget took the open-lane switch's building near it
+-- (OpenLaneRules.NearTarget) in place of another lock (was=). On a change of the lock, at most every 5s per bot.
+function Push.LogOpenLaneTarget(bot, lane, target, was)
+	if was == target or DotaTime() < (bot._openLaneTargetLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._openLaneTargetLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s open-lane-target lane=%s target=%s dist=%d was=%s",
+			DotaTime(),
+			ShortHeroName(bot),
+			tostring(lane),
+			(string.gsub(target:GetUnitName(), "npc_dota_", "")),
+			math.floor(GetUnitToUnitDistance(bot, target)),
+			was ~= nil and not was:IsNull() and (string.gsub(was:GetUnitName() or "-", "npc_dota_", "")) or "-"
+		)
+	)
+end
+-- For WindowLane (an advantage window whose target stands): a running switch that left the window's lane
+-- The read for OpenLaneRules.FinishT4 (#614): the enemy T4 our group hits that would fall first, from the finish rule's
+-- own reads (Push.TowerHitters: our heroes within 1200 and their estimated damage over 5 s, how many attack it now;
+-- Push.TowerRealDamage5s: the HP it really lost; PushRules.FinishArmHgBlocked: every enemy alive and about as many
+-- coming). Only a seen, standing T4 with one of ours hitting it; nil when none. Asked only when a switch is about to
+-- be made (open_lane.lua OpenLane.Pick, at most once a second per team).
+function Push.OpenLaneFinishT4Read()
+	local enemyTeam = GetOpposingTeam()
+	local best = nil
+	for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, towerId)
+		if Push.IsBuildingStanding(t4) and t4:CanBeSeen() then
+			local allies, estimate5s, hitting = Push.TowerHitters(t4)
+			if hitting >= 1 then
+				local read = {
+					tower = (string.gsub(t4:GetUnitName(), "npc_dota_", "")),
+					hp = t4:GetHealth(),
+					allies = allies,
+					hitting = hitting,
+					estimate5s = estimate5s,
+					real5s = Push.TowerRealDamage5s(t4),
+				}
+				read.enemiesComing = PushRules.FinishArmHgBlocked({
+					tier = 4,
+					allEnemiesAlive = Push.AllEnemiesAlive(),
+					coming = #(Fu.GetEnemiesNearLoc(t4:GetLocation(), PushRules.FINISH_COMING_RANGE) or {}),
+					allies = allies,
+				})
+				if best == nil or read.hp < best.hp then
+					best = read
+				end
+			end
+		end
+	end
+	return best
+end
+-- (OpenLaneRules.WindowFollow; the strength window's or a held go's, game 290 t=3106) as lane, target, else nil. A
+-- refusal prints once per switch: [SHy-PUSH] window-open-lane-stay why=finishing|base-first lane= to= target= hp=
+-- switch=.
+function Push.OpenLaneFollow(bot, adv)
+	local OpenLane = Push.OpenLaneModule()
+	local record = OpenLane.Record(GetTeam())
+	if record == nil or record.ended or record.from ~= adv.lane or record.lane == adv.lane then
+		return nil
+	end
+	local target = OpenLane.Target(record.lane, bot)
+	local current = adv.laneTarget
+	local hp = nil
+	if Push.IsBuildingStanding(current) and current:CanBeSeen() then
+		hp = current:GetHealth() / math.max(1, current:GetMaxHealth())
+	end
+	local ok, why = OpenLane.Rules.WindowFollow({
+		current = adv.lane,
+		recordFrom = record.from,
+		recordLane = record.lane,
+		live = target ~= nil,
+		targetHp = hp,
+		baseFirst = current ~= nil and adv.baseFirstTarget == current,
+	})
+	if ok then
+		return record.lane, target
+	end
+	if why ~= "none" and adv.openLaneStayAt ~= record.at and not Fu.IsMeepoClone(bot) then
+		adv.openLaneStayAt = record.at
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-open-lane-stay why=%s lane=%s to=%d target=%s hp=%s switch=%s from=%s",
+				DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				why,
+				tostring(adv.lane),
+				record.lane,
+				current ~= nil and not current:IsNull() and (string.gsub(current:GetUnitName(), "npc_dota_", "")) or "-",
+				hp ~= nil and string.format("%.2f", hp) or "-",
+				record.targetName or "-",
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return nil
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
@@ -5796,6 +5950,24 @@ local function pickPushTarget(bot, lane, targetLocation)
 	targetLocks[playerId][lane] = targetLocks[playerId][lane] or {}
 	local lock = targetLocks[playerId][lane]
 	local now = GameTime()
+	-- Near the open-lane switch's building on this lane (#614, OpenLaneRules.NearTarget): that building, not a nearer T4
+	-- (game 294 t=4650-4685: the walk brought Puck and Primal Beast within 1600 of the bot T3 and this pick took the T4).
+	local openTarget = Push.OpenLaneModule().Target(lane, bot)
+	if
+		openTarget ~= nil
+		and Push.OpenLaneModule().Rules.NearTarget({
+			live = true,
+			attackable = isAttackableBuilding(openTarget),
+			dist = GetUnitToUnitDistance(bot, openTarget),
+		})
+		-- Not against a T4 or fort window on this lane: base-first's T4 (it fits the window) or the open Ancient stays.
+		and Push.WindowT4(lane) == nil
+		and Push.WindowFort() == nil
+	then
+		Push.LogOpenLaneTarget(bot, lane, openTarget, lock.target)
+		lock.target, lock.lockUntil = openTarget, now + targetLockSeconds
+		return openTarget
+	end
 	local lockedTarget = lock.target or nil
 	-- In a T4 window on this lane (Push.WindowT4) only a T4, the Ancient or a barracks that has taken hits is a target
 	-- (PushRules.T4WindowAllows); a lock on anything else is dropped. A T4 the window took from base-first
@@ -6151,6 +6323,10 @@ end
 -- top lane front, and nobody hit it). With PushRules.FrontWalk "lane-done" it returns 0 (no walk) and logs
 -- [SHy-PUSH] lane-done; else the real distance.
 local function LaneDoneFrontDistance(bot, lane, laneFront)
+	-- Near the open-lane switch's building (#614): 0, that lane has no wave of ours to walk back to.
+	if Push.OpenLaneModule().NearTarget(bot, lane) then
+		return 0
+	end
 	local distanceToFront = GetUnitToLocationDistance(bot, laneFront)
 	local tier = distanceToFront > 2000 and Push.GetLaneBuildingTier(lane) or 0
 	-- A T4 window on this lane counts as a done lane (#335, game 102 t=1736-1737: with the window on the Dire T4 and
@@ -6577,6 +6753,11 @@ function Push.PushThink(bot, lane)
 	end
 	-- A bot whose low-HP retreat TP is held does not hit: it holds out of the towers' reach (Push.RetreatTpHeldThink).
 	if Push.RetreatTpHeldThink(bot, lane) then
+		return
+	end
+	-- A held high-ground go waits back from the rim or takes an open lane, and a bot on the open-lane switch's lane walks
+	-- to its building (Push.OpenLaneThink, #614).
+	if Push.OpenLaneThink(bot, lane) then
 		return
 	end
 	-- A bot whose heal trip was held stays out of the towers' reach (Push.HealTripHeldThink), before any held step.

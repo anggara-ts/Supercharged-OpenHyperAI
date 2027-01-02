@@ -23,6 +23,8 @@ local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+-- The open-lane switch on their high ground (#614).
+local OpenLane = require(GetScriptDirectory() .. "/lib/systems/open_lane")
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
@@ -224,10 +226,11 @@ local function LaneTarget(lane)
 			return barracks, 4
 		end
 	end
+	-- An enemy T4: the third value (StrengthRules.PickLane t4Ok, #614).
 	for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
 		local tower = GetTower(enemyTeam, towerId)
 		if Alive(tower) then
-			return tower, 4
+			return tower, 4, true
 		end
 	end
 	local ancient = GetAncient(enemyTeam)
@@ -280,12 +283,13 @@ end
 local function LaneEntries(team)
 	local entries = {}
 	for _, lane in ipairs(LANES) do
-		local target, tier = LaneTarget(lane)
+		local target, tier, t4 = LaneTarget(lane)
 		if target ~= nil then
 			local hp = SeenHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
+				t4 = t4 == true,
 				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
 				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often.
 				hp = hp or 1,
@@ -295,7 +299,22 @@ local function LaneEntries(team)
 			}
 		end
 	end
-	return entries
+	-- An enemy T4 only in a dead window that covers the T4s or for a group finishing one (#614, OpenLaneRules.T4Target:
+	-- the maintainer's "we can go t4 if 4 enemies down and death timer is enough to bring towers down"); otherwise it is
+	-- left out, so a T3 with its T2 down or another lane's T2 / T3 wins, and with none no window opens (TickTeam:
+	-- why=t4-dead-window). Read only when a lane's target is a T4; the answer is kept for TickTeam's line (state.t4Pick).
+	local nearestT4 = nil
+	for _, entry in ipairs(entries) do
+		if entry.t4 and (nearestT4 == nil or entry.allyDist < nearestT4.allyDist) then
+			nearestT4 = entry
+		end
+	end
+	if nearestT4 == nil then
+		return entries
+	end
+	local ok, why, read = OpenLane.T4Allowed(GetBot())
+	TeamState(team).t4Pick = { at = DotaTime(), ok = ok, why = why, read = read, target = nearestT4.target }
+	return Rules.DropT4(entries, ok)
 end
 local function DefendPinged()
 	local gameStates = Fu.Utils.GameStates
@@ -383,6 +402,125 @@ local function TargetName(target)
 	end
 	return (string.gsub(target:GetUnitName(), "^npc_dota_", ""))
 end
+-- The open-lane switch in a running window (#614, bots/lib/systems/open_lane.lua; the maintainer's decisions are quoted
+-- in open_lane_rules.lua). Asked when the window's T3 stands (a neighbouring lane may be open) or its barracks just fell
+-- with the lane's last one; a switch the team made from this lane elsewhere (the held high-ground go) is followed. The
+-- window then takes the new lane and building, and its hold clock restarts (the group is on their high ground
+-- already). A lane whose last barracks fell with no neighbour to take ends the window ("back off instead and do other
+-- things"), and so does a switched building seen protected again. Returns the end reason or nil. Line (per switch):
+-- [SHy-PUSH] strength-open-lane why=switch|follow lane= was= target= switches=.
+local function OpenLaneStep(state, team, bot, now)
+	local function take(lane, target, why)
+		local was = state.lane
+		state.lane, state.target, state.targetName = lane, target, TargetName(target)
+		state.highGround = true
+		state.arrivedAt, state.hgGoAt = now, now
+		state.lastTargetHp = SeenHpRatio(target) or 1
+		state.openLaneAt = now
+		state.openLaneSwitches = (state.openLaneSwitches or 0) + 1
+		print(
+			string.format(
+				"[SHy-PUSH] t=%.0f %s strength-open-lane why=%s lane=%d was=%s target=%s switches=%d from=%s",
+				now,
+				TeamName(team),
+				why,
+				lane,
+				tostring(was),
+				state.targetName,
+				state.openLaneSwitches,
+				ShortName(bot)
+			)
+		)
+	end
+	local record = OpenLane.Record(team)
+	-- The window's own switch is read again here (OpenLane.Target ends it: down, protected, fort, timeout), so its end
+	-- does not wait for a bot's walk to read it.
+	if state.openLaneAt ~= nil and record ~= nil and not record.ended and record.lane == state.lane then
+		OpenLane.Target(state.lane, bot)
+	end
+	if state.openLaneAt ~= nil and record ~= nil and record.ended and record.lane == state.lane then
+		if record.endWhy == "protected" then
+			return "open-lane-protected"
+		end
+		-- Both their T4s fell (game 302 t=4218.8): the window ends as after a fallen building (5 s, StrengthRules.Cooldown)
+		-- and the next one takes the Ancient, instead of holding the switched lane until its timeout.
+		if record.endWhy == "fort" then
+			return "open-lane-fort"
+		end
+	end
+	if (state.openLaneSwitches or 0) >= OpenLane.Rules.MAX_PER_WINDOW then
+		return nil
+	end
+	if
+		record ~= nil
+		and not record.ended
+		and record.from == state.lane
+		and record.lane ~= state.lane
+		and record.at >= (state.startedAt or now)
+		and Alive(record.target)
+	then
+		take(record.lane, record.target, "follow")
+		return nil
+	end
+	local name = state.targetName or ""
+	local targetAlive = Alive(state.target)
+	local t3Up = targetAlive and string.find(name, "tower3", 1, true) ~= nil
+	local raxFell = not targetAlive and string.find(name, "rax", 1, true) ~= nil
+	if not t3Up and not raxFell then
+		return nil
+	end
+	local lane, target, _, trigger, why =
+		OpenLane.Pick(bot, state.lane, t3Up and SeenHpRatio(state.target) or nil, "strength")
+	if lane ~= nil then
+		take(lane, target, "switch")
+		return nil
+	end
+	if raxFell then
+		-- Not while the push has a reason to stay (OpenLaneRules.BackOffStay): 2 or fewer of them alive, or our advantage
+		-- window (dead2 / dead3 / wipe / Aegis) runs. The window then ends as a fallen building (StrengthRules.EndWhy)
+		-- and the next one chains on (a T4 only by OpenLaneRules.T4Target, TickTeam). A real back-off walks our bots off
+		-- their high ground (OpenLane.StartBackOff).
+		local aliveThem = OpenLane.EnemiesAlive()
+		local windowOn = StrengthPush.AdvantageOn(team)
+		local backOff, backWhy = OpenLane.Rules.BackOff(trigger, why, { aliveThem = aliveThem, windowOn = windowOn })
+		if backOff then
+			OpenLane.StartBackOff(team, state.lane, why, aliveThem, bot)
+			return "open-lane-back-off"
+		end
+		if backWhy ~= nil then
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s strength-open-lane-stay why=%s lane=%d target=%s pick=%s alive=%d window=%s from=%s",
+					now,
+					TeamName(team),
+					backWhy,
+					state.lane,
+					state.targetName or "-",
+					tostring(why),
+					aliveThem,
+					windowOn and "yes" or "no",
+					ShortName(bot)
+				)
+			)
+		end
+	end
+	return nil
+end
+-- Our advantage window runs (push.lua Push.AdvantageActive: read within the last 2s). push.lua is required here, not at
+-- the top: it requires this file on first use (Push.StrengthLaneHint).
+function StrengthPush.AdvantageOn(team)
+	local ok, Push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+	return ok and type(Push) == "table" and Push.AdvantageActive ~= nil and Push.AdvantageActive(team) == true
+end
+-- Where a support's distance to the window is measured (Joins): the lane front, or for a window that switched lanes
+-- (#614, OpenLaneStep) its building, since that lane has no wave of ours.
+function StrengthPush.JoinAnchor(lane)
+	local state = TeamState(GetTeam())
+	if state.active and state.lane == lane and state.openLaneAt ~= nil and Alive(state.target) then
+		return state.target:GetLocation()
+	end
+	return GetLaneFrontLocation(GetTeam(), lane, 0)
+end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
 	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
@@ -390,6 +528,8 @@ local function EndWindow(state, team, now, why, i)
 		state.roshanLane, state.roshanTarget, state.roshanEndAt = state.lane, state.target, now
 	end
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
+	-- A switch this window took ends with it (#614): no bot walks to that building after the window.
+	OpenLane.EndRecord(team, state.lane, "window-end")
 	print(
 		string.format(
 			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s hgNear=%s frontToTarget=%s",
@@ -757,8 +897,15 @@ local function TickTeam(bot)
 	state.lead.nwPct, state.lead.lvlLead, state.lead.at = leadNwPct, leadLvl, now
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
+		local openLaneEnd = OpenLaneStep(state, team, bot, now)
+		if openLaneEnd ~= nil then
+			EndWindow(state, team, now, openLaneEnd, i)
+			return state
+		end
 		i.targetAlive = Alive(state.target)
-		local front = GetLaneFrontLocation(team, state.lane, 0)
+		-- A window that switched lanes (OpenLaneStep) counts its group at the building: that lane has no wave of ours.
+		local front = (state.openLaneAt ~= nil and i.targetAlive) and state.target:GetLocation()
+			or GetLaneFrontLocation(team, state.lane, 0)
 		i.enemiesAtFront = #Fu.GetEnemiesNearLoc(front, FRONT_RADIUS)
 		i.alliesAtFront = #Fu.GetAlliesNearLoc(front, FRONT_RADIUS)
 		-- #405: the bots the defend forecast sent home are no pushers (SentOffNow): not in the front and gathered counts
@@ -869,6 +1016,17 @@ local function TickTeam(bot)
 	if ok and pick == nil then
 		ok, why = false, "no-target"
 	end
+	-- The T4 read of this pick (LaneEntries, #614): its line, and why=t4-dead-window when the refused T4 was the only
+	-- target. Line: [SHy-PUSH] t4-skip / t4-take src=strength (OpenLane.LogT4).
+	local t4Pick = state.t4Pick
+	if t4Pick ~= nil and t4Pick.at == now and (not t4Pick.ok or (pick ~= nil and pick.t4)) then
+		local taken = pick ~= nil and pick.t4 and pick.target or nil
+		local to = not t4Pick.ok and pick ~= nil and pick.target or nil
+		OpenLane.LogT4("strength", t4Pick.ok, t4Pick.why, t4Pick.read, taken or t4Pick.target, to, bot)
+		if not t4Pick.ok and pick == nil then
+			why = "t4-dead-window"
+		end
+	end
 	if not ok then
 		LogCompare(state, team, now, why, i)
 		return state
@@ -884,6 +1042,7 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
+	state.openLaneAt, state.openLaneSwitches = nil, 0
 	-- A target at or inside their base (tier 3, or tier 4: barracks, T4, Ancient): the hold clock waits for the
 	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
 	state.highGround = Rules.HighGroundTier(pick.tier)
@@ -954,9 +1113,7 @@ local function Joins(bot, lane, everyone, roshanOk)
 	if enemiesNear >= 2 and enemiesNear > #Fu.GetAlliesNearLoc(location, 1600) then
 		return false
 	end
-	return everyone
-		or Fu.IsCore(bot)
-		or GetUnitToLocationDistance(bot, GetLaneFrontLocation(GetTeam(), lane, 0)) <= SUPPORT_RANGE
+	return everyone or Fu.IsCore(bot) or GetUnitToLocationDistance(bot, StrengthPush.JoinAnchor(lane)) <= SUPPORT_RANGE
 end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
@@ -997,6 +1154,34 @@ function StrengthPush.LaneDesire(bot, lane, baseDesire)
 			)
 		end
 		return yield
+	end
+	-- A back-off (#614, OpenLane.StartBackOff; no window runs: it ended with the 20 s cooldown): a bot on their high
+	-- ground has at least OpenLane.BACK_OFF_DESIRE on the back-off lane, under a fresh retreat desire as the strength
+	-- floor below, so PushThink walks it off (OpenLane.BackOffThink).
+	local backOff = not TeamState(GetTeam()).active
+		and OpenLane.BackOffRunning(GetTeam())
+		and OpenLane.BackingOff(bot, StrengthPush.AdvantageOn(GetTeam()))
+	-- Not over what the floor below never overrides either (Joins): an illusion, a bot at Roshan or defending a lane.
+	local backMode = bot:GetActiveMode()
+	if
+		backOff
+		and backOff.lane == lane
+		and not bot:IsIllusion()
+		and not Fu.IsDoingRoshan(bot)
+		and not (
+			(
+				backMode == BOT_MODE_DEFEND_TOWER_TOP
+				or backMode == BOT_MODE_DEFEND_TOWER_MID
+				or backMode == BOT_MODE_DEFEND_TOWER_BOT
+			) and bot:GetActiveModeDesire() >= 0.2
+		)
+	then
+		local backFloor = OpenLane.BACK_OFF_DESIRE
+		local retreatNow = bot._retreatFinalDesire
+		if retreatNow ~= nil and DotaTime() - (retreatNow.t or -999) <= 1 and (retreatNow.d or 0) >= 0.2 then
+			backFloor = math.min(backFloor, retreatNow.d - 0.02)
+		end
+		return math.max(base, backFloor)
 	end
 	-- #294 split defence: a bot the base assignment gave a creep-only rim leaves the push for it (its push desire stays
 	-- under its rim's defend desire, no strength floor); the rest of the window goes on. [SHy-PUSH] push-yield
@@ -1255,6 +1440,17 @@ function StrengthPush.LaneHint(team, aegisWindow)
 		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
 		and Alive(state.roshanTarget)
 	then
+		-- A T4 kept from before Roshan only while it may still be taken (#614, OpenLaneRules.T4Target; game 307 t=4293:
+		-- the Aegis window took badguys_tower4 from the window that ended for Roshan at 4212, 4 of them alive). Line:
+		-- [SHy-PUSH] t4-skip / t4-take src=aegis (OpenLane.LogT4).
+		if PushRules.IsT4Name(state.roshanTarget:GetUnitName()) then
+			local bot = GetBot()
+			local ok, why, read = OpenLane.T4Allowed(bot)
+			OpenLane.LogT4("aegis", ok, why, read, state.roshanTarget, nil, bot)
+			if not ok then
+				return nil
+			end
+		end
 		return state.roshanLane, state.roshanTarget, "aegis-strength"
 	end
 	return nil

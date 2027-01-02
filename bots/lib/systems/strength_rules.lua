@@ -415,6 +415,21 @@ function StrengthRules.PickLane(lanes, kind)
 	end
 	return best
 end
+-- The lanes for PickLane with an enemy T4 refused (#614, OpenLaneRules.T4Target; t4Ok false): entries whose target is
+-- an enemy T4 (entry.t4; not a barracks or the Ancient) are left out, so a T3 with its T2 down or another lane's T2 / T3
+-- wins, and with none left the pick is nil (no window). t4Ok true / nil: the lanes as they are.
+function StrengthRules.DropT4(lanes, t4Ok)
+	if t4Ok ~= false then
+		return lanes
+	end
+	local kept = {}
+	for _, entry in ipairs(lanes or {}) do
+		if not entry.t4 then
+			kept[#kept + 1] = entry
+		end
+	end
+	return kept
+end
 
 -- Whether a running window ends. state = { startedAt, aliveAtStart, arrivedAt (nil until 2+ allies reached the lane
 -- front), hgNearAt (the first such arrival at a front near the target), keepFirstAt (the base close-out first held),
@@ -531,7 +546,8 @@ function StrengthRules.Cooldown(endWhy, kind)
 	if endWhy == "roshan-first" then
 		return 0
 	end
-	if endWhy == "building-down" then
+	-- #614: the window's open-lane switch ended because both their T4s fell (strength_push.lua OpenLaneStep).
+	if endWhy == "building-down" or endWhy == "open-lane-fort" then
 		return D.cooldownAfterFall
 	end
 	if kind == "late-even" then
