@@ -16033,12 +16033,12 @@ function GlyphLeave.EndHold(why, dist)
 		latchTail = latchTail .. " escOut=" .. escOut
 		-- The last escape pick's planned dip and walk (decision D10).
 		latchTail = latchTail
-			.. string.format(
-				" planDip=%d walk=%s straight=%d",
-				hold.escPlanDip or 0,
-				tostring(hold.escWalk or "-"),
-				hold.escStraight or 0
-			)
+			.. string.format(" planDip=%d walk=%s", hold.escPlanDip or 0, tostring(hold.escWalk or "-"))
+		-- straight=: the straight steps of this hold (decision D10b), only when there was one (a verify pattern
+		-- selects those ends by the field).
+		if (hold.escStraight or 0) > 0 then
+			latchTail = latchTail .. string.format(" straight=%d", hold.escStraight)
+		end
 	end
 	local endX, endY = hold.lastX, hold.lastY
 	if why ~= "death" or endX == nil then
