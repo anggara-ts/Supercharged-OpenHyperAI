@@ -421,3 +421,48 @@ T.test("module: while the team's defend call holds, a poke needs no smaller numb
 	T.eq(s.HoldPoke.Think(s.bot), true, "the hold is on")
 	T.ok(s.printed("cast spell=bloodseeker_blood_bath .* allies=5 .* hold=team$"), tostring(s.printed("SHy%-POKE")))
 end)
+
+-- #380 game 257 t=2424: Earthshaker died 1 s after his Fissure; the item think does not run while a bot is dead, so the
+-- result came at his respawn (t=2477) and read `died=no wait=53.5`.
+T.test("rules: a poker died since the cast when it is dead now or its death count went up (game 257)", function()
+	local R = rules()
+	T.eq(R.DiedSince(false, 3, nil), true, "dead now")
+	T.eq(R.DiedSince(true, 3, 4), true, "alive again, one death more: died in between")
+	T.eq(R.DiedSince(true, 3, 3), false, "alive, same count")
+	T.eq(R.DiedSince(true, nil, 4), false, "count not read at the cast")
+	T.eq(R.DiedSince(true, 3, nil), false, "count not read now")
+end)
+
+T.test("module: a poker that dies before its result gets it from the dead think at once (game 257)", function()
+	local s = behindAncient()
+	T.eq(s.HoldPoke.Think(s.bot), true, "the poke")
+	T.ok(s.bot._pokePending ~= nil, "its result is pending")
+	s.HoldPoke.WatchDead(s.bot)
+	T.ok(s.bot._pokePending ~= nil, "alive: nothing from the dead think")
+	s.bot._alive = false
+	Stub.time = 2996
+	s.HoldPoke.WatchDead(s.bot)
+	T.eq(s.bot._pokePending, nil, "the result is out")
+	T.ok(
+		s.printed("result spell=bloodseeker_blood_bath .* wait=1%.0 .* why=died .* died=yes$"),
+		tostring(s.printed("result spell="))
+	)
+end)
+
+T.test("module: a death the item think missed still reads died=yes at the respawn (game 257)", function()
+	local s = behindAncient()
+	T.eq(s.HoldPoke.Think(s.bot), true, "the poke")
+	s.bot._deaths = 1
+	Stub.time = 3048
+	s.HoldPoke.Watch(s.bot)
+	T.eq(s.bot._pokePending, nil, "the result is out")
+	T.ok(
+		s.printed("result spell=bloodseeker_blood_bath .* why=died .* died=yes$"),
+		tostring(s.printed("result spell="))
+	)
+	s = behindAncient()
+	T.eq(s.HoldPoke.Think(s.bot), true, "the poke")
+	Stub.time = 2998
+	s.HoldPoke.Watch(s.bot)
+	T.ok(s.printed("result spell=bloodseeker_blood_bath .* died=no$"), tostring(s.printed("result spell=")))
+end)

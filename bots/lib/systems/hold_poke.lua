@@ -4,6 +4,8 @@
 --
 -- Runs from the item think (ability_item_usage_generic.lua): HoldPoke.Watch at its top every frame (results, channel
 -- release), HoldPoke.Think before the items and the hero's own spells, so a poke this frame is the bot's one order.
+-- The item think does not run while the bot is dead, so the buyback think (which does) calls HoldPoke.WatchDead: a
+-- poker that dies before its result gets the line at once (#380 game 257).
 -- Nothing while the bot casts, channels or has an order queued (Fu.CanNotUseAbility), so a spell the hero file
 -- ordered in an earlier frame is never replaced.
 --
@@ -236,16 +238,19 @@ local function LogSkip(bot, now, why, enemies, allies, ready, at)
 	Say(bot, "skip why=%s enemies=%d allies=%d spells=%s at=%s", why, enemies, allies, table.concat(names, ","), at)
 end
 
--- The result of the last poke ([SHy-POKE] result) when Rules.ResultAt says, or at once when the bot died.
+-- The result of the last poke ([SHy-POKE] result) when Rules.ResultAt says, or at once when the bot died (from
+-- HoldPoke.WatchDead while it is dead). A death the think did not see (read after the respawn) still counts: the
+-- death count went up since the cast.
 local function CheckResult(bot, now)
 	local pending = bot._pokePending
 	if pending == nil then
 		return
 	end
-	local died = not bot:IsAlive()
-	if not died and now < Rules.ResultAt(pending) then
+	local alive = bot:IsAlive()
+	if alive and now < Rules.ResultAt(pending) then
 		return
 	end
+	local died = Rules.DiedSince(alive, pending.deaths, alive and GetHeroDeaths(bot:GetPlayerID()) or nil)
 	bot._pokePending = nil
 	local hit, hpTaken = 0, 0
 	for _, entry in ipairs(pending.heroes) do
@@ -340,8 +345,9 @@ local function CheckChannel(bot, now)
 	return true
 end
 
--- Every frame, dead or alive, from the top of the item think: whether the bot left its hold since the last poke, the
--- release of a channelled poke, and the poke's result (at once when the bot died). true: it gave an order (a release).
+-- Every frame the bot is alive, from the top of the item think (HoldPoke.WatchDead while it is dead): whether the bot
+-- left its hold since the last poke, the release of a channelled poke, and the poke's result (at once when the bot
+-- died). true: it gave an order (a release).
 function HoldPoke.Watch(bot)
 	if not HoldPoke.BotSpells(bot) then
 		return false
@@ -365,6 +371,18 @@ function HoldPoke.Watch(bot)
 	end
 	CheckResult(bot, now)
 	return ordered
+end
+
+-- While the bot is dead, from the buyback think (the item think does not run then, #380 game 257): the result of a
+-- pending poke at once, with died=yes, and the end of a channelled one. Nothing to do: two field reads.
+function HoldPoke.WatchDead(bot)
+	if bot._pokePending == nil and bot._pokeChannel == nil then
+		return
+	end
+	if bot:IsAlive() then
+		return
+	end
+	HoldPoke.Watch(bot)
 end
 
 -- One look; true when it gave an order this frame (the caller then gives none). One poke at a time: no new one while
@@ -490,6 +508,8 @@ function HoldPoke.Think(bot)
 		maxChannel = pick.spell.channel and ChannelTime(pick.ability) or 0,
 		travelSeconds = WaveSeconds(bot, pick.ability, pick.spell, pick.geo),
 		landSeconds = LandSeconds(pick.ability, pick.spell),
+		-- The death count at the cast: a death the item think missed shows at the result (Rules.DiedSince).
+		deaths = GetHeroDeaths(bot:GetPlayerID()),
 	}
 	Say(
 		bot,

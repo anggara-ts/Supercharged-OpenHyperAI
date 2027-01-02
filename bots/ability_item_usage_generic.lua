@@ -17858,8 +17858,9 @@ function ItemUsageThink()
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
 	pcall(Usage.LogHomeWalk)
-	-- Hold-and-poke (#380): the [SHy-POKE] result 2s after a poke (at once when the bot died) and the release of a
-	-- channelled poke when an enemy hero closes in (bots/lib/systems/hold_poke.lua). Every frame, dead or alive.
+	-- Hold-and-poke (#380): the [SHy-POKE] result 2s after a poke and the release of a channelled poke when an enemy
+	-- hero closes in (bots/lib/systems/hold_poke.lua). Every frame while alive; a dead bot's result comes from
+	-- BuybackUsageThink (HoldPoke.WatchDead), since this think does not run while the bot is dead.
 	pcall(function()
 		return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Watch(bot)
 	end)
@@ -18270,6 +18271,14 @@ function BuybackUsageThink()
 		return
 	end
 	Usage.WatchFountainPings()
+	-- Hold-and-poke (#380 game 257): the item think does not run while the bot is dead, this think does. A poker that
+	-- died before its [SHy-POKE] result gets it now (died=yes), not at its respawn. Before the 2 s throttle below; with
+	-- no poke pending it is one field read.
+	if bot._pokePending ~= nil or bot._pokeChannel ~= nil then
+		pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/hold_poke").WatchDead(bot)
+		end)
+	end
 	if bot.lastBuybackFrameProcessTime == nil then
 		bot.lastBuybackFrameProcessTime = DotaTime()
 	end
