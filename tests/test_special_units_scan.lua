@@ -99,23 +99,24 @@ local SCENES = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
-	-- A rule that picks its unit by a modifier, not by its name: the first short list dropped these units.
+	-- A rule that picks its unit by who controls it, not by its name (#14): the first short list dropped these
+	-- units. The seventh field: "dominated" (Helm, Enchant, Holy Persuasion) or "host" (Infest).
 	{
 		name = "a dominated creep in attack range",
 		botAttack = { 60, 1 },
 		picks = true,
 		units = {
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
-			{ "npc_dota_neutral_alpha_wolf", 100, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 100, 0, 400, 400, true, "dominated" },
 			{ "npc_dota_creep_badguys_ranged", 500, 100 },
 		},
 	},
 	{
-		name = "a persuaded creep in attack range",
+		name = "a neutral Lifestealer is inside, in attack range",
 		botAttack = { 60, 1 },
 		picks = true,
 		units = {
-			{ "npc_dota_neutral_centaur_khan", 100, 50, 900, 1100, true, "modifier_chen_holy_persuasion" },
+			{ "npc_dota_neutral_centaur_khan", 100, 50, 900, 1100, true, "host" },
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
 		},
 	},
@@ -123,9 +124,9 @@ local SCENES = {
 		name = "a dominated creep out of attack range and one out of reach",
 		botAttack = { 60, 1 },
 		units = {
-			{ "npc_dota_neutral_alpha_wolf", 900, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 900, 0, 400, 400, true, "dominated" },
 			{ "npc_dota_creep_badguys_melee", 300, 0 },
-			{ "npc_dota_neutral_alpha_wolf", 2500, 0, 400, 400, true, "modifier_dominated" },
+			{ "npc_dota_neutral_alpha_wolf", 2500, 0, 400, 400, true, "dominated" },
 		},
 	},
 }
@@ -181,8 +182,13 @@ local function play(scene, order, walk)
 		})
 		unit._tag = index .. ":" .. spec[1]
 		if spec[7] ~= nil then
-			unit.HasModifier = function(_, name)
-				return name == spec[7]
+			-- Another hero controls it: his player ID, and IsDominated() unless he is inside it.
+			unit._pid = 7
+			unit.IsCreep = function()
+				return true
+			end
+			unit.IsDominated = function()
+				return spec[7] == "dominated"
 			end
 		end
 		extras[index] = unit
