@@ -317,4 +317,15 @@ function Rules.StepIn(towerDist, towerDistAfter, left, died)
 	return towerDist - towerDistAfter, "hold"
 end
 
+-- Did the bot die since its poke? alive: bot:IsAlive() now; deathsAtCast / deathsNow: GetHeroDeaths at the cast and now
+-- (nil: not read). #380 game 257 t=2424: Earthshaker died 1 s after his Fissure and the result line came at his
+-- respawn (t=2477, `died=no wait=53.5`): a dead bot's item think does not run (match_trace.lua DeathWatch: the death
+-- count changes at respawn), so the result was read alive again. The death count still shows it then.
+function Rules.DiedSince(alive, deathsAtCast, deathsNow)
+	if not alive then
+		return true
+	end
+	return deathsAtCast ~= nil and deathsNow ~= nil and deathsNow > deathsAtCast
+end
+
 return Rules
