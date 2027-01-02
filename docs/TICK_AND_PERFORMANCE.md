@@ -521,11 +521,11 @@ What is left, and what each can buy:
 
 ### Which code allocates
 
-`[SHy-PERFALLOC]` (`docs/MEASURING_PERFORMANCE.md`) in three headless games of 2027-01-02 (test/next `efc18d4`,
-game 356's heroes, the part readings switched on, first 2900 game seconds): the Lua memory the timed calls ended
-higher by, all ten bots, is 5.07 MB a game second. 2.6% of the calls ended with less memory and are left out, about
-6% of every big name's calls alike. It fits the heap: 2.5 MB a second per team over a cycle of 9 s is about 23 MB,
-and the memory swings between about 25 and 50 MB.
+`[SHy-PERFALLOC]` (`docs/MEASURING_PERFORMANCE.md`) in three headless games of 2027-01-02 (games 432 to 434, test/next
+`efc18d4`, game 356's heroes, the part readings switched on, first 2900 game seconds): the Lua memory the timed calls
+ended higher by, all ten bots, is 5.07 MB a game second. 2.6% of the calls ended with less memory and are left out,
+about 6% of every big name's calls alike. It fits the heap: 2.5 MB a second per team over a cycle of 9 s is about 23
+MB, and the memory swings between about 25 and 50 MB.
 
 | By kind of entry point | kb a second | Share of the memory | Share of the script time |
 |---|---|---|---|
