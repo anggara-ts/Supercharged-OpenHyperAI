@@ -614,6 +614,15 @@ every tick (4 to 5 ms of timed script) is worth about 8.
   desire call (31%, 45% after minute 25; that game had no Lich). That check no longer reads projectiles: it finds a
   Chain Frost by the cast callback and the modifiers the orb leaves (`bots/lib/systems/chain_frost.lua`; three
   headless games with a Lich: 45 casts reported, and none of the 202 lines of the projectile rule came without one).
+  Before against after, three headless games each with the same ten heroes, to game second 2900 (games 393 to
+  395 after; 2027-01-02):
+  - Script time: about the same. The outpost desire against the rune desire of the same game is 0.98 to 0.99
+    before and 0.94 to 0.95 after, about 0.005 ms a tick for ten bots. The old read was not heavy.
+  - The leak: calls of the leaking method go from 18,200 to 19,100 per five minutes (both teams) to 12,500 to
+    12,600, the entries leaked from 1,590 to 1,770 to 1,420 to 1,490, and the outpost check from 25 to 27% of the
+    sampled leaking reads to none.
+  - What a Chain Frost does to the team: 2.55 heroes slowed a cast before (40 casts), 2.26 after (145 casts, with
+    games 396 to 407). About a tenth fewer; the before sample is too small to call it proven.
 
 ### Looked at and not done
 
