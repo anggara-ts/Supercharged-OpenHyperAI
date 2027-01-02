@@ -249,6 +249,26 @@ T.test("lane burst: a lethal burst steps out even at 60%+ HP (live game 188 deci
 	T.eq(R.Decide({ active = false, hp = 300, burst = 800, heroes = 1, share = 0.7 }), nil)
 end)
 
+T.test("lane burst: HP under 1.5x the burst is lethal at 60%+ HP with no chain (Q37, games 306-318)", function()
+	local R = rules()
+	T.eq(R.LETHAL, 1.5)
+	-- The three support deaths right after a skip=share, HP 1.19-1.28x the burst: each one steps out now.
+	for _, case in ipairs({ { 401, 328, 0.61 }, { 586, 492, 0.75 }, { 628, 490, 0.83 } }) do
+		local act, why =
+			R.Decide({ active = false, hp = case[1], burst = case[2], heroes = 2, share = case[3], attackers = 0 })
+		T.eq(act, "start", case[1] .. "/" .. case[2])
+		T.eq(why, "lethal")
+	end
+	-- Exactly 1.5x counts as lethal; just over it the harass skip stays.
+	T.eq(select(2, R.Decide({ active = false, hp = 600, burst = 400, heroes = 2, share = 0.7 })), "lethal")
+	T.eq(select(2, R.Decide({ active = false, hp = 601, burst = 400, heroes = 2, share = 0.7 })), "share")
+	-- Under a chain the line stays 1.25x of the chain burst (Q37 changes the no-chain case only).
+	T.eq(select(2, R.Decide({ active = false, hp = 630, burst = 500, heroes = 2, share = 0.7, chain = 2 })), "share")
+	T.eq(select(2, R.Decide({ active = false, hp = 620, burst = 500, heroes = 2, share = 0.7, chain = 2 })), "chain")
+	-- The REARM window keeps its own line (HP under the burst itself).
+	T.eq(R.Decide({ active = false, hp = 450, burst = 400, heroes = 2, share = 0.7, sinceEnd = 2 }), nil)
+end)
+
 T.test("lane burst: a stun chain needs two heroes with a ready disable (game 189 5:00)", function()
 	local R = rules()
 	-- Impale 1.6 (rank 2) on Lion, Spear of Mars 1.6 on Mars: 3.2 s more of their damage.
@@ -279,7 +299,9 @@ T.test("lane burst: a stun chain steps out at 60%+ HP below CHAIN_LETHAL x its b
 	T.eq(act, "start", "789 < 1.25 x 650")
 	T.eq(why, "chain")
 	s.chain = 0
-	T.eq(select(2, R.Decide(s)), "share", "the same 650 without a chain: not lethal (789 > 650)")
+	T.eq(select(2, R.Decide(s)), "lethal", "the same 650 without a chain: 789 < 1.5 x 650 (Q37)")
+	s.burst = 520
+	T.eq(select(2, R.Decide(s)), "share", "without a chain over 1.5 x the burst: 789 > 780")
 	-- A big HP pool still stays under a chain.
 	s.hp, s.chain = 900, 3.2
 	T.eq(select(2, R.Decide(s)), "share", "900 > 1.25 x 650")
@@ -295,10 +317,12 @@ T.test("lane burst: the step out ends at 60%+ HP with no lethal burst, or over t
 	T.eq(act, "end", "387 >= 2.0 x 183")
 	T.eq(why, "safe")
 	T.eq(R.Decide({ active = true, hp = 350, burst = 183, heroes = 2, since = 6, share = 0.47 }), "keep")
-	-- At 60%+ HP with no lethal burst: back to the wave.
-	act, why = R.Decide({ active = true, hp = 600, burst = 400, heroes = 2, since = 4, share = 0.62, attackers = 0 })
+	-- At 60%+ HP over the lethal line (1.5 x the burst, Q37): back to the wave.
+	act, why = R.Decide({ active = true, hp = 600, burst = 380, heroes = 2, since = 4, share = 0.62, attackers = 0 })
 	T.eq(act, "end")
 	T.eq(why, "hp")
+	-- Game 307 t=158-161: Io back at 60% HP with HP 1.23x the burst ended why=hp and died 11 s later; now she stays out.
+	T.eq(R.Decide({ active = true, hp = 400, burst = 325, heroes = 2, since = 3, share = 0.6, attackers = 0 }), "keep")
 	-- Under a chain the lethal line is 1.25 x the burst: 600 < 500 x 1.25 stays out.
 	T.eq(
 		R.Decide({ active = true, hp = 600, burst = 500, heroes = 2, since = 4, share = 0.62, attackers = 0, chain = 3 }),

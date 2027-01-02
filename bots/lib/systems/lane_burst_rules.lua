@@ -59,6 +59,14 @@ BurstRules.CHAIN_CAP = 4.0
 -- Under a chain the high-HP skip (SAFE_SHARE) holds only while HP beats the chain burst by this much: the engine's
 -- estimate read about half the real damage in game 173 (LEAVE_FACTOR above), and in game 189 392 against about 530.
 BurstRules.CHAIN_LETHAL = 1.25
+-- With no chain the high-HP skip holds only while HP beats the burst by this much (maintainer, 2026-12-29, Q37 on #448;
+-- it was 1.0, the live game 188 decision). Games 306-318: supports died at 61-83% HP right after a skip=share with HP
+-- only 1.19-1.28x the burst (Io 401/328 game 307 2:52, Io 586/492 game 308 7:51, Dazzle 628/490 game 316 7:53). Over
+-- every skip=share sample before 10:00, deaths within 10 s: 2 of 15 at 1.0-1.25x, 1 of 51 at 1.25-1.5x, 0 of 245 at
+-- 1.5-2.0x. About 5 more step outs a game across the ten laners. The same line ends a step out at 60%+ HP (why=hp), so a
+-- why=lethal start does not end again as soon as HOLD_MIN is over (game 307 t=158-161: Io out at 58%, back at 60% with HP
+-- 1.23x the burst, dead 11 s later).
+BurstRules.LETHAL = 1.5
 -- Disables the chain counts besides chain_rules.lua's DISABLES (the API side reads both). Spear of Mars stuns only when
 -- it pins, but in lane the tower, the trees or a creep line make that likely. Game files of 2026-12-11
 -- (scripts/npc/heroes/npc_dota_hero_mars.txt mars_spear): stun_duration 1.3 1.6 1.9 2.2, spear_range 900-1200.
@@ -200,18 +208,18 @@ end
 -- s: { active (a step out runs), hp (the bot's HP), share (its HP share; nil: no harass check), attackers (enemy heroes
 -- attacking it), disabled (stunned / rooted / hexed), burst (Burst above), heroes (enemy heroes near), since (seconds since
 -- the step out started, when active), fewFor (seconds with fewer than MIN_HEROES near, while active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
--- ("start" | "keep" | "end" | nil) and why: for start "burst", "burst-rearm", "lethal" (a burst of at least the bot's HP
+-- ("start" | "keep" | "end" | nil) and why: for start "burst", "burst-rearm", "lethal" (HP at most LETHAL times the burst
 -- at a share the harass rule would skip) or "chain" (the same under a stun chain: CHAIN_LETHAL times the burst), for no
 -- start at a harass "share", for end "heroes" (fewer than MIN_HEROES near), "hp" (HP back above BACK_FACTOR * burst, or
--- at SAFE_SHARE with no lethal burst), "safe" (the burst read fell below the start line: HP >= LEAVE_FACTOR * burst) or
+-- at SAFE_SHARE with HP over the lethal line), "safe" (the burst read fell below the start line: HP >= LEAVE_FACTOR * burst) or
 -- "cap" (HOLD_MAX). s.chain: the chain seconds (ChainSecs), 0 or nil for none.
 function BurstRules.Decide(s)
 	local hp = s.hp or 0
 	local burst = s.burst or 0
 	local heroes = s.heroes or 0
 	local chained = (s.chain or 0) > 0
-	-- The HP the high-HP skip needs: more than the burst, or CHAIN_LETHAL times it under a chain.
-	local lethalLine = burst * (chained and BurstRules.CHAIN_LETHAL or 1)
+	-- The HP the high-HP skip needs: LETHAL times the burst, or CHAIN_LETHAL times it under a chain.
+	local lethalLine = burst * (chained and BurstRules.CHAIN_LETHAL or BurstRules.LETHAL)
 	local shareSafe = s.share ~= nil
 		and s.share >= BurstRules.SAFE_SHARE
 		and (s.attackers or 0) < BurstRules.DANGER_ATTACKERS
@@ -245,8 +253,9 @@ function BurstRules.Decide(s)
 	end
 	-- A burst that could kill the bot outright always steps out, whatever its HP share (maintainer, live game 188: "that's
 	-- a good idea to protect squishy heroes"). Game 187 t=552: Crystal Maiden hp=584 (77%) against Mars + Lion burst=800
-	-- logged skip=share and died 3 s later. Below a lethal burst the SAFE_SHARE skip stays as it was; a start the share
-	-- would have skipped logs why=lethal (why=chain under a stun chain, game 189 5:00).
+	-- logged skip=share and died 3 s later. "Lethal" is HP at most LETHAL times the burst (the engine reads low, Q37);
+	-- above it the SAFE_SHARE skip stays as it was; a start the share would have skipped logs why=lethal (why=chain under a
+	-- stun chain, game 189 5:00).
 	if shareSafe and hp > lethalLine then
 		return nil, "share"
 	end

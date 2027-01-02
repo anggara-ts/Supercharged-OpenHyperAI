@@ -11,7 +11,8 @@
 --   bot left laning; why=prep: a still wait at the wait spot ended for an lh-prep step-up; why=prep-*: lh-prep let its
 --   creep go (lane_lh_prep.lua prep-drop: dead, stale, or no pick left); enemy: the nearest visible enemy hero's distance
 --   then, -1: none; at: where the bot stood; front: from there to our lane front, GetLaneFrontLocation of the laning
---   lane lh-prep last saw, else the assigned one; live game 206)
+--   lane lh-prep last saw, else the assigned one; live game 206; this frame's pinned-front fallback when the laning
+--   mode read one, lane_front.lua, #448 Q48)
 --   front0= creep0= range= clamp= (#386 item 46): at the wait's start, front0 the same lane-front distance, creep0 from
 --   there to our front-most fresh creep (-1: none seen, or a melee bot), clamp=1 when the wait spot was clamped to it
 -- [SHy-LANE] t= <hero> meld-hold kind= hp=      once per Meld: the wait / lh-prep move held so Meld stays on
@@ -21,6 +22,7 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_wait_still_rules")
 local FollowFront = require(GetScriptDirectory() .. "/lib/systems/lane_follow_front")
+local LaneFront = require(GetScriptDirectory() .. "/lib/systems/lane_front")
 local FollowRules = require(GetScriptDirectory() .. "/lib/systems/lane_follow_front_rules")
 local NoWave = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave")
 local StandOffRules = require(GetScriptDirectory() .. "/lib/systems/lane_standoff_rules")
@@ -64,7 +66,7 @@ local function finish(bot, now, why, endAt)
 		end
 	end
 	local at = still.at
-	local front = GetLaneFrontLocation(GetTeam(), bot._lhPrepLane or bot:GetAssignedLane(), 0)
+	local front = LaneFront.Get(bot, bot._lhPrepLane or bot:GetAssignedLane())
 	pcall(
 		print,
 		string.format(
@@ -246,7 +248,7 @@ function X.Wait(bot, spot, kind, offset, direct, farWalk)
 	end
 	if act == "still" then
 		if still == nil then
-			local front0 = GetLaneFrontLocation(GetTeam(), bot._lhPrepLane or bot:GetAssignedLane(), 0)
+			local front0 = LaneFront.Get(bot, bot._lhPrepLane or bot:GetAssignedLane())
 			bot._waitStill = {
 				at = botLoc,
 				spot = spot,

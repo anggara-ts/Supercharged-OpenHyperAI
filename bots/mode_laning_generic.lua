@@ -2360,8 +2360,26 @@ do
 		-- Not inside the enemy tower's range (#71, live game 179: our front at the Dire mid T1 put Sniper's wait spot
 		-- inside it, and he flip-flopped between laning and tower-escape). lane_tower_clamp.lua; [SHy-LANE] tower-clamp.
 		local TowerClamp = require(GetScriptDirectory() .. "/lib/systems/lane_tower_clamp")
-		local waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetTeam(), botLane, -standOff))
-		if enemyFrontAmount < allyFrontAmount then
+		-- Our front: the engine's, or our front-most creep near the bot when the engine's is pinned more than 3000 from
+		-- all of them (#448 Q48, game 321: Sniper's wait spot came from a point past the Dire T1 for minutes).
+		-- lane_front.lua; [SHy-LANE] front-pinned.
+		local waitLocation = TowerClamp.Clamp(
+			bot,
+			require(GetScriptDirectory() .. "/lib/systems/lane_front").WaitSpot(
+				bot,
+				botLane,
+				standOff,
+				allyLaneCreeps,
+				enemyLaneCreeps
+			)
+		)
+		if
+			require(GetScriptDirectory() .. "/lib/systems/lane_front").EnemyFirst(
+				bot,
+				botLane,
+				enemyFrontAmount < allyFrontAmount
+			)
+		then
 			waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff))
 		end
 		-- Our wave gone and the bot under our tower (#386): wait there, not at the lane front by the enemy wave.

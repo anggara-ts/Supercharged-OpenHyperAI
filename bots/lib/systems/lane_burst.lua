@@ -8,11 +8,12 @@
 -- last-hit / harass orders until the rule lets it back. Not at 60%+ HP (SAFE_SHARE) unless 2+ of them attack it or it is
 -- disabled (maintainer, live game 180: a harass hit is not a kill lane; burst-check reads skip=share then).
 -- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... chain= to=standoff|tower why=
---   spot=x,y laneDist= aim=lane|tower|line|wave   once per start (laneDist: the spot's distance from the lane path;
---   chain: seconds of ready disables added to the burst window, game 189; aim=wave: by our wave at our tower)
+--   spot=x,y laneDist= aim=lane|tower|line|wave ratio=   once per start (laneDist: the spot's distance from the lane path;
+--   chain: seconds of ready disables added to the burst window, game 189; aim=wave: by our wave at our tower; ratio: hp /
+--   burst, against the 1.5 lethal line of Q37)
 -- [SHy-LANE] t= <hero> burst-back-end why=heroes|hp|safe|cap secs= hp= burst= heroes=
 --   once per end
--- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names= chain= skip=share|-
+-- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names= chain= skip=share|- ratio=
 --   diagnostic, while no step out runs and 2+ heroes are near: at most every CHECK_GAP s per bot (to read the estimate
 --   against the deaths that follow)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -364,7 +365,7 @@ function X.Think(bot, ourT1, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f skip=%s",
+					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f skip=%s ratio=%.2f",
 					now,
 					shortName(bot),
 					math.floor(hp),
@@ -373,7 +374,8 @@ function X.Think(bot, ourT1, lane)
 					#list,
 					names(list),
 					chain,
-					why or "-"
+					why or "-",
+					hp / math.max(1, burst)
 				)
 			)
 		end
@@ -390,7 +392,7 @@ function X.Think(bot, ourT1, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f to=%s why=%s spot=%d,%d laneDist=%d aim=%s",
+				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f to=%s why=%s spot=%d,%d laneDist=%d aim=%s ratio=%.2f",
 				now,
 				shortName(bot),
 				math.floor(hp),
@@ -404,7 +406,8 @@ function X.Think(bot, ourT1, lane)
 				math.floor(shown.x),
 				math.floor(shown.y),
 				laneDistOf(bot, shown),
-				tostring(aim or "here")
+				tostring(aim or "here"),
+				hp / math.max(1, burst)
 			)
 		)
 	else
