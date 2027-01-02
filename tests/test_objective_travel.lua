@@ -213,3 +213,38 @@ T.test("underlord: a respawn at the fountain during the self-test is not a telep
 	T.eq(printed("gate%-self result=retry .* void=respawn"), 1, "voided")
 	T.eq(bot._gateSelf.state, "untested", "tried again later")
 end)
+
+-- #684 (game 341 t=2295-2322): Boots of Travel are passive in 7.42 (items.txt "DOTA_ABILITY_BEHAVIOR_PASSIVE") but read
+-- IsFullyCastable, so an order TP with the scroll on cooldown cast the boots over and over.
+T.test("travel: passive Boots of Travel are never the TP item; boots 2 held gives the scroll a 2 s channel", function()
+	local Travel = load()
+	local bot = GetBot()
+	local function item(name, passive, ready)
+		local it = T.stub.newAbility(name, bot, false)
+		it.IsTrained = function()
+			return true
+		end
+		it.IsPassive = function()
+			return passive
+		end
+		it.IsFullyCastable = function()
+			return ready
+		end
+		return it
+	end
+	local scroll = item("item_tpscroll", false, false)
+	bot._items[15] = scroll
+	bot._items[0] = item("item_travel_boots_2", true, true)
+	T.eq(Travel.TpItem(bot), nil, "scroll on cooldown, passive boots: no TP item")
+	T.eq(Travel.HoldsTravelBoots2(bot), true, "boots 2 held")
+	scroll.IsFullyCastable = function()
+		return true
+	end
+	T.eq(Travel.TpItem(bot), scroll, "the ready scroll is the TP item")
+	bot._items[0] = item("item_travel_boots", false, true)
+	scroll.IsFullyCastable = function()
+		return false
+	end
+	T.eq(Travel.TpItem(bot), bot._items[0], "boots that are not passive (an old patch) still count")
+	T.eq(Travel.HoldsTravelBoots2(bot), false, "boots 1 only")
+end)

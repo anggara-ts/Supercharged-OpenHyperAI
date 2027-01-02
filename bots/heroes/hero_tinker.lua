@@ -127,11 +127,10 @@ end
 local laserAbility = SafeAbility(bot:GetAbilityByName("tinker_laser"), "tinker_laser", "tinker")
 local marchOfTheMachinesAbility =
 	SafeAbility(bot:GetAbilityByName("tinker_march_of_the_machines"), "tinker_march_of_the_machines", "tinker")
-local deployTurretsAbility = SafeAbility(
-	bot:GetAbilityByName("tinker_deploy_turrets"),
-	"tinker_deploy_turrets",
-	"tinker"
-) or sAbilityList[3] and SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "tinker")
+-- Deploy Turrets is Tinker's Ability3 in 7.42 (npc_dota_hero_tinker.txt). SafeAbility never returns nil (a missing
+-- ability is its truthy NIL_ABILITY proxy), so an `or` fallback after it never ran (#13).
+local deployTurretsAbility =
+	SafeAbility(bot:GetAbilityByName("tinker_deploy_turrets"), "tinker_deploy_turrets", "tinker")
 local warpFlareAbility = SafeAbility(bot:GetAbilityByName("tinker_warp_grenade"), "tinker_warp_grenade", "tinker")
 local keenConveyanceAbility =
 	SafeAbility(bot:GetAbilityByName("tinker_keen_teleport"), "tinker_keen_teleport", "tinker")
@@ -171,7 +170,6 @@ function X.SkillsComplement()
 	marchOfTheMachinesAbility =
 		SafeAbility(bot:GetAbilityByName("tinker_march_of_the_machines"), "tinker_march_of_the_machines", "tinker")
 	deployTurretsAbility = SafeAbility(bot:GetAbilityByName("tinker_deploy_turrets"), "tinker_deploy_turrets", "tinker")
-		or sAbilityList[3] and SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "tinker")
 	warpFlareAbility = SafeAbility(bot:GetAbilityByName("tinker_warp_grenade"), "tinker_warp_grenade", "tinker")
 	keenConveyanceAbility = SafeAbility(bot:GetAbilityByName("tinker_keen_teleport"), "tinker_keen_teleport", "tinker")
 	rearmAbility = SafeAbility(bot:GetAbilityByName("tinker_rearm"), "tinker_rearm", "tinker")

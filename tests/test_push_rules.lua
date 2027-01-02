@@ -463,6 +463,32 @@ T.test("hit-hero: creeps tanking is no chase into more defenders or a slow kill 
 	)
 end)
 
+T.test("hit-hero: the numbers come before a quick kill (#305 / #325, game 272, Terrorblade)", function()
+	local R = rules()
+	-- Game 272 t=1168: Terrorblade 280 from Radiant's bottom T2 (full HP), Naga Siren behind it; 5 can respond to 4.
+	local s = {
+		targetToTower = 600,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 300,
+		towerHp = 1,
+		responders = 5,
+		chasers = 4,
+		killTime = 4.9,
+		surviveTime = 7.5,
+	}
+	local skip, why = R.HitHeroBehindTower(s)
+	T.ok(skip, "5 against 4: skipped")
+	T.eq(why, "outnumbered", "why")
+	s.chasers = 5
+	T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "5 against 5 and the target dies first: taken")
+	s.chasers, s.killTime = 4, 9
+	T.eq(select(2, R.HitHeroBehindTower(s)), "outnumbered", "a slow kill when outnumbered: skipped, as outnumbered")
+	-- The skip line prints the rule's why with the counts.
+	local src = T.read("bots/lib/systems/push.lua")
+	T.ok(string.find(src, "hit-hero-skip why=%s", 1, true) ~= nil, "skip line")
+end)
+
 T.test(
 	"hit-hero: the path past the tower counts; numbers, a window or a quick kill keep a good chase (game 069)",
 	function()
@@ -490,7 +516,7 @@ T.test(
 		T.ok(s.targetToTower > 850, "Undying outside range + 150")
 		local skip, why = R.HitHeroBehindTower(s)
 		T.ok(skip, "22:48: blocked")
-		T.eq(why, "behind-tower", "why")
+		T.eq(why, "outnumbered", "why: 4 can respond to 2")
 		-- Game 069 t=2013-2022: a dead2 window, 3 Dire alive and near against 3 of ours: the chase that paid off.
 		s.advantage = true
 		s.killTime, s.surviveTime = 4.9, 4.7
@@ -503,9 +529,12 @@ T.test(
 		s.killTime, s.surviveTime = 3, 6
 		T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "33:30: 3 against 3 and the target dies first")
 		s.responders, s.chasers, s.killTime, s.surviveTime = 4, 2, 3, 6
-		T.eq(select(2, R.HitHeroBehindTower(s)), "kill-first", "the target dies first")
+		T.eq(select(2, R.HitHeroBehindTower(s)), "outnumbered", "4 against 2: no take, though the target dies first")
+		s.responders, s.chasers = nil, nil
+		T.eq(select(2, R.HitHeroBehindTower(s)), "kill-first", "counts unknown: the target dies first")
 		s.killTime, s.surviveTime = 3, 2
 		T.ok(R.HitHeroBehindTower(s), "the tower kills us first")
+		s.responders, s.chasers = 4, 2
 		-- A hero sideways, the path clear of the tower: taken.
 		T.eq(
 			select(
