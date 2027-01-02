@@ -604,6 +604,35 @@ T.test("push: the fort window and the kept window run on the stub (game 102 t=18
 	T.ok(printed("advantage-keep why=ancient was=wipe alive=5/2"), "advantage-keep line")
 end)
 
+-- #327 item 62 (game 314 t=2914): farWho= names the far member by its own spot, not by its index in the read (#87's
+-- Push.HgReadyDropFarHumans compacts the read's lists, not the units).
+T.test("push: hg-ready-hold farWho= names the far member (#327 item 62)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1607
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local front = Vector(4300, 3800, 0)
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.9
+	end
+	-- Within 3000 of the front, about 2300 from the group's centre.
+	ourTeam[#ourTeam]._loc = Vector(4300, 6700, 0)
+	local farName = (string.gsub(ourTeam[#ourTeam]:GetUnitName(), "npc_dota_hero_", ""))
+	T.stub.printed = {}
+	local read = Push.HgReadyRead(bot, 3, front)
+	T.eq(read.ok, false, "one far: hold")
+	T.eq(read.far, 1, "far=1")
+	local line = nil
+	for _, printedLine in ipairs(T.stub.printed) do
+		if string.find(tostring(printedLine), "hg-ready-hold", 1, true) then
+			line = tostring(printedLine)
+		end
+	end
+	T.ok(line ~= nil and string.find(line, "farWho=" .. farName .. ":bot:", 1, true) ~= nil, tostring(line))
+end)
+
 T.test("push: with no enemy T4 standing the window's target is their Ancient at once (game 104 fix 4)", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	T.stub.time = 2235
@@ -847,33 +876,4 @@ T.test("push: the ordinary push's high-ground go holds while the group is hurt (
 	end
 	T.stub.time = 1514
 	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "nobody there yet")
-end)
-
--- #327 item 62 (game 314 t=2914): farWho= names the far member by its own spot, not by its index in the read (#87's
--- Push.HgReadyDropFarHumans compacts the read's lists, not the units).
-T.test("push: hg-ready-hold farWho= names the far member (#327 item 62)", function()
-	T.stub.reset({ hero = "npc_dota_hero_lich" })
-	T.stub.time = 1607
-	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
-	local bot = GetBot()
-	local front = Vector(4300, 3800, 0)
-	local ourTeam = T.stub.teams[GetTeam()]
-	for i = 1, #ourTeam do
-		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
-		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.9
-	end
-	-- Within 3000 of the front, about 2300 from the group's centre.
-	ourTeam[#ourTeam]._loc = Vector(4300, 6700, 0)
-	local farName = (string.gsub(ourTeam[#ourTeam]:GetUnitName(), "npc_dota_hero_", ""))
-	T.stub.printed = {}
-	local read = Push.HgReadyRead(bot, 3, front)
-	T.eq(read.ok, false, "one far: hold")
-	T.eq(read.far, 1, "far=1")
-	local line = nil
-	for _, printedLine in ipairs(T.stub.printed) do
-		if string.find(tostring(printedLine), "hg-ready-hold", 1, true) then
-			line = tostring(printedLine)
-		end
-	end
-	T.ok(line ~= nil and string.find(line, "farWho=" .. farName .. ":bot:", 1, true) ~= nil, tostring(line))
 end)
