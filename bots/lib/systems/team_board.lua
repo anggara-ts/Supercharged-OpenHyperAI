@@ -1164,16 +1164,19 @@ end
 -- (bot._duelHeld, when that code is in the build). Game 242 t=1029-1036: Bloodseeker and Techies fought Windrunner from
 -- attack mode under the go (duel-take t=1033, Windrunner dead t=1035) and printed `role=follower after=6.8-7.3` when
 -- they came back to the defend Think. Team roam counts like attack mode (TeamBoardRules.FightMode, PR #514 item 3: its
--- help-core step took followers 0.5-1 s after the go, games 388 and 410).
+-- help-core step took followers 0.5-1 s after the go, games 388 and 410), but only on the hero it hits now
+-- (GetAttackTarget): team roam's engage target (bot:SetTarget in mode_team_roam_generic.lua) is not cleared when the
+-- mode ends, so it can name a hero the bot walks away from.
 local function FightingAt(unit, spotLoc)
 	local target = nil
 	local duel = unit._duelHeld
 	if type(duel) == "table" and duel.verdict == "take" then
 		target = duel.target
 	end
-	if not Fu.IsValidHero(target) and Rules.FightMode(unit:GetActiveMode()) then
+	local mode = unit:GetActiveMode()
+	if not Fu.IsValidHero(target) and Rules.FightMode(mode) then
 		target = unit:GetAttackTarget()
-		if not Fu.IsValidHero(target) then
+		if not Fu.IsValidHero(target) and mode == BOT_MODE_ATTACK then
 			target = unit:GetTarget()
 		end
 	end
