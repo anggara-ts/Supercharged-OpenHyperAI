@@ -368,6 +368,183 @@ function getMostThreatenedLane()
 	threatLaneLock = { lane = bestLane, ["until"] = DotaTime() + 3 }
 	return bestLane
 end
+-- #543 MEASUREMENT: an experiment of the A/B harness. It comes out before this merges (AGENTS.md, Code conventions;
+-- docs/MEASURING_PERFORMANCE.md), and with it the two switch tests in GetDefendDesireHelper's threat step.
+--
+-- What is measured: getMostThreatenedLane() and ReadBaseThreat() read only what the whole team shares (buildings,
+-- where the enemy heroes were last seen, the creeps at the Ancient), yet the defend desire asks both once per lane
+-- for every bot: 3 asks in a frame when one bot's desires are asked, up to 15 when all five are. One lane ask reads
+-- the last-seen info of the five enemy heroes three times (a table of tables with a vector each). The step they are
+-- in (defend.threat) allocated 323 kb a game second in games 432 to 434, 6% of all the scripts' garbage.
+--   lane   the most threatened lane is worked out once per frame (one GameTime() value) and kept for the team;
+--   base   the same for the base threat, at this one call site (the log and Defend.BaseThreat() read their own);
+--   both   the two together.
+-- Nothing is kept past the frame. The old functions are untouched: a second ask within a frame gives the same lane
+-- and leaves the same lock (the lock is written with the same values), and the Ancient's HP watch reads at most
+-- twice a second. Self-check, as in frame_cache.lua: every 64th kept answer is worked out again and compared. One
+-- that differs prints "[SHy-DEFTEAM] ... differs" and the new answer is used; 3 that are 2% of a 5-minute window's
+-- checks stop the experiment (PerfAb.Stop: every switch off, the old code from then on).
+-- "[SHy-DEFTEAM] ... counts" every 5 minutes: the frames in which a switched read was asked, and per read the asks,
+-- how many of them were answered from the kept answer, how many were checked and how many of those differed.
+Defend.TeamReads = {
+	CHECK_EVERY = 64,
+	MIN_DIFFERS = 3,
+	DIFFER_SHARE = 50, -- stop when the differing answers are 1 in 50 of the window's checks, or more
+	MAX_DIFFER_LINES = 20, -- "differs" lines per game
+	REPORT_WINDOW = 300, -- seconds of game time per "counts" line
+	BASE_FIELDS = { "exposed", "ancHP", "heroes", "hg", "creeps", "t4", "hit" },
+	switch = require(GetScriptDirectory() .. "/dev/perf_ab").Define({
+		name = "defteam",
+		variants = {
+			{ name = "lane", on = { "lane" } },
+			{ name = "base", on = { "base" } },
+			{ name = "both", on = { "lane", "base" } },
+		},
+	}),
+	lane = { at = nil, value = nil }, -- the kept lane and the GameTime() of its frame
+	base = { at = nil, value = nil, state = nil }, -- the kept base threat, its frame and the game state it was read from
+	frameAt = nil,
+	reportAt = nil,
+	windowStart = nil,
+	differLines = 0,
+}
+function Defend.TeamReads.NewStats()
+	return {
+		frames = 0,
+		laneAsks = 0,
+		laneKept = 0,
+		laneChecked = 0,
+		laneDiffers = 0,
+		baseAsks = 0,
+		baseKept = 0,
+		baseChecked = 0,
+		baseDiffers = 0,
+	}
+end
+Defend.TeamReads.stats = Defend.TeamReads.NewStats()
+-- One counts line. Pure: tests read it.
+function Defend.TeamReads.FormatCounts(now, teamName, span, counts)
+	return string.format(
+		"[SHy-DEFTEAM] t=%.0f %s counts window=%.0fs frames=%d laneAsks=%d laneKept=%d laneChecked=%d laneDiffers=%d"
+			.. " baseAsks=%d baseKept=%d baseChecked=%d baseDiffers=%d",
+		now,
+		teamName,
+		span,
+		counts.frames,
+		counts.laneAsks,
+		counts.laneKept,
+		counts.laneChecked,
+		counts.laneDiffers,
+		counts.baseAsks,
+		counts.baseKept,
+		counts.baseChecked,
+		counts.baseDiffers
+	)
+end
+function Defend.TeamReads.TeamName()
+	return GetTeam() == TEAM_RADIANT and "radiant" or "dire"
+end
+-- A new frame: counted, and the counts line when its window is over.
+function Defend.TeamReads.Frame(frame)
+	local R = Defend.TeamReads
+	if R.frameAt == frame then
+		return
+	end
+	R.frameAt = frame
+	local now = DotaTime()
+	if R.reportAt == nil then
+		R.windowStart = now
+		R.reportAt = now + R.REPORT_WINDOW
+	elseif now >= R.reportAt then
+		pcall(print, R.FormatCounts(now, R.TeamName(), now - R.windowStart, R.stats))
+		R.stats = R.NewStats()
+		R.windowStart = now
+		R.reportAt = now + R.REPORT_WINDOW
+	end
+	R.stats.frames = R.stats.frames + 1
+end
+-- A checked answer that was not the kept one.
+function Defend.TeamReads.Differs(read, kept, fresh)
+	local R = Defend.TeamReads
+	local counts = R.stats
+	if R.differLines < R.MAX_DIFFER_LINES then
+		R.differLines = R.differLines + 1
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFTEAM] t=%.0f %s differs read=%s kept=%s fresh=%s",
+				DotaTime(),
+				R.TeamName(),
+				read,
+				tostring(kept),
+				tostring(fresh)
+			)
+		)
+	end
+	local differs = counts.laneDiffers + counts.baseDiffers
+	local checked = counts.laneChecked + counts.baseChecked
+	if differs >= R.MIN_DIFFERS and differs * R.DIFFER_SHARE >= checked then
+		require(GetScriptDirectory() .. "/dev/perf_ab").Stop("defteam-differs")
+	end
+end
+-- The first field in which two base threats differ, as "<field>:<value>", or nil.
+function Defend.TeamReads.BaseDiff(kept, fresh)
+	for _, field in ipairs(Defend.TeamReads.BASE_FIELDS) do
+		if kept[field] ~= fresh[field] then
+			return field .. ":" .. tostring(kept[field]), field .. ":" .. tostring(fresh[field])
+		end
+	end
+	return nil
+end
+function Defend.TeamReads.Lane()
+	local R = Defend.TeamReads
+	local frame = GameTime()
+	R.Frame(frame)
+	local kept, counts = R.lane, R.stats
+	counts.laneAsks = counts.laneAsks + 1
+	if kept.at ~= frame then
+		kept.value = getMostThreatenedLane()
+		kept.at = frame
+		return kept.value
+	end
+	counts.laneKept = counts.laneKept + 1
+	if counts.laneKept % R.CHECK_EVERY == 0 then
+		local fresh = getMostThreatenedLane()
+		counts.laneChecked = counts.laneChecked + 1
+		if fresh ~= kept.value then
+			counts.laneDiffers = counts.laneDiffers + 1
+			local was = kept.value
+			kept.value = fresh
+			R.Differs("lane", was, fresh)
+		end
+	end
+	return kept.value
+end
+function Defend.TeamReads.Base(gameState)
+	local R = Defend.TeamReads
+	local frame = GameTime()
+	R.Frame(frame)
+	local kept, counts = R.base, R.stats
+	counts.baseAsks = counts.baseAsks + 1
+	if kept.at ~= frame or kept.state ~= gameState then
+		kept.value = ReadBaseThreat(gameState)
+		kept.at = frame
+		kept.state = gameState
+		return kept.value
+	end
+	counts.baseKept = counts.baseKept + 1
+	if counts.baseKept % R.CHECK_EVERY == 0 then
+		local fresh = ReadBaseThreat(gameState)
+		counts.baseChecked = counts.baseChecked + 1
+		local was, now = R.BaseDiff(kept.value, fresh)
+		if was ~= nil then
+			counts.baseDiffers = counts.baseDiffers + 1
+			kept.value = fresh
+			R.Differs("base", was, now)
+		end
+	end
+	return kept.value
+end
 -- Lane of a base threat: most enemy heroes last seen (8s) within 2200 of that lane's high-ground
 -- spot (getHighGroundWaitPoint: in front of the T3 / barracks). Kept 20s when they drop out of sight, so a Dire push
 -- that steps into fog does not hand the base to the first lane in the list (top); creep-only
@@ -2374,12 +2551,22 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	end
 	Defend.Step("defend.threat")
 	local recentlyDamaged = bot:WasRecentlyDamagedByAnyHero(5) or bot:WasRecentlyDamagedByTower(5)
-	local threatLane = getMostThreatenedLane()
+	local threatLane
+	if Defend.TeamReads.switch.lane then
+		threatLane = Defend.TeamReads.Lane()
+	else
+		threatLane = getMostThreatenedLane()
+	end
 	local enemiesOnHG = gameState.enemiesOnHG
 	local enemiesAtAncient = gameState.enemiesAtAncient
 	-- Three allies pushing together keep pushing, unless our own base is being hit.
 	-- A creep wave at the T4s used to lose the Ancient while the group pushed.
-	local baseThreat = ReadBaseThreat(gameState)
+	local baseThreat
+	if Defend.TeamReads.switch.base then
+		baseThreat = Defend.TeamReads.Base(gameState)
+	else
+		baseThreat = ReadBaseThreat(gameState)
+	end
 	local baseHit = baseThreat.hit or baseThreat.creeps >= 2 or enemiesAtAncient >= 1
 	if isGroupPushing and enemiesOnHG < 2 and not baseHit then
 		return DefNone(bot, "push-group")
