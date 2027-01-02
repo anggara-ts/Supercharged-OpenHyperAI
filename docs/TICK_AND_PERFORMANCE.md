@@ -431,6 +431,59 @@ Lobby game 343 (2026-12-31, 76 minutes, 9 bots and the maintainer), recordings a
 Three minutes of one game. What it settles: our Lua is 3 to 4 ms of a tick frame of 23 to 27 ms, the server and the
 client's own per-tick work are bigger, and the part that grows with game time is the server's.
 
+### What a dear tick holds
+
+The per-tick probe (`[SHy-PERFTICK]`, `tools/perf-ticks.js`, `docs/MEASURING_PERFORMANCE.md`) in the headless
+all-bot games of 2027-01-01 and 2027-01-02 with game 356's heroes (24 teams on the engine's own collector settings,
+four builds), first 2900 game seconds, per team:
+
+- **The spread.** A team's timed script is 2.2 to 2.7 ms a tick on the mean with a standard deviation of 1.6 to
+  1.9 ms; 11 to 18% of the ticks are 4 ms or more and 0.9 to 1.9% are 8 ms or more. Most of that range is the
+  build: one build read 1.5 to 1.9% at 8 ms and more where the next two read 0.9 to 1.1%, so compare inside one
+  build.
+- **Desire rounds are the lumps.** A bot's modes are asked for a desire about 3.2 times a second, so a team has 16
+  to 18 rounds a second, and they fall on ticks independently of each other (the counts match a binomial of five
+  bots). A tick with 0 / 1 / 2 / 3 rounds costs about 1.4 / 3.2 / 4.8 / 6.5 ms. The number of rounds explains 34 to
+  57% of the tick-to-tick variance.
+- **Heavy item thinks are not.** They explain 2 to 5% of it, and the bots do not run them on the same tick.
+- **A collection makes a tick dear.** About 8% of the ticks carry one (a timed call freed memory), and they are 60
+  to 79% of the ticks at 8 ms and more. At the same number of rounds a tick without / with a collection costs 1.3
+  / 2.0, 3.1 / 5.8, 4.5 / 9.3 and 6.2 / 11.8 ms (0 to 3 rounds; 47,712 sampled ticks). On the mean that is 0.14 ms a
+  tick per team.
+- **The two teams are dear on different ticks**: correlation 0.03 to 0.08 between their ticks.
+
+### The Lua collector's settings: tested, none taken
+
+A test switch (PR #700, closed without merge; branch `chore/issue-543-gc-settings-switch`: a module that reads
+`Customize.Gc_Settings` in an exported copy) set the collector's pause and step multiplier per team. What the games
+showed (`[SHy-GC]`):
+
+- The bot VM accepts `collectgarbage("setpause", n)` and `collectgarbage("setstepmul", n)`; the engine's own values
+  are 200 and 200 (Lua's defaults); a value set stays for the whole game.
+- Each team has its own collector, so one game holds a stock team and a changed one. That is the way to compare a
+  setting: changed against stock in the same games, then the sides swapped, three games each (the A/B harness
+  cannot: its arms share one collector, and two builds differ by more than the effect).
+
+Eighteen headless games (test/next `9804bcf` and `18f4422`, 81,004 ticks a team and game; the far end from the tick
+samples of the whole games). Each cell: the changed team against the stock team of the same games, both runs together.
+
+| Setting | Ticks at 8 ms and more | Ticks at 4 ms and more | Mean a tick | Ticks at 15 ms and more | Dearest tick in a thousand | Memory peak |
+|---|---|---|---|---|---|---|
+| Step multiplier 120 (less work per step) | 7% fewer | 8% more | +0.03 ms | as stock (0.05 to 0.12% against 0.01 to 0.09%) | 13.4 to 15.6 ms against 12.2 to 14.8 | 51 to 56 MB against 48 to 52 |
+| Pause 400 (fewer cycles) | 26% fewer | 7% fewer | -0.05 ms | three to four times as many (0.12 to 0.18% against 0.03 to 0.06%) | 15.5 to 17.8 ms against 12.6 to 14.3 | 85 to 96 MB against 48 to 52 |
+| Pause 150 (more cycles) | 15% more | 6% more | +0.03 ms | as stock (0.03 to 0.11% against 0.03 to 0.09%) | 12.7 to 16.1 ms against 13.1 to 14.7 | 37 to 40 MB against 46 to 52 |
+
+- **Less work per step** spreads a cycle over half again as many ticks (13% of them instead of 8%), each a little
+  cheaper. The dear ticks stay: a step still lands on ticks with desire rounds.
+- **Fewer cycles** means fewer dear ticks and worse worst ones. The one step of a cycle that cannot be split grows
+  when a lot has piled up since the last cycle: the dearest collection tick in a hundred is 17.8 to 19.2 ms against
+  13.7 to 14.2 ms. A stutter is a long frame, so this is not a gain.
+- **More cycles** costs more dear ticks and does not trim the worst: the dearest collection tick in a hundred is
+  13.4 to 13.6 ms against 13.8. The long step has a floor that the pacing does not move: what stays alive.
+- No setting makes the ticks more even, and the engine's own 200 / 200 is not worse than any of them on the ticks
+  that make a stutter. What is left is the long step itself: fewer tables that stay alive and less garbage (which
+  code allocates is not measured yet), or running the collector from the script on ticks with no desire round.
+
 ### The same meters with Valve's bots
 
 A control game on 2027-01-01: a Local Host lobby, All Pick, ten of Valve's default bots (Unfair), the maintainer
@@ -719,8 +772,10 @@ A slow game is not always the scripts. Check these first:
   5 ms or more above the median). From the script's side the lumps are there: in six headless games of 2027-01-01 a
   team's script time was 4 ms or more in 17 to 36% of the ticks and 8 ms or more in 1.5 to 5.7%, at a mean of 2.4 to
   3.5 ms (`[SHy-AB]` `over4=` / `over8=` of the `off` arm). What those ticks hold (several bots' desire rounds,
-  several heavy item thinks, a collection) is what `[SHy-PERFTICK]` and `tools/perf-ticks.js` read
-  (`docs/MEASURING_PERFORMANCE.md`); no game with the probe yet.
+  several heavy item thinks, a collection) is in "What a dear tick holds": desire rounds are the lumps and a
+  collection makes a tick dear. The collector's settings do not help ("The Lua collector's settings"). Open: which
+  code allocates (a probe per entry point), and whether the script can run the collector on ticks with no desire
+  round. Both are the maintainer's to decide.
 - Why the light frames grow with our bots in game 356 (3.2 to 4.6 ms) and not with Valve's. (Its lighter picture,
   GPU 7.6 against 9.6 ms a frame, is the camera: parked in a corner in game 356, not in the control.)
 - Heroes against seat: game 343 cost 4.7 ms more on a tick frame than game 356 with the same script time. A game
