@@ -306,6 +306,15 @@ T.test(
 	end
 )
 
+-- #592 (maintainer, 2026-12-26: the bot cannot time Meteor Hammer's 2 s channel). Headless game 437: a pos 3 Invoker
+-- still bought it from the pos 3 list (`[SHy-BUY] ... invoker bought ... for=meteor_hammer`).
+T.test("Invoker buys no Meteor Hammer in any position", function()
+	for slot = 1, 5 do
+		local list = buyList("hero_invoker", slot)
+		T.eq(indexOf(list, "item_meteor_hammer"), nil, "pos " .. slot .. " item_meteor_hammer")
+	end
+end)
+
 T.test("a team with a mid Invoker: the pos 4 support leaves the Urn to him", function()
 	local allies = {
 		"npc_dota_hero_juggernaut",

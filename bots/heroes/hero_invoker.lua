@@ -103,6 +103,8 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_travel_boots_2",
 }
 -- Stratz 7.42a, week of 10 Dec 2026: pos 3, 2,697 matches (tools/item-builds/generate.js).
+-- #592: no Meteor Hammer here either (the bot cannot time its 2 s channel; headless game 437, a pos 3 Invoker bought it
+-- from this list). Hand-edited; the pin in tools/item-builds/pins.json forbids it in every position.
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -112,7 +114,6 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_null_talisman",
 	"item_magic_wand",
 	"item_boots",
-	"item_meteor_hammer",
 	"item_travel_boots",
 	"item_blink",
 	"item_soul_booster",
