@@ -65,7 +65,8 @@ file) and rebuild after each wave, so a usage limit mid-night still leaves a pla
    After two failed attempts, convert the PR back to draft with a comment and move on.
 7. **Issue comment**: which items this PR addresses, which got a diagnostic, which were skipped and why.
 8. **Merge** only PRs with no game-visible change (tooling, docs, tests), after green CI (skill `merge-pr`).
-   Never merge a game-visible PR overnight: it waits for a game.
+   Never merge a game-visible PR overnight before a game (lobby or headless) has passed its items; one whose items
+   all passed from the logs merges (AGENTS.md, Testing in a game, item 4).
 
 ## 4. Limits
 - Don't stack PRs on each other; every branch comes from `origin/main`. Fix overlaps when `test-build.js`
