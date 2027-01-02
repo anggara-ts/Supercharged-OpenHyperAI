@@ -7,19 +7,23 @@
 -- HasScepter but no Shard call. So the read is:
 --   mod    the buff, in case the engine does show it
 --   latch  the Shard item was seen in one of the hero's slots (0-16: inventory, backpack, stash, neutral) or our own
---          purchase code ordered it (bot.ohaShardOrderAt, item_purchase_generic.lua: the only Shard purchase, after a stock
---          and a 1400 gold check; a Shard bought at the fountain is consumed before it shows in a slot), and at
+--          purchase code ordered it (bot.ohaShardOrderAt, item_purchase_generic.lua: the only Shard purchase, after a
+--          stock and a 1400 gold check; a Shard bought at the fountain is consumed before it shows in a slot), and at
 --          least 1 s later it is in none of his slots and not on his courier: it was consumed. A latched read stays
---          true for the game. Not proven: an order the shop refuses would latch too (seen=order on the line says so).
+--          true for the game. An order the shop refuses would latch too (seen=order on the line says so), and the
+--          buy code never retries it; games 400-429 had no failed Shard order next to 189 bought lines.
 -- The latch needs the hero's own slots and courier, so it only runs for a hero of our team with a known courier
 -- (bot.theCourier); for any other unit the read is the buff alone. Until the read turns true it looks at the slots
 -- every 0.5 s at most per hero (Largo's old read rate); once true it stays true (a consumed Shard is never lost).
--- [SHy-SHARD] t= <hero> shard-read has=true src=mod|latch seen=slot|order|none, once per hero when the read first turns true.
+-- [SHy-SHARD] t= <hero> shard-read has=true src=mod|latch seen=slot|order|none, once per hero when the read first
+-- turns true.
 local ShardRead = {}
 
 ShardRead.ITEM = "item_aghanims_shard"
 ShardRead.MODIFIER = "modifier_item_aghanims_shard"
--- The Shard Roshan drops (foreign_items.lua) is consumed on pickup like the bought one.
+-- The Shard Roshan drops: our item think uses it from the slot (Usage.ConsiderItemDesire.item_aghanims_shard_roshan),
+-- so it too leaves the slots when used. It is shareable (foreign_items.lua), so handing it to an ally would also latch;
+-- bots are not known to hand items over (unverified).
 ShardRead.ITEMS = { item_aghanims_shard = true, item_aghanims_shard_roshan = true }
 ShardRead.READ_EVERY = 0.5
 
