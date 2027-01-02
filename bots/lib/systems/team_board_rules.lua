@@ -980,4 +980,39 @@ function TeamBoardRules.Release(call, now, s)
 	return false, "wait"
 end
 
+-- A go is watched in every mode (TeamBoard.WatchGo, #514 items 3 and 60) for this long after it started: a bot that
+-- fights at the spot from another mode in that time commits to it. Longer than a go's latch (LATCH_SECONDS) plus a
+-- second, so a kept go is covered; a choice of the fix, not game data.
+TeamBoardRules.WATCH_GO_SECONDS = 6
+-- A follower not committed this long after the go prints where it is (`[SHy-BOARD] go-away`): FOLLOW_MAX plus half a
+-- second of think cadence, the bound of PR #514 item 3.
+TeamBoardRules.GO_AWAY_AFTER = 1.5
+
+-- Does a bot's active mode fight the target it has (TeamBoard's FightingAt)? Attack mode, and team roam (its help-core
+-- and gank steps hit a hero). Games 388 t=1290 (Muerta `help-core-keep target=tiny`) and 410 t=3060 (Grimstroke and
+-- Centaur `help-core-keep target=undying`): team roam took the followers 0.5-1 s after the go and they fought the
+-- heroes at the tower from it. Retreat and the defend modes are not: the defend Think commits its own bots (GoBranch).
+function TeamBoardRules.FightMode(mode)
+	return mode == BOT_MODE_ATTACK or mode == BOT_MODE_TEAM_ROAM
+end
+
+-- Is a bot watched for a go (TeamBoard.WatchGo)? goAt the go's start; committedGoAt the go the bot committed to
+-- (bot._boardGoAt); follower true when it was in reach at the go (call.goPids); seenGoAt the go it read in the defend
+-- Think (bot._boardGoSeen). A bot not committed yet, within WATCH_GO_SECONDS of the go, that the go counts on (a
+-- follower, or one that saw it) is.
+function TeamBoardRules.GoWatch(goAt, committedGoAt, follower, seenGoAt, now)
+	if goAt == nil or committedGoAt == goAt then
+		return false
+	end
+	if now - goAt > TeamBoardRules.WATCH_GO_SECONDS then
+		return false
+	end
+	return follower == true or seenGoAt == goAt
+end
+
+-- Has a watched follower stayed out of the go long enough for its go-away line (GO_AWAY_AFTER)?
+function TeamBoardRules.GoAway(goAt, now, follower)
+	return follower == true and goAt ~= nil and now - goAt >= TeamBoardRules.GO_AWAY_AFTER
+end
+
 return TeamBoardRules

@@ -3584,6 +3584,16 @@ function Usage.BlinkHome()
 	end
 	return Fu.GetTeamFountain()
 end
+-- The team's defend go, every tick in any mode (#466, PR #514 items 3 and 60; team_board.lua WatchGo). The module is
+-- required once and kept on Usage (no new chunk local in this root script).
+function Usage.WatchBoardGo()
+	local TeamBoard = Usage.teamBoard
+	if TeamBoard == nil then
+		TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		Usage.teamBoard = TeamBoard
+	end
+	TeamBoard.WatchGo(bot, DotaTime())
+end
 -- The retreat mode republishes its final desire every think (mode_retreat_generic.lua bot._retreatFinalDesire), so
 -- a 0.98 that loses to the attack mode is gone on the next think. Latch it when seen at 0.9 or more; called first in
 -- ItemUsageThink (before the gates that skip a frame while casting) and by BlinkEscapeState.
@@ -16035,6 +16045,9 @@ function ItemUsageThink()
 	pcall(ChargeTracker.Tick, bot)
 	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
 	pcall(AeonHold.Track, bot)
+	-- The team's defend go (#466, PR #514 items 3 and 60): a bot it counts on that fights at the tower from another mode
+	-- commits to it at once (team_board.lua WatchGo); before any gate below, in every mode.
+	pcall(Usage.WatchBoardGo)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)

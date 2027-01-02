@@ -2267,3 +2267,99 @@ T.test("team board: a follower with no enemy hero in sight waits for the go and 
 	ours[3]._defendWhy = nil
 	T.eq(B.GoStep(ours[3], LANE_MID, "mid", tower, { tier = 1 }, stepFn), false, "no call at mid1")
 end)
+
+-- PR #514 items 3 and 60 (games 376-432): the followers read the go, then attack mode or team roam took them 0.5-1 s
+-- later and they fought the heroes at the tower from there (casts, `help-core-keep`, `duel-take`), while no bot in the
+-- defend Think read the call (`go-miss why=stale`). Their lane-initiate lines came 1.6-9.4 s after the go (game 410
+-- t=3059-3061 Grimstroke and Centaur `help-core-keep target=undying`, `waited=1.6/1.7`; game 402 t=1188 three at 9.4).
+T.test("team board rules: a go is watched in every mode for a follower or a bot that read it (PR #514)", function()
+	local R = rules()
+	T.ok(R.FightMode(BOT_MODE_ATTACK), "attack mode")
+	T.ok(R.FightMode(BOT_MODE_TEAM_ROAM), "team roam (help-core, gank)")
+	T.ok(not R.FightMode(BOT_MODE_RETREAT), "retreat is no fight")
+	T.ok(not R.FightMode(BOT_MODE_DEFEND_TOWER_TOP), "the defend Think commits its own bots")
+	T.ok(not R.FightMode(BOT_MODE_FARM), "farm")
+	T.ok(R.GoWatch(3059, nil, true, nil, 3060), "a follower, 1 s after the go")
+	T.ok(R.GoWatch(3059, nil, false, 3059, 3060), "a bot that read the go")
+	T.ok(not R.GoWatch(3059, nil, false, nil, 3060), "neither: a later joiner is the defend Think's")
+	T.ok(not R.GoWatch(3059, 3059, true, 3059, 3060), "committed already")
+	T.ok(R.GoWatch(3059, 3000, true, nil, 3060), "committed to an older go only")
+	T.ok(R.GoWatch(3059, nil, true, nil, 3059 + R.WATCH_GO_SECONDS), "the last second of the watch")
+	T.ok(not R.GoWatch(3059, nil, true, nil, 3059.1 + R.WATCH_GO_SECONDS), "past it")
+	T.ok(not R.GoWatch(nil, nil, true, nil, 3060), "no go")
+	T.ok(not R.GoAway(3059, 3060.4, true), "1.4 s: not yet")
+	T.ok(R.GoAway(3059, 3059 + R.GO_AWAY_AFTER, true), "at the bound")
+	T.ok(not R.GoAway(3059, 3062, false), "only a follower")
+end)
+
+T.test("team board: a follower fighting at the tower from team roam commits at once (PR #514, game 410)", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 955 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	castable(ours[1], "primal_beast_onslaught")
+	castable(ours[2], "largo_catchy_lick")
+	castable(ours[3], "bloodseeker_rupture")
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 600)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	-- No go: nothing is watched.
+	B.WatchGo(ours[2], 955)
+	T.eq(countMatch("lane%-initiate"), 0, "no go yet")
+	local function stepFn() end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2], theirs[3] }, { tier = 2 }, stepFn))
+	T.ok(printedMatch("engage spot=top2 state=go") ~= nil, "the go")
+	-- 0.5 s later team roam has Largo on a hero at the tower (help-core): he is in the go, with no read of the call.
+	ours[2].GetActiveMode = function()
+		return BOT_MODE_TEAM_ROAM
+	end
+	ours[2].GetAttackTarget = function()
+		return theirs[1]
+	end
+	B.WatchGo(ours[2], 955.5)
+	local line = printedMatch(shortName(ours[2]) .. " lane%-initiate")
+	T.ok(
+		line ~= nil
+			and string.find(
+					line,
+					"lane=top tier=2 why=board role=follower release=mode-fight after=0.5 waited=0.0",
+					1,
+					true
+				)
+				~= nil,
+		tostring(line)
+	)
+	T.ok(B.GoHere(ours[2], "top2", 957.6), "committed: he keeps the go without a refresh")
+	B.WatchGo(ours[2], 955.6)
+	T.eq(countMatch(shortName(ours[2]) .. " lane%-initiate"), 1, "one line per go")
+	-- Bloodseeker farms elsewhere: from 1.5 s after the go his go-away line says where he is, once.
+	ours[3].GetActiveMode = function()
+		return BOT_MODE_FARM
+	end
+	B.WatchGo(ours[3], 956.4)
+	T.eq(countMatch("go%-away"), 0, "1.4 s: not yet")
+	B.WatchGo(ours[3], 956.6)
+	B.WatchGo(ours[3], 956.8)
+	T.eq(countMatch(shortName(ours[3]) .. " go%-away spot=top2 role=follower mode=farm go_age=1%.6 seen=false"), 1)
+	-- In retreat, hitting a hero at the tower is no commit.
+	ours[3].GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	ours[3].GetAttackTarget = function()
+		return theirs[2]
+	end
+	B.WatchGo(ours[3], 957)
+	T.eq(countMatch(shortName(ours[3]) .. " lane%-initiate"), 0, "retreat")
+	-- Back in attack mode on that hero: he commits.
+	ours[3].GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	B.WatchGo(ours[3], 957.2)
+	T.ok(printedMatch(shortName(ours[3]) .. " lane%-initiate.-role=follower release=mode%-fight after=2%.2") ~= nil)
+	-- The hook: every tick in ItemUsageThink, before its gates.
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(src:find("pcall(Usage.WatchBoardGo)", 1, true) ~= nil, "called from ItemUsageThink")
+end)

@@ -24,8 +24,10 @@
 -- [SHy-BOARD] early-call (a call made the think a third enemy came, game 216 fix), [SHy-BOARD] hold-spot (hold_out=,
 -- game 242; near=full r=, game 251), [SHy-BOARD] go-miss (GoHere: a go that did not hold for a bot near it, and why),
 -- [SHy-BOARD] go-no-hero (GoStep: a bot not committed yet took the go's step with no enemy hero in sight, game 314
--- fix), the followers'
--- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
+-- fix), [SHy-BOARD] go-away (WatchGo: a follower still out of the go 1.5 s after it, and which mode has it; PR #514),
+-- the followers'
+-- [SHy-DEFEND] lane-initiate why=board (once per go per bot; release=mode-fight: committed from another mode by
+-- WatchGo, PR #514), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
 -- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
 
@@ -788,6 +790,10 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now, tier)
 		end
 	end
 	rec.call = call
+	-- Until when a go of this team is watched in every mode (TeamBoard.WatchGo; a cheap early out while none is live).
+	if call.state == "go" and call.goAt ~= nil then
+		board.goUntil = math.max(board.goUntil or -math.huge, call.goAt + Rules.WATCH_GO_SECONDS)
+	end
 	UpdateFar(rec, now)
 	-- A cast the call did not follow (Rules.OpenerCastGate, game 237 fix): once per caster, spell and reason, or every
 	-- LOG_EVERY s while it repeats (a cast stays readable for OPENER_CAST_WINDOW s, several reads).
@@ -1126,9 +1132,10 @@ local function ChipOrder(bot, building, enemies, standOnly)
 	return ChipAt(bot, best, enemies, standOnly)
 end
 
--- after= counts from the go's own start (call.goAt: set when the call changes into go, kept by a re-latch); waited= is the
--- part of it this bot spent in the defend Think under the go (after - waited: it was in another mode, live game 5037a70
--- t=872-875: Largo and Puck in attack mode).
+-- after= counts from the go's own start (call.goAt: set when the call changes into go, kept by a re-latch); waited= from
+-- the first time this bot read the go (in the defend Think, bot._boardGoSeenAt, or at its commit when it never read it
+-- there). after - waited is the time before it first read the go (in another mode, live game 5037a70 t=872-875: Largo and
+-- Puck in attack mode); waited= itself includes any time the bot spent in another mode after that read.
 local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 	pcall(
 		print,
@@ -1156,14 +1163,15 @@ end
 -- with an enemy hero within PRESENT_RADIUS of the spot as its attack target (or its target), or #330's duel take on one
 -- (bot._duelHeld, when that code is in the build). Game 242 t=1029-1036: Bloodseeker and Techies fought Windrunner from
 -- attack mode under the go (duel-take t=1033, Windrunner dead t=1035) and printed `role=follower after=6.8-7.3` when
--- they came back to the defend Think.
+-- they came back to the defend Think. Team roam counts like attack mode (TeamBoardRules.FightMode, PR #514 item 3: its
+-- help-core step took followers 0.5-1 s after the go, games 388 and 410).
 local function FightingAt(unit, spotLoc)
 	local target = nil
 	local duel = unit._duelHeld
 	if type(duel) == "table" and duel.verdict == "take" then
 		target = duel.target
 	end
-	if not Fu.IsValidHero(target) and unit:GetActiveMode() == BOT_MODE_ATTACK then
+	if not Fu.IsValidHero(target) and Rules.FightMode(unit:GetActiveMode()) then
 		target = unit:GetAttackTarget()
 		if not Fu.IsValidHero(target) then
 			target = unit:GetTarget()
@@ -1458,6 +1466,86 @@ function TeamBoard.GoStep(bot, lane, laneName, building, info, stepFn)
 		return false
 	end
 	return GoBranch(bot, lane, laneName, building:GetLocation(), rec, {}, info, stepFn, now, true)
+end
+
+-- A follower still out of the go GO_AWAY_AFTER s after it (WatchGo): where it is, once per go per bot.
+-- `[SHy-BOARD] t= <hero> go-away spot= role=follower mode= go_age= seen= dist= disabled= duel= target= hp= read_age=`
+-- (mode= its active mode, seen= whether it read the go in the defend Think, disabled= Fu.CanNotUseAction, duel= its
+-- duel verdict or -, target= its attack target or -). PR #514 items 3 and 60: 388 t=1288-1291 Kunkka read the go, then
+-- printed nothing until his late commit, and no line said which mode had him.
+local function LogGoAway(bot, spot, rec, now)
+	local call = rec.call
+	local key = tostring(spot) .. ":" .. tostring(call.goAt)
+	if bot._boardAwayKey == key then
+		return
+	end
+	bot._boardAwayKey = key
+	local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
+	local duel = bot._duelHeld
+	local target = bot:GetAttackTarget()
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s go-away spot=%s role=follower mode=%s go_age=%.1f seen=%s dist=%d disabled=%s duel=%s target=%s hp=%.2f read_age=%.1f",
+			now,
+			ShortName(bot),
+			tostring(spot),
+			RoamStats.ModeName(bot:GetActiveMode()),
+			now - call.goAt,
+			tostring(bot._boardGoSeen == call.goAt),
+			math.floor(GetUnitToLocationDistance(bot, rec.loc)),
+			tostring(Fu.CanNotUseAction(bot) == true),
+			type(duel) == "table" and tostring(duel.verdict) or "-",
+			target ~= nil and not target:IsNull() and ShortName(target) or "-",
+			Fu.GetHP(bot),
+			now - (rec.readAt or now)
+		)
+	)
+end
+
+-- Every tick, for every bot, in any mode (ability_item_usage_generic.lua ItemUsageThink, PR #514 items 3 and 60): a bot
+-- that a live go counts on (TeamBoardRules.GoWatch: a follower, or one that read the go) and that fights an enemy hero
+-- at the spot from another mode (FightingAt: attack or team roam on a hero there, a duel take) commits to the go at once,
+-- with its lane-initiate line `release=mode-fight`. Before, only a read of the call committed it (CommitAtSpot,
+-- `release=fight`), and only a bot in the defend Think with heroes at the tower reads it: in games 376-432 the
+-- followers fought from attack mode or team roam 0.5-1 s after the go (casts, `help-core-keep`, `duel-take`) while
+-- nobody read the call (`go-miss why=stale`), and their lines came 1.6-9.4 s after the go. A follower still out of it
+-- GO_AWAY_AFTER s after the go prints go-away. Cost while no go of the team is live: a table read and a compare.
+function TeamBoard.WatchGo(bot, now)
+	local board = boards[bot:GetTeam()]
+	if board == nil or board.goUntil == nil then
+		return
+	end
+	now = now or DotaTime()
+	if now > board.goUntil or not bot:IsAlive() then
+		return
+	end
+	local pid = bot:GetPlayerID()
+	for spot, rec in pairs(board.calls) do
+		local call = rec.call
+		if call ~= nil and call.state == "go" and rec.loc ~= nil then
+			local follower = call.goPids ~= nil and call.goPids[pid] == true
+			if Rules.GoWatch(call.goAt, bot._boardGoAt, follower, bot._boardGoSeen, now) then
+				local isOpener = call.openerPid ~= nil and call.openerPid == pid
+				if FightingAt(bot, rec.loc) then
+					bot._boardGoAt = call.goAt
+					if bot._boardGoSeen ~= call.goAt then
+						bot._boardGoSeen, bot._boardGoSeenAt = call.goAt, now
+					end
+					local role = "joiner"
+					if isOpener then
+						role = "opener"
+					elseif follower then
+						role = "follower"
+					end
+					local s = rec.inputs or {}
+					LogInitiate(bot, string.sub(spot, 1, -2), { tier = s.tier }, call, s, role, "mode-fight", now)
+				elseif not isOpener and Rules.GoAway(call.goAt, now, follower) then
+					LogGoAway(bot, spot, rec, now)
+				end
+			end
+		end
+	end
 end
 
 return TeamBoard
