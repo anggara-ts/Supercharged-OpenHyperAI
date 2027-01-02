@@ -85,6 +85,20 @@ local function LogHumanPing()
 		(string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
 	))
 end
+-- Does the heavy part of the item think wait this frame (#671)? `last` is the game time of its last run, nil before
+-- the first. The game clock is not monotonic: it runs up to 0 while the heroes are picked and steps back to -90 when
+-- the pre-game starts, so a stamp from the pick lies ahead of the clock until the horn. `now - last < interval` was
+-- then true on every frame, also with interval 0 (no attack target), and no bot used an item or a hero spell through
+-- the item think before the horn. A stamp ahead of the clock counts as no stamp. Returns waits, clockBack.
+function Usage.HeavyThinkWaits(now, last, interval)
+	if last == nil then
+		return false, false
+	end
+	if last > now then
+		return false, true
+	end
+	return now - last < interval, false
+end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
 local function ShouldThrottleHeavyThink()
@@ -99,16 +113,34 @@ local function ShouldThrottleHeavyThink()
 		and tgt:IsAlive()
 		and not tgt:IsInvulnerable()
 		and GetUnitToUnitDistance(bot, tgt) <= 1600
-	local urgent = not locked
-		or bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
+	-- Calm frames (#543): a bot that is not in danger and sees no enemy hero within 1600 waits like a locked one, also
+	-- with no attack target or with a creep hitting it (Usage.HeavyThinkCalm). The state is read on every tick, so
+	-- the heavy part runs on the tick a hero comes near, a hero or tower hits, or the health drops below 45%.
+	local danger = bot:GetHealth() / math.max(1, bot:GetMaxHealth()) < 0.45
 		or bot:WasRecentlyDamagedByAnyHero(1.2)
 		or bot:WasRecentlyDamagedByTower(1.2)
-		or bot:WasRecentlyDamagedByCreep(1.0)
+	local unlocked = not locked or bot:WasRecentlyDamagedByCreep(1.0)
+	local calm = not danger and unlocked and Usage.HeavyThinkCalm(bot)
+	bot._heavyThinkCalm = calm
+	local urgent = danger or (unlocked and not calm)
 	-- Urgent / no target: every tick. Locked & safe: every ~3 ticks * ThinkLess.
 	local interval = urgent and 0 or (0.033 * 3 * math.max(1, thinkLess))
-	local last = bot._ohaHeavyThinkAt or -100
-	if now - last < interval then
+	local last = bot._ohaHeavyThinkAt
+	local waits, clockBack = Usage.HeavyThinkWaits(now, last, interval)
+	if waits then
 		return true
+	end
+	if clockBack then
+		-- Once per clock step: the stamp is set to `now` below (#671).
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think clock-back stamp=%.1f now=%.1f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				last,
+				now
+			)
+		)
 	end
 	bot._ohaHeavyThinkAt = now
 	return false
@@ -2201,6 +2233,32 @@ function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
 	end
 	return true
 end
+-- No farm TP while the bot answers a human order (#684; maintainer, 2026-12-31: "yes" to the default; game 341 t=2292:
+-- Invoker on the way to a Tormentor order, `tpscroll why=飞鞋带线 targetLane=bot` took him to the bottom T2 and the
+-- order gave up). Called last in each farm TP's condition, so it logs only a TP it stops. Line (once per 10s per bot):
+-- [SHy-TP] tp-skip why=order reason= id= kind=.
+function Usage.FarmTpOrderSkip(unit, reason)
+	local order = require(GetScriptDirectory() .. "/lib/systems/human_orders").Responding(unit)
+	if order == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpOrderLogAt or -999) then
+		unit._farmTpOrderLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=order reason=%s id=%s kind=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(order.id),
+				tostring(order.kind)
+			)
+		)
+	end
+	return true
+end
 -- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
 -- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
 -- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
@@ -2226,6 +2284,72 @@ function Usage.FarmTpWindowSkip(unit, reason)
 		)
 	end
 	return true
+end
+-- Calm frames of the item think (#543). In four headless games of 2026-12-30, 64 to 70% of a bot's item thinks had
+-- no attack target, no enemy hero within 1600 and no hero or tower damage, and they held three quarters of the heavy
+-- part's time (item rules, hero spells, last stand, dispel). ShouldThrottleHeavyThink runs the heavy part on every
+-- third tick in those frames, as it does behind a locked target. True when the unit sees no enemy hero within 1600;
+-- the caller has already ruled out danger (low health, a hero or tower hit).
+function Usage.HeavyThinkCalm(unit)
+	local foes = unit:GetNearbyHeroes(1600, true, BOT_MODE_NONE)
+	return foes == nil or #foes == 0
+end
+-- Counts the item thinks at the heavy part's gate and passes `waits` through (#543). One line when a bot's first
+-- item think reaches the gate, then one per five game minutes:
+--   [SHy-THINK] t= <hero> heavy-think calm-rule=on|off thinkless=<Customize.ThinkLess>
+--   [SHy-THINK] t= <hero> heavy-think counts frames= ran= calm= calm-wait= locked-wait= secs=
+-- frames: thinks at the gate; ran: the heavy part ran; calm: calm frames (ran or waited); calm-wait / locked-wait:
+-- frames that waited as calm / behind a locked target.
+function Usage.NoteHeavyThink(unit, waits)
+	local now = DotaTime()
+	local stat = unit._heavyThinkStat
+	if stat == nil then
+		local thinkLess = tonumber(CustomLoader.ThinkLess) or 1
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think calm-rule=%s thinkless=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				thinkLess > 0 and "on" or "off",
+				tostring(thinkLess)
+			)
+		)
+	end
+	-- The clock steps back when the pre-game starts: the window starts again.
+	if stat == nil or now < stat.at then
+		stat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+		unit._heavyThinkStat = stat
+	end
+	stat.frames = stat.frames + 1
+	if unit._heavyThinkCalm then
+		stat.calm = stat.calm + 1
+	end
+	if not waits then
+		stat.ran = stat.ran + 1
+		-- The tick the heavy part ran in, for [SHy-PERFTICK] heavy= (bots/lib/systems/perf_tick.lua).
+		unit._heavyThinkRanAt = now
+	elseif unit._heavyThinkCalm then
+		stat.calmWait = stat.calmWait + 1
+	else
+		stat.lockedWait = stat.lockedWait + 1
+	end
+	if now - stat.at >= 300 then
+		print(
+			string.format(
+				"[SHy-THINK] t=%.0f %s heavy-think counts frames=%d ran=%d calm=%d calm-wait=%d locked-wait=%d secs=%.0f",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				stat.frames,
+				stat.ran,
+				stat.calm,
+				stat.calmWait,
+				stat.lockedWait,
+				now - stat.at
+			)
+		)
+		unit._heavyThinkStat = { at = now, frames = 0, ran = 0, calm = 0, calmWait = 0, lockedWait = 0 }
+	end
+	return waits
 end
 -- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
 -- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
@@ -3432,6 +3556,8 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 end
 -- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
 Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+-- Area initiators open into packed enemies when allies can follow (#228, the blink-hold branch below).
+Usage.AreaOpen = require(GetScriptDirectory() .. "/lib/systems/area_open")
 Usage.BLINK_ITEMS = {
 	item_blink = true,
 	item_overwhelming_blink = true,
@@ -3585,7 +3711,7 @@ function Usage.BlinkSkipCheck(item, rooted)
 	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
 	local skip, secs = Usage.BlinkRules.SkipWhy({
 		rooted = rooted,
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 		cooldown = type(cooldown) == "number" and cooldown or 0,
 	})
@@ -3606,7 +3732,7 @@ function Usage.BlinkEscape(castRange)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local skip, secs = Rules.SkipWhy({
-		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		leashed = Fu.LeashWhy(bot) ~= nil,
 		damagedSecs = Usage.BlinkDamagedSecs(),
 	})
 	if skip ~= nil then
@@ -3754,9 +3880,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 		end
 	end
 	local heroName = bot:GetUnitName()
-	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
-		if bot:IsRooted() then
-			Usage.BlinkSkipCheck(item, true)
+	-- #348: a leash (Dream Coil, Pounce) blocks Blink like a root: the engine refuses it "while rooted" (live game
+	-- 3f2b3ab), though IsRooted() reads false (Fu.RootedOrLeashedWhy, bots/lib/systems/leash_rules.lua).
+	local blockedWhy = Fu.RootedOrLeashedWhy(bot)
+	if blockedWhy ~= nil or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if blockedWhy ~= nil then
+			Usage.BlinkSkipCheck(item, blockedWhy == "rooted")
 		end
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -3934,6 +4063,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 				end
 			else
+				-- (#228) An area initiator may still go in: 3+ enemy heroes in its spell's radius at the spot and 2+
+				-- allies who can follow within 3.5s (AreaOpen.BlinkOpen; [SHy-AREAOPEN] open via=blink).
+				local areaDesire, areaLocation = Usage.AreaOpen.BlinkOpen(bot, castRange, botTarget)
+				if areaDesire > 0 then
+					return areaDesire, areaLocation, "ground", nil
+				end
 				Usage.LogBlinkInitiate("blink-hold", 10, #alliesNearTarget, enemyCountNearTarget, weAreStronger)
 			end
 		end
@@ -6926,7 +7061,8 @@ Usage.ConsiderItemDesire["item_spirit_vessel"] = function(item)
 	return Usage.ConsiderItemDesire["item_urn_of_shadows"](item)
 end
 -- Essence Distiller on the ground (datafeed: placed on the ground it stays dormant 15s, latches onto
--- the first enemy within 450 and gives True Sight and shared vision on it; cast range 1000). Used
+-- the first enemy within 450 and gives True Sight and shared vision on it; cast range 850, items.txt
+-- AbilityCastRange of item_essence_distiller, 2026-12-11: the datafeed's 1000 is not the game's). Used
 -- on an enemy hero seen turning invisible in the last 4s whose last spot is within cast range and
 -- still in our vision, when the bot has no Dust ready to do it. [SHy-ITEM] distiller-ground.
 -- Enemy heroes seen turning invisible, kept 4s (Dust keeps its own copy with its own logs). The
@@ -6975,12 +7111,18 @@ end
 -- (playerId -> DotaTime until which he is passed over) are passed over.
 function Reveal.FaderSpot(maxDist, skip)
 	Reveal.TrackFaders()
+	Reveal.Rules = Reveal.Rules or require(GetScriptDirectory() .. "/lib/systems/invis_counter_rules")
 	local now = DotaTime()
 	for playerId, fader in pairs(bot._faders) do
 		local info = GetHeroLastSeenInfo(playerId)
 		local lastSeen = info ~= nil and info[1] or nil
-		local loc = lastSeen ~= nil and lastSeen.location or fader.loc
-		local gone = lastSeen == nil or lastSeen.time_since_seen > 0.1
+		-- In sight this frame: his handle's spot, not a last-seen spot from before a teleport (FaderPlace).
+		local loc, gone = Reveal.Rules.FaderPlace(
+			fader.t == now,
+			fader.loc,
+			lastSeen ~= nil and lastSeen.location or nil,
+			lastSeen ~= nil and lastSeen.time_since_seen or nil
+		)
 		local skipped = skip ~= nil and (skip[playerId] or -1) > now
 		if gone and not skipped and GetUnitToLocationDistance(bot, loc) <= maxDist and IsLocationVisible(loc) then
 			return playerId, loc, fader.name
@@ -7012,6 +7154,77 @@ function Reveal.SentrySpotFor(loc)
 	end
 	return Vector(botLocation.x + dx / len * 480, botLocation.y + dy / len * 480, loc.z)
 end
+-- #612 (game 276; maintainer, 2026-12-28: "supports may plant sentry mid fights or chasing invisible enemies when
+-- needed"): a sentry in a fight, not only on a hero seen fading. Supports carry a Ward Dispenser, and the fight plant
+-- below was only on the plain Sentry Ward's rule, so it never ran for them (game 276: Io and Techies kept 2 sentries in
+-- their dispensers most of the game). Skipped players (playerId -> DotaTime) are passed over. Returns playerId, spot,
+-- hero name and why:
+--   fight  the bot goes on someone and a visible enemy hero within 900 can go invisible and is not revealed (the old
+--          plain-sentry rule; no Dust gate, a Dust can't reveal him before he vanishes);
+--   chase  the bot goes on someone and an enemy hero who can go invisible vanished within 900 in the last 2 s at a spot
+--          still in our vision (not in fog);
+--   hit    as chase, but he hit the bot in the last 2 s (invis_counter_rules.lua UnseenSentryReason).
+-- With a Dust ready only "fight" (the Dust rule covers a hero already gone).
+function Reveal.FightSpot(skip, dustReady)
+	Reveal.Rules = Reveal.Rules or require(GetScriptDirectory() .. "/lib/systems/invis_counter_rules")
+	local now = DotaTime()
+	local goingOn = Fu.IsGoingOnSomeone(bot)
+	bot._invisCapable = bot._invisCapable or {}
+	if goingOn then
+		for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) do
+			if
+				Fu.IsValidHero(enemy)
+				and not Fu.IsSuspiciousIllusion(enemy)
+				and Fu.IsInRange(bot, enemy, 900)
+				and Fu.CanCastOnMagicImmune(enemy)
+				and Fu.HasInvisibilityOrItem(enemy)
+				and not Fu.HasInvisCounterBuff(enemy)
+			then
+				local playerId = enemy:GetPlayerID()
+				bot._invisCapable[playerId] = true
+				if skip == nil or (skip[playerId] or -1) <= now then
+					return playerId, enemy:GetLocation(), enemy:GetUnitName(), "fight"
+				end
+			end
+		end
+	end
+	if dustReady or not goingOn and not bot:WasRecentlyDamagedByAnyHero(Reveal.Rules.HIT_SECONDS) then
+		return nil
+	end
+	local okR, roles = pcall(require, GetScriptDirectory() .. "/lib/data/hero_roles_map")
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if skip == nil or (skip[playerId] or -1) <= now then
+			local name = GetSelectedHeroName(playerId)
+			local capable = bot._invisCapable[playerId] == true
+				or okR and type(roles) == "table" and roles.InvisHeroes ~= nil and roles.InvisHeroes[name] == 1
+			local info = capable and GetHeroLastSeenInfo(playerId) or nil
+			local lastSeen = info ~= nil and info[1] or nil
+			if lastSeen ~= nil then
+				-- His spot and 300 beyond it (seen from the bot) in our vision: one who just walked out of our vision
+				-- is in the fog, and a sentry gives no vision of its own (datafeed item 43: "Does not grant ground
+				-- vision"). As the Dust's fog-vanish rule checks a spot behind him.
+				local spot = lastSeen.location
+				local myLocation = bot:GetLocation()
+				local dx, dy = spot.x - myLocation.x, spot.y - myLocation.y
+				local len = math.max(1, math.sqrt(dx * dx + dy * dy))
+				local beyond = Vector(spot.x + dx / len * 300, spot.y + dy / len * 300, spot.z)
+				local why = Reveal.Rules.UnseenSentryReason({
+					alive = IsHeroAlive(playerId),
+					capable = true,
+					sinceSeen = lastSeen.time_since_seen,
+					dist = GetUnitToLocationDistance(bot, lastSeen.location),
+					spotVisible = IsLocationVisible(spot) and IsLocationVisible(beyond),
+					goingOn = goingOn,
+					hit = bot:WasRecentlyDamagedByPlayer(playerId, Reveal.Rules.HIT_SECONDS),
+				})
+				if why ~= nil then
+					return playerId, lastSeen.location, name, why
+				end
+			end
+		end
+	end
+	return nil
+end
 -- No sentry where True Sight already is (our towers, an allied sentry or Gem: Site.IsLocationHaveTrueSight),
 -- and none closer than 1050 (sentry True Sight radius, game files) to an allied sentry, so the circles
 -- do not overlap. User rule.
@@ -7033,13 +7246,22 @@ local function SentrySpotUseless(spot)
 end
 Usage.SentrySpotUseless = SentrySpotUseless
 function Usage.ConsiderSentryReveal(item, isDispenser)
-	if Reveal.ReadyMainItem("item_dust") ~= nil then
+	-- A dispenser with observers only has no sentry to plant: no fader or fight scan for it.
+	if isDispenser and (item:GetSecondaryCharges() or 0) <= 0 then
 		return BOT_ACTION_DESIRE_NONE
 	end
+	local dustReady = Reveal.ReadyMainItem("item_dust") ~= nil
 	-- Game 037: a skip cleared the fader and the next think re-added him (up to 30 lines/s). A skipped
 	-- fader is now passed over for 5s, so the skip is logged once per fader per 5s.
 	bot._sentrySkipUntil = bot._sentrySkipUntil or {}
-	local pid, loc, who = Reveal.FaderSpot(500 + 1000, bot._sentrySkipUntil)
+	local pid, loc, who, fightWhy = nil, nil, nil, nil
+	if not dustReady then
+		pid, loc, who = Reveal.FaderSpot(500 + 1000, bot._sentrySkipUntil)
+	end
+	-- #612: no fader, then a fight or a chase (Reveal.FightSpot), for the dispenser as for the plain sentry.
+	if pid == nil then
+		pid, loc, who, fightWhy = Reveal.FightSpot(bot._sentrySkipUntil, dustReady)
+	end
 	if pid == nil then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -7050,11 +7272,12 @@ function Usage.ConsiderSentryReveal(item, isDispenser)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ITEM] t=%.0f %s sentry-skip on %s why=%s hold=5s",
+					"[SHy-ITEM] t=%.0f %s sentry-skip on %s why=%s hold=5s by=%s",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					(string.gsub(tostring(who), "npc_dota_hero_", "")),
-					why
+					why,
+					fightWhy or "fader"
 				)
 			)
 			return BOT_ACTION_DESIRE_NONE
@@ -7078,6 +7301,23 @@ function Usage.ConsiderSentryReveal(item, isDispenser)
 			return BOT_ACTION_DESIRE_HIGH, bot, "unit", "dispenser-to-sentry"
 		end
 	end
+	if fightWhy ~= nil then
+		-- One plant order per hero per 2 s: a cast that does not go off is not ordered (and logged) every think.
+		bot._sentrySkipUntil[pid] = DotaTime() + 2
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s sentry-fight item=%s on %s why=%s dist=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				isDispenser and "dispenser" or "sentry",
+				(string.gsub(tostring(who), "npc_dota_hero_", "")),
+				fightWhy,
+				math.floor(GetUnitToLocationDistance(bot, loc))
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, Reveal.SentrySpotFor(loc), "ground", "sentry-fight"
+	end
 	bot._faders[pid] = nil
 	Reveal.Log(isDispenser and "dispenser-sentry" or "sentry", who, GetUnitToLocationDistance(bot, loc))
 	return BOT_ACTION_DESIRE_HIGH, Reveal.SentrySpotFor(loc), "ground", "sentry-reveal"
@@ -7089,7 +7329,8 @@ local function DistillerGroundSpot()
 	if Reveal.ReadyMainItem("item_dust") ~= nil or Reveal.SentryReady() then
 		return nil
 	end
-	local pid, loc, who = Reveal.FaderSpot(1000 + castRangeBonus)
+	local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
+	local pid, loc, who = Reveal.FaderSpot(UrnRules.CastRange("item_essence_distiller") + castRangeBonus)
 	if pid ~= nil then
 		bot._faders[pid] = nil
 		return loc, who
@@ -7589,8 +7830,9 @@ end
 -- The TP rule's first gates (modifiers, rune mode, Roshan / Tormentor nearby), in one function so they are timed
 -- together as tp:gates.
 function Usage.TpGatesClosed()
+	-- #348: the TP Scroll is ROOT_DISABLES (items.txt), so a leash (Dream Coil, Pounce) blocks it too.
 	return botMode == BOT_MODE_RUNE
-		or bot:IsRooted()
+		or Fu.IsRootedOrLeashed(bot)
 		or bot:HasModifier("modifier_item_armlet_unholy_strength")
 		or bot:HasModifier("modifier_kunkka_x_marks_the_spot")
 		or bot:HasModifier("modifier_teleporting")
@@ -7679,6 +7921,75 @@ function Usage.LaneTpBlocked(src)
 		)
 	end
 	return true
+end
+-- The heal trip's HP rule and its wait reasons (#325, game 251; bots/lib/systems/heal_trip_rules.lua).
+Usage.HealTripRules = require(GetScriptDirectory() .. "/lib/systems/heal_trip_rules")
+-- Why a due heal trip waits (#325, game 251: Bloodseeker at 31-45% HP in lane for half a minute before the trip).
+-- Read in the TP rule before its retreat block, so it also sees a bot that is not retreating. The HP is read only
+-- under half HP, at most every CHECK_EVERY s; the line comes after WAIT_SECONDS of due HP, every LOG_EVERY s per bot:
+-- [SHy-TP] t= <hero> heal-trip-wait why=not-retreat|retreat-low|level|enemies|hero-hit|fountain-near|invisible|
+-- creep-or-tower (all that hold, joined by ",") or why=open (none of them) hp= (ratio) bag= floor= mode= desire=
+-- enemies= fountain= due= (s). Read only: it changes no decision. Not read when the TP rule returns before it (no
+-- castable scroll, rune mode, rooted, an enemy tower within 888, another TP taken).
+function Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
+	local rules = Usage.HealTripRules
+	if hpRatio >= rules.HP_RATIO then
+		bot._healTripDueSince = nil
+		return
+	end
+	local now = DotaTime()
+	if now < (bot._healTripWaitCheckAt or -999) then
+		return
+	end
+	-- Not read for a while (no castable scroll, another TP rule returned first): the due time starts again.
+	if now > (bot._healTripWaitCheckAt or -999) + rules.CHECK_EVERY then
+		bot._healTripDueSince = nil
+	end
+	bot._healTripWaitCheckAt = now + rules.CHECK_EVERY
+	local hp = bot:GetHealth()
+	local level = bot:GetLevel()
+	local bagHeal = BagHeal(bot)
+	if not rules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, level) then
+		bot._healTripDueSince = nil
+		return
+	end
+	bot._healTripDueSince = bot._healTripDueSince or now
+	if now - bot._healTripDueSince < rules.WAIT_SECONDS or now < (bot._healTripWaitLogAt or -999) then
+		return
+	end
+	local fountainDistance = bot:DistanceFromFountain()
+	local why = rules.WaitWhy({
+		retreat = activeMode == BOT_MODE_RETREAT,
+		desireLow = (modeDesire or 0) < BOT_MODE_DESIRE_LOW,
+		level = level,
+		enemies = nearbyEnemyCount,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(3.0),
+		fountainDistance = fountainDistance,
+		invisible = bot:IsInvisible(),
+		creepOrTower = bot:WasRecentlyDamagedByCreep(3.0) or bot:WasRecentlyDamagedByTower(3.0),
+	})
+	-- None of them holds it: the trip's own last checks do (its 1.5 s low wait, HP still falling or neutrals on him,
+	-- an ally doing Roshan, or the wipe-window hold, which logs heal-trip-hold).
+	why = why or "open"
+	bot._healTripWaitLogAt = now + rules.LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s heal-trip-wait why=%s hp=%d (%.2f) bag=%d floor=%d mode=%s desire=%.2f enemies=%d fountain=%.0f due=%.0f",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			hp,
+			hpRatio,
+			bagHeal,
+			rules.Floor(level),
+			tostring(activeMode),
+			modeDesire or 0,
+			nearbyEnemyCount or 0,
+			fountainDistance,
+			now - bot._healTripDueSince
+		)
+	)
 end
 Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if Usage.TpTimed("tp:gates", Usage.TpGatesClosed) then
@@ -7777,8 +8088,46 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_NONE
 			end
 		end
-		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
+		-- #388 (live game 188, t=2314-2318): a bot the defend forecast sent TPs out of the fountain to the forecast lane,
+		-- with the defend TP's target and reason, not to its own lane. Sniper was sent to the top T2 from the fountain and
+		-- the TP out took him to the bottom T2 (his lane by position): the TP was spent (forecast-absent why=tp-spent)
+		-- and the top fight had three of ours. Log [SHy-TP] fountain-tp why=forecast.
+		do
+			local forecastLane, byForecast =
+				require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules").FountainTpLane(
+					require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot),
+					lane
+				)
+			if byForecast then
+				local defendSpot = Usage.GetDefendTPLocation(forecastLane)
+				local far = defendSpot ~= nil and GetUnitToLocationDistance(bot, defendSpot) > 3500
+				if DotaTime() >= (bot._fountainForecastLogAt or -999) then
+					bot._fountainForecastLogAt = DotaTime() + 10
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s fountain-tp why=forecast lane=%s own=%s act=%s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							tostring(laneNames[forecastLane] or forecastLane),
+							tostring(laneNames[lane] or lane),
+							far and "tp" or "walk"
+						)
+					)
+				end
+				if far then
+					bot._defendTpCandidateLane = forecastLane
+					return BOT_ACTION_DESIRE_HIGH,
+						defendSpot,
+						castType,
+						"前往守塔:tower_" .. tostring(laneNames[forecastLane] or forecastLane)
+				end
+				-- The forecast tower is a short walk: no TP out to another lane.
+				return BOT_ACTION_DESIRE_NONE
+			end
+		end
+		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		-- Printed every think while at the fountain (6,541 lines in one game); once per 10s now.
 		if DotaTime() >= (bot._diagFountainLogAt or -999) then
 			bot._diagFountainLogAt = DotaTime() + 10
@@ -7795,7 +8144,17 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				)
 			)
 		end
-		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
+		-- Not while our base needs the bot (#294, game 245 t=2004: [SHy-TP] fountain-tp skip why=base-assigned|heroes-at-rim).
+		-- The fountain TPs back to a lane (tower, front, safe front) are farm TPs too (#684, game 343 t=4160: Invoker
+		-- obeyed a Tormentor order at the fountain, dist=14051, and in the same second `tpscroll why=fountain TP out`
+		-- took him to the top lane; the order then walked, dist=16114, scroll on cooldown). Asked last, so it logs only a
+		-- TP it stops.
+		if
+			fountainTpLocation ~= nil
+			and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500
+			and not require(GetScriptDirectory() .. "/lib/systems/defend").FountainTpHold(bot, fountainTpLocation)
+			and not Usage.FarmTpOrderSkip(bot, "fountain-out")
+		then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
 			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
@@ -7989,6 +8348,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
 		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
 		and not Usage.JustTeleported()
+		-- #388 (live game 188): a bot the defend forecast sent keeps its TP for the forecast tower.
+		and require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot) == nil
 	then
 		if DotaTime() >= (bot._waveTpLogAt or -999) then
 			bot._waveTpLogAt = DotaTime() + 10
@@ -8025,6 +8386,19 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			or require(GetScriptDirectory() .. "/lib/systems/defend_split").SendOf(bot) == defendLane
 		then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
+		end
+		-- #388 (live game on build 38657b6, t=601-691): the rule above never TPs a bot that is near the lane's path, such
+		-- as a mid laner sent to a side T1. A bot the defend forecast sent from more than 5000 TPs to the forecast tower
+		-- (DefendForecast.SentTpSpot); the [SHy-TP] defend-tp-try / skip line below says src=forecast. Game 212: the lone
+		-- pick for creeps at our high ground / Ancient TPs where its arrival time counted a TP (LoneTpSpot, src=lone).
+		local forecastTp = false
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentTpSpot(bot, defendLane)
+			forecastTp = tpLocation ~= nil and "forecast" or false
+		end
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").LoneTpSpot(bot)
+			forecastTp = tpLocation ~= nil and "lone" or false
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
 		-- out the same way again. No repeat to the same lane within 20s, and no TP away from our base while enemy creeps
@@ -8064,7 +8438,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				pcall(
 					print,
 					string.format(
-						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s",
+						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s src=%s",
 						DotaTime(),
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						blockWhy ~= nil and ("defend-tp-skip why=" .. blockWhy) or "defend-tp-try",
@@ -8079,7 +8453,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 						math.floor(targetToAncient),
 						tostring(baseThreat),
 						tostring(bot._defendTpLane),
-						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-"
+						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-",
+						forecastTp or "lane"
 					)
 				)
 			end
@@ -8114,6 +8489,30 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and (laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5)
 		then
 			tpLocation = Usage.GetPushTPLocation(pushLane)
+		end
+		-- #388 (live game 131, Huskar t=2251: a 0.21 push TP'd him to the top T2 while the mid T2 fell): no push TP under
+		-- TempoRules.PUSH_TP_MIN_DESIRE; the bot walks. [SHy-TP] tp-skip why=push-low, at most every 5s per bot.
+		if
+			tpLocation ~= nil
+			and GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 600
+			and GetAmountAlongLane(pushLane, tpLocation).amount > laneAmount.amount
+			and require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PushTpLow(modeDesire)
+		then
+			if DotaTime() >= (bot._pushTpLowLogAt or -999) then
+				bot._pushTpLowLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-skip why=push-low desire=%.2f floor=%.2f lane=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						modeDesire or 0,
+						require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PUSH_TP_MIN_DESIRE,
+						towerLabel
+					)
+				)
+			end
+			tpLocation = nil
 		end
 		if
 			tpLocation ~= nil
@@ -8160,6 +8559,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
+	-- #325: why a due heal trip (the block below) waits; read only, throttled.
+	Usage.HealTripWaitLog(activeMode, modeDesire, hpRatio, nearbyEnemyCount)
 	if
 		activeMode == BOT_MODE_RETREAT
 		and modeDesire >= BOT_MODE_DESIRE_LOW
@@ -8230,8 +8631,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		then
 			local hp = bot:GetHealth()
 			local bagHeal = BagHeal(bot)
-			local hpFloor = 250 + 60 * bot:GetLevel()
-			local lowHp = hpRatio < 0.5 and hp + bagHeal < 0.6 * bot:GetMaxHealth() and hp < hpFloor
+			-- The HP rule (HealTripRules.HpDue: under half HP, the bag's heal counted, and under a level-based floor).
+			local hpFloor = Usage.HealTripRules.Floor(bot:GetLevel())
+			local lowHp = Usage.HealTripRules.HpDue(hpRatio, hp, bot:GetMaxHealth(), bagHeal, bot:GetLevel())
 			-- Low for 1.5s first (game 057, 4:22: Kez's emergency Salve and his heal trip came in the same second; the
 			-- trip was decided before the purchase in that frame). The purchase gets its turn, BagHeal then counts it.
 			if lowHp then
@@ -8410,6 +8812,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if tpLocation ~= nil and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "farm") then
 			tpLocation = nil
 		end
+		if tpLocation ~= nil and Usage.FarmTpOrderSkip(bot, "fountain-farm") then
+			tpLocation = nil
+		end
 		if tpLocation ~= nil then
 			hEffectTarget = tpLocation
 			castReason = "出去发育"
@@ -8456,6 +8861,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
 					and #alliesNearLane == 0
 					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+					and not Usage.FarmTpOrderSkip(bot, "boots-lane")
 				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
@@ -8479,6 +8885,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
 				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
+				and not Usage.FarmTpOrderSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
@@ -9539,9 +9946,16 @@ function Usage.TpReachInput(TpHoldRules, chan)
 			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= TpHoldRules.REACH_UNSEEN then
 				local dist = GetUnitToLocationDistance(bot, seen.location)
 				if dist <= scan then
-					local known = seenCache[pid] or {}
+					local known = seenCache[pid]
+					if known == nil or known.name == nil then
+						-- #317: a chaser never seen in sight gets his picked hero's name, read once per player.
+						local okName, selected = pcall(GetSelectedHeroName, pid)
+						known = known or {}
+						known.name = TpHoldRules.ChaserName(known.name, okName and selected or nil, pid)
+						seenCache[pid] = known
+					end
 					chasers[#chasers + 1] = {
-						name = known.name or ("pid" .. tostring(pid)),
+						name = known.name,
 						dist = dist,
 						speed = known.speed,
 						range = known.range,
@@ -9693,6 +10107,8 @@ do
 		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
+		-- #317: what the burst and reach checks read, for the tp-after-skip line below.
+		local burstRead, reachInput = nil, nil
 		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
 		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
 		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
@@ -9760,6 +10176,7 @@ do
 			local regen = bot:GetHealthRegen() or 0
 			local burstDies, burstTtd =
 				TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)
+			burstRead = string.format("%d/%.0f", hitting, burst)
 			if burstDies then
 				dies, ttd, skipWhy = true, burstTtd, "burst"
 				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
@@ -9776,6 +10193,7 @@ do
 				reachChan = itemChan
 			end
 			local input = Usage.TpReachInput(TpHoldRules, reachChan)
+			reachInput = input
 			local plan = TpHoldRules.ReachPlan(input)
 			if plan ~= nil then
 				dies, skipWhy = true, "reach"
@@ -9801,6 +10219,32 @@ do
 			end
 		end
 		if not dies then
+			-- #317 diagnostic (games 300 and 308): a retreat TP let through within DIES_HOLD seconds of a skip (a reach
+			-- skip read again, or a dies hold that ran out) prints what the gate read now, so a death in the channel
+			-- after it names the input: burst= hitters/damage over the channel ("-": HP above BURST_HP, not read), and
+			-- the chaser who reaches the bot first with the rule that let him out (TpHoldRules.ReachSummary). Only after
+			-- a skip, at most every 2s.
+			local skipAgo = now - (bot._tpLastSkipAt or -999)
+			if skipAgo <= TpHoldRules.DIES_HOLD and now >= (bot._tpAfterSkipLogAt or -999) then
+				bot._tpAfterSkipLogAt = now + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-after-skip last=%s ago=%.1f reason=%s why=%s hp=%.2f rate=%.0f ttd=%.1f burst=%s reach=%s",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						tostring(bot._tpLastSkipWhy),
+						skipAgo,
+						tostring(castReason),
+						TpHoldRules.ReasonWhy(castReason),
+						Fu.GetHP(bot),
+						rate or 0,
+						ttd or -1,
+						burstRead or "-",
+						TpHoldRules.ReachSummary(reachInput)
+					)
+				)
+			end
 			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
@@ -9825,6 +10269,8 @@ do
 				)
 			)
 		end
+		-- For the tp-after-skip diagnostic above (every skip, logged or not).
+		bot._tpLastSkipAt, bot._tpLastSkipWhy = now, skipWhy
 		return BOT_ACTION_DESIRE_NONE
 	end
 end
@@ -9941,38 +10387,10 @@ Usage.ConsiderItemDesire["item_veil_of_discord"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- The fight plant that was here (going on someone, a visible enemy within 900 who can go invisible) is now
+-- Reveal.FightSpot "fight" inside ConsiderSentryReveal, shared with the Ward Dispenser (#612).
 Usage.ConsiderItemDesire["item_ward_sentry"] = function(item)
-	do
-		local desire, spot, kind, why = Usage.ConsiderSentryReveal(item, false)
-		if desire ~= nil and desire > 0 then
-			return desire, spot, kind, why
-		end
-	end
-	local castRange = 500 + castRangeBonus
-	local castType = "ground"
-	local hEffectTarget = nil
-	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
-	if Fu.IsGoingOnSomeone(bot) and #enemyHeroes >= 1 then
-		local chosenEnemy = nil
-		for _, enemy in pairs(enemyHeroes) do
-			if
-				Fu.IsValidHero(enemy)
-				and Fu.IsInRange(bot, enemy, 900)
-				and Fu.CanCastOnMagicImmune(enemy)
-				and Fu.HasInvisibilityOrItem(enemy)
-				and not enemy:HasModifier("modifier_slardar_amplify_damage")
-				and not enemy:HasModifier("modifier_item_dustofappearance")
-				and not Fu.Site.IsLocationHaveTrueSight(enemy:GetLocation())
-				and SentrySpotUseless(Fu.GetUnitTowardDistanceLocation(bot, enemy, castRange)) == nil
-			then
-				hEffectTarget = Fu.GetUnitTowardDistanceLocation(bot, enemy, castRange)
-				castReason = "插真眼针对:" .. Fu.Chat.GetNormName(enemy)
-				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
-			end
-		end
-	end
-	return BOT_ACTION_DESIRE_NONE
+	return Usage.ConsiderSentryReveal(item, false)
 end
 local ironwoodKillAssistCount = -1
 Usage.ConsiderItemDesire["item_ironwood_tree"] = function(item)
@@ -11030,17 +11448,19 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
-local function DustUse(why, name)
+-- dist: from the bot to the hero (or his last spot) the Dust is for, nil when it is for no one hero.
+local function DustUse(why, name, dist)
 	if DotaTime() >= (bot._dustUseLogAt or -999) then
 		bot._dustUseLogAt = DotaTime() + 2
 		pcall(
 			print,
 			string.format(
-				"[SHy-DUST] t=%.0f %s use why=%s on=%s",
+				"[SHy-DUST] t=%.0f %s use why=%s on=%s dist=%s",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				why,
-				name ~= nil and (string.gsub(name, "npc_dota_hero_", "")) or "-"
+				name ~= nil and (string.gsub(name, "npc_dota_hero_", "")) or "-",
+				dist ~= nil and string.format("%.0f", dist) or "-"
 			)
 		)
 	end
@@ -11059,6 +11479,12 @@ local function CanGoInvisible(playerId)
 	return bot._invisCapable[playerId] == true
 end
 DustDesire = function(item)
+	-- #612: a core's Dust in the way of a new item away from any shop (bots/lib/systems/core_dust.lua sets this once
+	-- the rules below had 10 s to use it on an enemy): used to free the slot instead of a walk to a shop to sell it.
+	if bot._coreDustUseFor ~= nil then
+		bot._coreDustUseFor = nil
+		return DustUse("need-slot", nil)
+	end
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
 	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
@@ -11092,6 +11518,7 @@ DustDesire = function(item)
 				else
 					bot._invisSeen[playerId].loc = enemy:GetLocation()
 				end
+				bot._invisSeen[playerId].seenAt = now
 			end
 		end
 		for playerId, fader in pairs(bot._invisSeen) do
@@ -11114,8 +11541,15 @@ DustDesire = function(item)
 			else
 				local info = GetHeroLastSeenInfo(playerId)
 				local lastSeen = info ~= nil and info[1] or nil
-				local loc = lastSeen ~= nil and lastSeen.location or fader.loc
-				local gone = lastSeen == nil or lastSeen.time_since_seen > 0.1
+				-- In sight this frame: his handle's spot. Game 286 t=1975: the last-seen spot lagged Io's Relocate
+				-- return and this line said dist=11029 for a hero next to the bot (Reveal.Rules.FaderPlace).
+				Reveal.Rules = Reveal.Rules or require(GetScriptDirectory() .. "/lib/systems/invis_counter_rules")
+				local loc, gone = Reveal.Rules.FaderPlace(
+					fader.seenAt == now,
+					fader.loc,
+					lastSeen ~= nil and lastSeen.location or nil,
+					lastSeen ~= nil and lastSeen.time_since_seen or nil
+				)
 				local dist = GetUnitToLocationDistance(bot, loc)
 				local closest = Fu.IsClosestToDustLocation(bot, loc)
 				if closest then
@@ -11168,7 +11602,7 @@ DustDesire = function(item)
 							)
 						)
 					end
-					return DustUse("faded", fader.name)
+					return DustUse("faded", fader.name, dist)
 				end
 			end
 		end
@@ -11194,7 +11628,11 @@ DustDesire = function(item)
 						behindLoc = Fu.GetXUnitsTowardsLocation2(lastSeen.location, radiantFountain, 200)
 					end
 					if IsLocationVisible(behindLoc) and IsLocationPassable(behindLoc) then
-						return DustUse("fog-vanish", GetSelectedHeroName(playerId))
+						return DustUse(
+							"fog-vanish",
+							GetSelectedHeroName(playerId),
+							GetUnitToLocationDistance(bot, lastSeen.location)
+						)
 					end
 				end
 			end
@@ -11219,7 +11657,11 @@ DustDesire = function(item)
 				if lastSeenInfo ~= nil then
 					local lastSeen = lastSeenInfo[1]
 					if lastSeen ~= nil and GetUnitToLocationDistance(bot, lastSeen.location) < radius then
-						return DustUse("unseen-damage", GetSelectedHeroName(playerId))
+						return DustUse(
+							"unseen-damage",
+							GetSelectedHeroName(playerId),
+							GetUnitToLocationDistance(bot, lastSeen.location)
+						)
 					end
 				end
 			end
@@ -11235,7 +11677,7 @@ DustDesire = function(item)
 			then
 				local towersNearEnemy = enemy:GetNearbyTowers(700, true)
 				if towersNearEnemy == nil or #towersNearEnemy == 0 then
-					return DustUse("about-to-fade", enemy:GetUnitName())
+					return DustUse("about-to-fade", enemy:GetUnitName(), GetUnitToUnitDistance(bot, enemy))
 				end
 			end
 		end
@@ -12773,6 +13215,11 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 	local help, tp = GlyphHelpComing(building, prevLoc)
 	local last = GlyphState.lastAt[name]
 	local sinceSame = last ~= nil and now - last or nil
+	-- #388: a T1 / T2 the defend forecast gave up (and does not contest) gets no save (glyph-skip why=given-up).
+	local givenUp = kind == "tower" and tier ~= nil and tier <= 2
+	if givenUp then
+		givenUp = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").GivenUpTower(building)
+	end
 	local ok, why, rule = GlyphRules.ShouldSpendSave({
 		kind = kind,
 		tier = tier,
@@ -12780,6 +13227,7 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 		sinceSame = sinceSame,
 		allies = allies,
 		coming = help,
+		givenUp = givenUp,
 	})
 	if ok then
 		GlyphCast("save", building, name, #enemies, allies, help, tp, rule)
@@ -13055,6 +13503,26 @@ function Usage.LogModeFlip()
 					RoamStats.FlipNote(bot._roamWhy, bot._roamRaw, bot._roamDes, bot._roamCap, hist[#hist].des)
 			end
 		end
+		-- What retreat still asked for when another mode took over (#165, games 306-318: attack 0.95 <> retreat
+		-- 0.96 / 0.98 was the top flip pair, and 441 of the retreat-hold lines held at 0.91 / 0.93, under Valve's
+		-- attack 0.95). "(retreat-left:d=0.93,hold=0.4)": retreat's final desire this think (mode_retreat_generic.lua
+		-- bot._retreatFinalDesire) and how long its hold (duel_rules.lua RetreatHold) had run; hold=- with none.
+		if last ~= nil and last.mode == BOT_MODE_RETREAT then
+			local retreatFinal = bot._retreatFinalDesire
+			local retreatHeld = bot._retreatHeldDesire
+			hist[#hist].retreatNote = string.format(
+				"(retreat-left:d=%s,hold=%s)",
+				retreatFinal ~= nil
+						and retreatFinal.d ~= nil
+						and now - (retreatFinal.t or -999) <= 1
+						and string.format("%.2f", retreatFinal.d)
+					or "-",
+				retreatHeld ~= nil
+						and retreatHeld.startedAt ~= nil
+						and string.format("%.1f", now - retreatHeld.startedAt)
+					or "-"
+			)
+		end
 	end
 	while #hist > 0 and hist[1].t < now - 20 do
 		table.remove(hist, 1)
@@ -13072,6 +13540,7 @@ function Usage.LogModeFlip()
 		parts[#parts + 1] = string.format("%s:%.2f@%.0f", StuckModeName(entry.mode), entry.des or 0, entry.t)
 			.. (entry.farmWhy and ("(farm-left:" .. tostring(entry.farmWhy) .. ")") or "")
 			.. (entry.roamNote or "")
+			.. (entry.retreatNote or "")
 	end
 	local loc = bot:GetLocation()
 	pcall(
@@ -15839,7 +16308,7 @@ function ItemUsageThink()
 		end
 	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
-	if ShouldThrottleHeavyThink() then
+	if Usage.NoteHeavyThink(bot, ShouldThrottleHeavyThink()) then
 		_perfDone()
 		return
 	end
@@ -16163,10 +16632,11 @@ function Usage.SaveBuffLeft()
 	return Fu.SaveBuffLeft(bot)
 end
 -- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
--- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+-- retreating when the buff landed (Fu.SaveLandingLeaving: the note retreat's desire takes, or taken here on the landing
+-- think; game 320 t=2241 beastmaster printed `tp-skip why=grave-fight` there before the note existed).
 function Usage.GraveLeaving()
 	local selfCast = (bot._graveUntil or -999) > DotaTime()
-	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	local leaving = Fu.SaveLandingLeaving(bot)
 	return selfCast, leaving
 end
 function Usage.LeavesUnderSave()

@@ -279,6 +279,10 @@ function X.IsMinionWithSkill(unit)
 		or unitName == "npc_dota_neutral_satyr_hellcaller"
 		or unitName == "npc_dota_neutral_prowler_shaman"
 		or unitName == "npc_dota_neutral_big_thunder_lizard"
+		-- Beastmaster's Scepter Thunderhide (#348): Ability1 big_thunder_lizard_slam, Ability2 the passive
+		-- beastmaster_thunderhide_drum (npc_units.txt, game data 2026-12-11). Not listed, it fell to the plain attack
+		-- think and never slammed.
+		or unitName == "npc_dota_beastmaster_thunderhide"
 		or unitName == "npc_dota_neutral_dark_troll_warlord"
 		or unitName == "npc_dota_neutral_satyr_trickster"
 		or unitName == "npc_dota_neutral_forest_troll_high_priest"

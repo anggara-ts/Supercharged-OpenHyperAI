@@ -1538,6 +1538,8 @@ function ItemPurchaseThink()
 	now = DotaTime()
 	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
 	pcall(PauseDiff.Watch, bot)
+	-- #613: sell back what the pause bought against the limits ([SHy-BUY] pause-state, pause-rebuy, pause-refund).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/pause_rebuy").Tick, bot)
 	-- #14: Life Stealer inside a creep; no other think of his runs then.
 	if bot._infestStay ~= nil then
 		pcall(require(GetScriptDirectory() .. "/lib/systems/infest_watch").Tick, bot)
@@ -1993,6 +1995,11 @@ function ItemPurchaseThink()
 				end
 			end
 		end
+	end
+	-- #612: cores carry a Dust against an invisible enemy hero; when a new item needs its slot it is sold at a shop the
+	-- bot is already at, else used (bots/lib/systems/core_dust.lua, [SHy-DUST] core-buy / core-sell / core-use).
+	if Fu.IsCore(bot) then
+		pcall(require(GetScriptDirectory() .. "/lib/systems/core_dust").Think, bot)
 	end
 	-- Supports buy wards. Old gates were too strict: stock > 1, 2 empty slots,
 	-- pos4 sentry only after 5m, and obs/sentry split by exact role — so bags full

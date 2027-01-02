@@ -17,8 +17,9 @@ local function rules()
 end
 
 -- A bot with only what the check reads. items: { [slot] = { name =, ready = } }, modifiers: { [name] = true }.
--- opts: enemies / allies (lists GetNearbyHeroes answers), heroHit (WasRecentlyDamagedByAnyHero), name,
--- projectiles (GetIncomingTrackingProjectiles).
+-- opts: enemies / allies (lists GetNearbyHeroes answers), heroHit (WasRecentlyDamagedByAnyHero), hitBy (#621: whose
+-- player ID WasRecentlyDamagedByPlayer reads true for: "enemy" (the default with heroHit), "self", "ally" or "none"),
+-- name, projectiles (GetIncomingTrackingProjectiles).
 local function fakeBot(items, modifiers, opts)
 	opts = opts or {}
 	local reads = { modifiers = 0 }
@@ -72,6 +73,18 @@ local function fakeBot(items, modifiers, opts)
 	end
 	function bot:WasRecentlyDamagedByAnyHero()
 		return opts.heroHit == true
+	end
+	-- #621: the stub's bot team is Radiant (ids 10-14), so the enemy is Dire (15-19); this bot is player 10.
+	local hitBy = opts.hitBy or (opts.heroHit and "enemy" or "none")
+	local hitPlayer = ({
+		enemy = T.stub.PLAYER_IDS[TEAM_DIRE][2],
+		self = T.stub.PLAYER_IDS[TEAM_RADIANT][1],
+		ally = T.stub.PLAYER_IDS[TEAM_RADIANT][3],
+	})[hitBy]
+	reads.players = 0
+	function bot:WasRecentlyDamagedByPlayer(playerId)
+		reads.players = reads.players + 1
+		return opts.heroHit == true and playerId == hitPlayer
 	end
 	function bot:GetIncomingTrackingProjectiles()
 		return opts.projectiles or {}
@@ -169,6 +182,23 @@ T.test("DispelRules.HeroCause (#562): an item needs a hero near, a hero's hit or
 	T.eq(Rules.HeroCause({ enemies = 2, heroHit = true, heroDebuff = true }), "near", "near first")
 end)
 
+T.test("DispelRules.HitSource (#621): only an enemy player's damage is a hero hit", function()
+	local Rules = rules()
+	T.eq(Rules.HitSource({}), "n", "no hero hit")
+	T.eq(Rules.HitSource({ anyHero = false, enemy = true }), "n", "player reads only count after the any-hero read")
+	T.eq(Rules.HitSource({ anyHero = true, enemy = true }), "enemy", "an enemy (in fog too)")
+	T.eq(Rules.HitSource({ anyHero = true, enemy = true, self = true }), "enemy", "enemy first")
+	T.eq(Rules.HitSource({ anyHero = true, self = true }), "self", "own damage (Bloodrage)")
+	T.eq(Rules.HitSource({ anyHero = true, ally = true }), "ally", "an ally's damage")
+	T.eq(Rules.HitSource({ anyHero = true }), "unknown", "no player matched")
+	-- Roshan's bash, no enemy hero near, the bot's own Bloodrage the only hero damage: no hero cause.
+	for _, src in ipairs({ "self", "ally", "unknown", "n" }) do
+		local cause, why = Rules.HeroCause({ enemies = 0, heroHit = src == "enemy", heroDebuff = false })
+		T.eq(cause, nil, "no item at Roshan: " .. src)
+		T.eq(why, "no-hero", "reason: " .. src)
+	end
+end)
+
 T.test("DispelRules.DodgeCaster (#562): Manta skips a neutral creep's or our own projectile only", function()
 	local Rules = rules()
 	-- DodgeCaster(known, isOwnTeam, isNeutral)
@@ -208,13 +238,14 @@ T.test("self-dispel (#562): a hero near, a hero's hit or a hero-only debuff stil
 	local line = printed("self-item item=item_black_king_bar")
 	T.ok(line ~= nil, "cast line")
 	T.ok(string.find(line, "why=modifier_stunned enemies=1 heroHit=n cause=near", 1, true) ~= nil, "cast fields")
+	T.eq(near.reads.players, 0, "no player reads without an any-hero hit")
 	local hit = fakeBot(
 		{ [2] = { name = "item_black_king_bar", ready = true } },
 		{ modifier_stunned = true },
 		{ heroHit = true }
 	)
 	T.eq(Dispel.ShouldUseSelfDispelItem(hit), 2, "a hero hit the bot from fog")
-	T.ok(printed("enemies=0 heroHit=y cause=hit") ~= nil, "hit line")
+	T.ok(printed("enemies=0 heroHit=enemy cause=hit") ~= nil, "hit line")
 	local hexed = fakeBot(
 		{ [2] = { name = "item_black_king_bar", ready = true } },
 		{ modifier_sheepstick_debuff = true }
@@ -237,6 +268,57 @@ T.test("ally Lotus (#562): not on an ally's creep stun, still on a hero's", func
 	T.eq(slot, 1, "Lotus slot")
 	T.eq(target, hitAlly, "the stunned ally")
 	T.ok(printed("ally-item item=item_lotus_orb ally=techies why=modifier_stunned cause=hit") ~= nil, "cast line")
+end)
+
+T.test("self-dispel (#621): Roshan's bash with only the bot's own or an ally's damage keeps the item", function()
+	local Dispel = dispel()
+	local bkb = { [2] = { name = "item_black_king_bar", ready = true } }
+	-- Bloodseeker at Roshan (live game 6ef1f7d, t=2646): bashed, no enemy hero, his own Bloodrage read as a hero hit.
+	local own = fakeBot(
+		bkb,
+		{ modifier_bashed = true },
+		{ name = "npc_dota_hero_bloodseeker", heroHit = true, hitBy = "self" }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(own), -1, "BKB kept on own damage")
+	T.ok(
+		printed(
+			"bloodseeker self-skip why=no-hero item=item_black_king_bar worst=modifier_bashed enemies=0 heroHit=self"
+		) ~= nil,
+		"self skip line"
+	)
+	local ally = fakeBot(
+		bkb,
+		{ modifier_bashed = true },
+		{ name = "npc_dota_hero_sven", heroHit = true, hitBy = "ally" }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(ally), -1, "BKB kept on an ally's damage")
+	T.ok(
+		printed("sven self-skip why=no-hero item=item_black_king_bar worst=modifier_bashed enemies=0 heroHit=ally")
+			~= nil,
+		"ally skip line"
+	)
+	local unmatched = fakeBot(
+		bkb,
+		{ modifier_bashed = true },
+		{ name = "npc_dota_hero_ursa", heroHit = true, hitBy = "none" }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(unmatched), -1, "BKB kept when no player matched")
+	T.ok(
+		printed("ursa self-skip why=no-hero item=item_black_king_bar worst=modifier_bashed enemies=0 heroHit=unknown")
+			~= nil,
+		"unknown skip line"
+	)
+	-- An enemy hero hitting from fog at Roshan still gets the item.
+	local fogged = fakeBot(
+		bkb,
+		{ modifier_bashed = true },
+		{ name = "npc_dota_hero_slark", heroHit = true, hitBy = "enemy" }
+	)
+	T.eq(Dispel.ShouldUseSelfDispelItem(fogged), 2, "BKB on an enemy's hit from fog")
+	T.ok(
+		printed("slark self-item item=item_black_king_bar why=modifier_bashed enemies=0 heroHit=enemy cause=hit") ~= nil,
+		"enemy cast line"
+	)
 end)
 
 -- A tracking spell projectile 100 away at speed 1000 (0.1 s to impact, inside the Manta window).
@@ -288,4 +370,26 @@ T.test("Manta dodge (#562): not a neutral creep's or our own projectile", functi
 	local brewling = caster("npc_dota_brewmaster_earth_1", false, TEAM_DIRE)
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(brewling) } })), 0, "enemy summon")
 	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { projectile(nil) } })), 0, "caster in fog")
+end)
+
+-- #621 (headless game 294): a passive proc's projectile (Rattlecage) is no reason for Manta; a real spell still is.
+T.test("Manta dodge (#621): not on a passive proc's projectile (Rattlecage)", function()
+	local Dispel = dispel()
+	local manta = { [0] = { name = "item_manta", ready = true } }
+	local enemy = caster("npc_dota_hero_invoker", true, TEAM_DIRE)
+	local cage = projectile(enemy)
+	cage.ability = {
+		GetName = function()
+			return "item_rattlecage"
+		end,
+	}
+	T.stub.printed = {}
+	T.eq(Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { cage } })), -1, "Rattlecage: Manta kept")
+	T.ok(printed("dodge-skip why=passive-proc spell=item_rattlecage") ~= nil, "skip line")
+	T.ok(printed("manta-dodge") == nil, "no manta-dodge line")
+	T.eq(
+		Dispel.ShouldMantaDodge(fakeBot(manta, {}, { projectiles = { cage, projectile(enemy) } })),
+		0,
+		"spell behind it"
+	)
 end)

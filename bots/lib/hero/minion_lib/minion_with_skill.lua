@@ -304,6 +304,26 @@ X.ConsiderSpellUsage["mud_golem_hurl_boulder"] = function(minion, ability)
 	end
 	return BOT_ACTION_DESIRE_NONE, nil, ""
 end
+-- [SHy-MINION] t= <owner> slam unit= why=fight|retreat|ally radius= enemies= : a Slam order from a big thunder lizard
+-- (a dominated neutral or Beastmaster's Scepter Thunderhide, #348), at most once per unit per 5 s.
+local function SlamLog(minion, why, radius)
+	local now = DotaTime()
+	if now < (minion._shySlamLogAt or -999) then
+		return
+	end
+	minion._shySlamLogAt = now + 5
+	print(
+		string.format(
+			"[SHy-MINION] t=%.0f %s slam unit=%s why=%s radius=%d enemies=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			minion:GetUnitName(),
+			why,
+			radius or 0,
+			#Fu.GetEnemiesNearLoc(minion:GetLocation(), radius or 0)
+		)
+	)
+end
 X.ConsiderSpellUsage["big_thunder_lizard_slam"] = function(minion, ability)
 	local radius = ability:GetSpecialValueInt("radius")
 	if Fu.IsGoingOnSomeone(bot) then
@@ -317,6 +337,7 @@ X.ConsiderSpellUsage["big_thunder_lizard_slam"] = function(minion, ability)
 		then
 			local enemiesInRadius = Fu.GetEnemiesNearLoc(minion:GetLocation(), radius)
 			if #enemiesInRadius >= 1 then
+				SlamLog(minion, "fight", radius)
 				return BOT_ACTION_DESIRE_HIGH, nil, "none"
 			end
 		end
@@ -330,6 +351,7 @@ X.ConsiderSpellUsage["big_thunder_lizard_slam"] = function(minion, ability)
 				and Fu.IsInRange(minion, enemyHero, radius)
 				and not Fu.IsDisabled(enemyHero)
 			then
+				SlamLog(minion, "retreat", radius)
 				return BOT_ACTION_DESIRE_HIGH, nil, "none"
 			end
 		end
@@ -344,6 +366,7 @@ X.ConsiderSpellUsage["big_thunder_lizard_slam"] = function(minion, ability)
 				and Fu.IsChasingTarget(enemiesNearAlly[1], allyHero)
 				and not Fu.IsDisabled(enemiesNearAlly[1])
 			then
+				SlamLog(minion, "ally", radius)
 				return BOT_ACTION_DESIRE_HIGH, nil, "none"
 			end
 		end

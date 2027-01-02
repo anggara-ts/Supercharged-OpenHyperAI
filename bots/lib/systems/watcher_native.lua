@@ -9,13 +9,17 @@
 --                                 name (expected ability_lamp_use), action type, lamp ability; native-cast: the same
 --                                 for a cast / use start (a spell of the hero's own is not the watcher's answer);
 --   [SHy-WATCHER] native-exit     the visit ended (out of mode 28 for GRACE, a rescue, death): secs, moved, minDist,
---                                 channel=yes|no, flips, lamp ability read at the closest approach;
+--                                 channel=yes|no, flips, lamp ability read at the closest approach (lampNear) and
+--                                 at the exit (lampExit);
 --   [SHy-WATCHER] rescue          a stalled visit is taken over (why=no-progress|channel-done|too-long|skip);
 --   [SHy-WATCHER] rescue-end      the rescue let go (why=away|arrived|time|danger|dead);
 --   [SHy-WATCHER] lantern-state   per team: a spot's vision flipped with no allied hero near it (a lit watcher shows
 --                                 the area to its team), or a lantern handle's team / hp / invulnerable / modifiers;
 --   [SHy-WATCHER] lantern-signals once per team: which signals the lantern-state lines read;
---   [SHy-WATCHER] state lamp=     once per bot after the horn: does the bot have ability_lamp_use (the patch check);
+--   [SHy-WATCHER] state lamp=     per bot, the first read after the horn (the patch check: nil since 7.42) and every
+--                                 change between nil and a handle after it (read every Rules.LAMP_EVERY): was=, the
+--                                 mode, the nearest watcher spot (games 306-314: a bot has the lamp from its first
+--                                 visit on);
 --   [SHy-WATCHER] other-trip      mode 28 read as a Tormentor (or unknown) trip after 20:00: no rescue, no visit logs.
 -- The rescue: mode_team_roam_generic.lua returns RescueDesire (above the watcher mode's latched desire) and its Think
 -- walks the bot to its lane front (with 2+ enemy heroes seen near the front in the last 8s: our nearest standing tower
@@ -145,7 +149,8 @@ local function EndVisit(bot, visit, now, why)
 	end
 	local here = bot:GetLocation()
 	Log(
-		"[SHy-WATCHER] t=%.0f %s native-exit why=%s secs=%.1f moved=%d minDist=%s channel=%s flips=%d src=%s lampNear=%s",
+		"[SHy-WATCHER] t=%.0f %s native-exit why=%s secs=%.1f moved=%d minDist=%s channel=%s flips=%d src=%s lampNear=%s "
+			.. "lampExit=%s",
 		now,
 		Hero(bot),
 		why,
@@ -155,7 +160,8 @@ local function EndVisit(bot, visit, now, why)
 		visit.channelSeen and "yes" or "no",
 		visit.flips,
 		visit.src,
-		visit.lampNear or "-"
+		visit.lampNear or "-",
+		LampState(bot)
 	)
 end
 
@@ -498,9 +504,28 @@ function M.Observe(bot)
 		end
 		return false
 	end
-	if not bot._watcherNativeLampLogged and now > 0 then
-		bot._watcherNativeLampLogged = true
-		Log("[SHy-WATCHER] t=%.0f %s state lamp=%s", now, Hero(bot), LampState(bot))
+	local lampTrack = bot._watcherNativeLamp
+	if lampTrack == nil then
+		lampTrack = {}
+		bot._watcherNativeLamp = lampTrack
+	end
+	if Rules.LampDue(lampTrack, now) then
+		-- Every LAMP_EVERY: the first read, then each change between nil and a handle (castable flips are not logged).
+		local lamp = LampState(bot)
+		local changed, was = Rules.LampChanged(lampTrack, now, lamp == "nil" and "nil" or "ok")
+		if changed then
+			local here = bot:GetLocation()
+			local _, spotDist = Rules.NearestSpot(here.x, here.y, false)
+			Log(
+				"[SHy-WATCHER] t=%.0f %s state lamp=%s was=%s mode=%s spotDist=%d",
+				now,
+				Hero(bot),
+				lamp,
+				was,
+				RoamStats.ModeName(bot:GetActiveMode()),
+				math.floor(spotDist)
+			)
+		end
 	end
 	LanternState(bot, now)
 	local inWatcher = bot:GetActiveMode() == BOT_MODE_WATCHER

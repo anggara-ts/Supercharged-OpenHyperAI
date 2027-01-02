@@ -11,6 +11,7 @@
 -- Now, next to our tower with a creep that our next hit (plus the tower's shot when the tower is on it) kills, the laning
 -- desire is at least HOLD_DESIRE for up to HOLD_SECS per creep, so that one swing goes out.
 local Rules = {}
+local LanePhaseRules = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
 
 -- Above Valve's evasive maneuvers (0.40 in [SHy-FLIP] game 173) and the rune mode's 0.38; below a retreat.
 Rules.HOLD_DESIRE = 0.45
@@ -30,7 +31,8 @@ Rules.WALK = 150
 Rules.HOLD_SECS = 1.5
 -- A raw laning desire below this came from a gate (0 / 0.05 low-hp / 0.1 going-on): leave it alone.
 Rules.MIN_RAW = 0.15
--- Only in the laning phase.
+-- Only in the laning phase: the bot's own (s.lanePhase, #352: until a T1 of its lane falls, at most 15:00); without it,
+-- the clock as before: to LANE_END.
 Rules.LANE_END = 600
 -- Our tower counts when the bot is within its reach plus this (LaneTowerRules.Reach: attack range 700 from
 -- npc_units.txt plus both radii).
@@ -57,7 +59,7 @@ function Rules.Lift(s)
 	if raw < Rules.MIN_RAW then
 		return nil, "gate"
 	end
-	if (s.time or 0) > Rules.LANE_END then
+	if not LanePhaseRules.Or(s.lanePhase, (s.time or 0) <= Rules.LANE_END) then
 		return nil, "time"
 	end
 	if not s.inTower then

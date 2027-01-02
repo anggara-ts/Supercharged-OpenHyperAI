@@ -54,12 +54,21 @@ const MANIFEST = {
 			"StatusHealth",
 		],
 	},
+	// items.txt: blink_range of the four Blinks, written as the flat table BlinkRange[item] (one number per item; #228:
+	// how far an ally can follow an area opener by its own Blink, bots/lib/systems/area_open_rules.lua).
+	blink: {
+		key: "blink_range",
+		items: ["item_arcane_blink", "item_blink", "item_overwhelming_blink", "item_swift_blink"],
+	},
 	// Abilities: every hero's AbilityN slots and AbilityDefinitions (heroes/npc_dota_hero_*.txt, npc_abilities.txt),
 	// talents (special_bonus_*) left out, plus the extra non-hero abilities below. Per ability: AbilityCastRange
 	// (top level or in AbilityValues) and the AbilityValues keys that match valueKey.
 	ability: {
 		castRangeKey: "AbilityCastRange",
 		valueKey: /^(?:[a-z0-9_]+_)?(?:radius|range|aoe|width|distance)$/i,
+		// AbilityValues keys valueKey misses, per ability (name -> keys), added by abilityTable: Epicenter's radius is
+		// epicenter_radius_base (it grows per pulse; bots/lib/systems/area_open_rules.lua, #228).
+		extraKeys: { sandking_epicenter: ["epicenter_radius_base"] },
 		skip: /^(?:special_bonus_|generic_hidden$|dota_empty_ability$)/,
 		extra: ["roshan_slam", "twin_gate_portal_warp"],
 	},
@@ -273,6 +282,40 @@ function itemCastRanges(folder) {
 	return itemCastRangeTable(fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {});
 }
 
+// npc_abilities.txt: AbilityValues keys of non-hero abilities that the code reads, written as AbilityValue[name][key]
+// (#388: the Tormentor's shield, for the defend objective hold). Set here, next to its reader, so other branches'
+// MANIFEST entries merge cleanly.
+MANIFEST.abilityValue = {
+	miniboss_unyielding_shield: [
+		"damage_absorb",
+		"absorb_bonus_per_interval",
+		"regen_per_second",
+		"regen_bonus_per_interval",
+	],
+};
+// heroes/npc_dota_hero_sniper.txt (#629): how long a Shrapnel area lasts and when it starts, for the one-at-a-time rule
+// at Roshan and the Tormentor (bots/lib/systems/sniper_lane_shrapnel_rules.lua).
+MANIFEST.abilityValue.sniper_shrapnel = ["duration", "damage_delay"];
+
+// AbilityValue: name -> { key -> number (or a list per level) } of each MANIFEST.abilityValue ability, read from
+// npc_abilities.txt and the hero files here (loadGame, as itemCastRanges reads items.txt), so generate() is not changed
+// by this table.
+function abilityValueTables(folder) {
+	const abilities = loadGame(folder).abilities;
+	const out = {};
+	for (const [name, keys] of Object.entries(MANIFEST.abilityValue)) {
+		const ability = abilities[name];
+		if (!ability) throw new Error("npc_abilities.txt and heroes/*.txt have no " + name);
+		const values = abilityValues(ability, new RegExp("^(?:" + keys.join("|") + ")$"));
+		for (const key of keys) {
+			if (values[key] === undefined) throw new Error(name + " has no number for " + key);
+		}
+		delete values[MANIFEST.ability.castRangeKey];
+		out[name] = values;
+	}
+	return out;
+}
+
 function abilityNames(game) {
 	const names = new Set(MANIFEST.ability.extra);
 	for (const hero of Object.values(game.heroes)) {
@@ -295,8 +338,25 @@ function abilityTable(game, stats) {
 			continue;
 		}
 		const values = abilityValues(ability, MANIFEST.ability.valueKey);
+		for (const key of MANIFEST.ability.extraKeys[name] || []) {
+			const value = numbers((ability.AbilityValues || {})[key]);
+			if (value !== undefined) values[key] = value;
+		}
 		if (Object.keys(values).length > 0) out[name] = values;
 		else stats.empty++;
+	}
+	return out;
+}
+
+// BlinkRange[item] of a game-data folder: items.txt read on its own by render(), so generate() needs no change for it.
+function blinkTable(folder) {
+	const file = path.join(npcDir(folder), "items.txt");
+	const items = fs.existsSync(file) ? readKv(file).DOTAAbilities || {} : {};
+	const out = {};
+	for (const name of MANIFEST.blink.items) {
+		const value = items[name] ? numbers((items[name].AbilityValues || {})[MANIFEST.blink.key]) : undefined;
+		if (typeof value !== "number") throw new Error(`items.txt has no number for ${name} ${MANIFEST.blink.key}`);
+		out[name] = value;
 	}
 	return out;
 }
@@ -372,6 +432,9 @@ function render(folder, data, stats) {
 		"",
 		`GameValues.source = "${source}"`,
 		"",
+		"-- BlinkRange[item]: blink_range of the Blinks from scripts/npc/items.txt (a cast past it lands short).",
+		...luaAssign("BlinkRange", blinkTable(folder)),
+		"",
 		...luaAssign("Tower", towers, MANIFEST.tower.tiers),
 		"",
 		"-- NeutralTier[tier]: scripts/npc/neutral_items.txt neutral_tiers (start_time in game seconds, craft_cost and",
@@ -414,6 +477,19 @@ function render(folder, data, stats) {
 		"-- Aether Lens and other cast range bonuses are not in it.",
 		"function GameValues.ItemCastRange(itemName, level)",
 		"\treturn atLevel(GameValues.ItemRange[itemName], level)",
+		"end",
+		"",
+		"-- AbilityValue[name][key]: scripts/npc/npc_abilities.txt AbilityValues of the abilities in the tool's",
+		"-- MANIFEST.abilityValue (#388: the Tormentor's shield; #629: sniper_shrapnel, from heroes/npc_dota_hero_sniper.txt).",
+		...luaAssign("AbilityValue", abilityValueTables(folder)),
+		"",
+		"-- A MANIFEST.abilityValue ability's value by game key at a level (nil: the highest), or nil when it is not listed.",
+		"function GameValues.Value(abilityName, key, level)",
+		"\tlocal ability = GameValues.AbilityValue[abilityName]",
+		"\tif ability == nil then",
+		"\t\treturn nil",
+		"\tend",
+		"\treturn atLevel(ability[key], level)",
 		"end",
 		"",
 		"-- AbilityCastRange at a level (nil: the highest level). nil when the ability has none (e.g. a point skill whose",
