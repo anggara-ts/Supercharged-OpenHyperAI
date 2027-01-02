@@ -5756,8 +5756,17 @@ Usage.ConsiderItemDesire["item_helm_of_the_dominator"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
+	-- "I already hold a dominated ancient" (#14). No unit has modifier_dominated (docs/BOT_API_RUNTIME.md): a creep a
+	-- hero controls reads IsDominated() and that hero's player ID. This rule takes no ancient itself (below), so the
+	-- guard only holds for one this bot got another way.
+	local botPlayerId = bot:GetPlayerID()
 	for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS)) do
-		if Fu.IsValid(creep) and creep:HasModifier("modifier_dominated") and creep:IsAncientCreep() then
+		if
+			Fu.IsValid(creep)
+			and creep:IsDominated()
+			and creep:GetPlayerID() == botPlayerId
+			and creep:IsAncientCreep()
+		then
 			return BOT_ACTION_DESIRE_NONE, hEffectTarget, "sCastType", castReason
 		end
 	end

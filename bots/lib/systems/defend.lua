@@ -261,7 +261,6 @@ function getWeightedEnemyCount(location, radius)
 				or unit:IsAncientCreep()
 				or unit:IsDominated()
 				or unit:HasModifier("modifier_chen_holy_persuasion")
-				or unit:HasModifier("modifier_dominated")
 			then
 				weightedCount = weightedCount + 0.2
 			end
@@ -2037,7 +2036,6 @@ function Defend.ShouldDefend(bot, building, radius)
 				or unit:IsAncientCreep()
 				or unit:IsDominated()
 				or unit:HasModifier("modifier_chen_holy_persuasion")
-				or unit:HasModifier("modifier_dominated")
 			then
 				creepThreat = creepThreat + 0.2
 			end

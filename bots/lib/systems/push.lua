@@ -3297,7 +3297,6 @@ function Push.GetSpecialUnitsNearby(bot, units, range)
 				or stringIncludes(unitName, "broodmother_spiderling")
 				or stringIncludes(unitName, "skeleton_warrior")
 				or stringIncludes(unitName, "warlock_golem")
-				or unit:HasModifier("modifier_dominated")
 				or unit:HasModifier("modifier_chen_holy_persuasion")
 			then
 				specialUnits[#specialUnits + 1] = unit

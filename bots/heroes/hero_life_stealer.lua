@@ -745,7 +745,6 @@ function X.PickEscapeHost()
 				Fu.IsValid(creep)
 				and not creep:IsDominated()
 				and not creep:HasModifier("modifier_chen_holy_persuasion")
-				and not creep:HasModifier("modifier_dominated")
 			then
 				local distance = GetUnitToUnitDistance(bot, creep)
 				if isBesideEnemy(creep, distance) then
