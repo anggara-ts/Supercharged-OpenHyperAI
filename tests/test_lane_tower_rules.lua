@@ -93,6 +93,100 @@ T.test("glyph leave: a HasModifier flicker keeps the hold until untilAt (game 10
 	T.ok(not R.GlyphHoldDipped(968, 944), "under the dip threshold")
 	T.ok(not R.GlyphHoldDipped(968, 980), "farther is not a dip")
 	T.ok(not R.GlyphHoldDipped(nil, 815), "no peak yet")
+	-- Game 109: Viper 978↔992 under max~1027 must not re-fire dip every think.
+	T.ok(R.GlyphHoldDipBegin(false, 1027, 978), "first think under the peak")
+	T.ok(R.GlyphHoldDipBegin(nil, 1027, 978), "nil was under: first")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 978), "still under: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 992), "oscillation under peak: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(false, 1027, 1010), "drop under the threshold: not a dip")
+	T.ok(R.GlyphHoldDipBegin(false, 1142, 1117), "Sniper 1142 -> 1117: first dip")
+end)
+
+-- The hold's dip bookkeeping as Usage.LeaveGlyphedTower runs it (ability_item_usage_generic.lua): returns the dips
+-- counted and the states, for a list of dists on consecutive thinks (reach 868, the Glyph up throughout).
+local function replayHold(R, startDist, dists)
+	local hold = { maxDist = startDist, lastDist = startDist }
+	local dips, states = 0, {}
+	for _, dist in ipairs(dists) do
+		local state = R.GlyphLeaveHold(true, dist, 868, nil, nil)
+		local underPeak = R.GlyphHoldDipped(hold.maxDist, dist)
+		local newDip = R.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
+		hold.underPeak = underPeak
+		state = R.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, false)
+		if state == "walk" and newDip then
+			dips = dips + 1
+			hold.dipPeak = hold.maxDist
+			hold.dipped = true
+		elseif state == "out" then
+			hold.underPeak = false
+		end
+		hold.lastDist = dist
+		hold.maxDist = math.max(hold.maxDist, dist)
+		states[#states + 1] = state
+	end
+	return dips, states
+end
+
+T.test("glyph leave: one dip per episode, not one per edge crossing (game 110 t=1955, Death Prophet)", function()
+	local R = rules()
+	-- Peak 995, then dist flaps across 995 - 25 = 970: the old count fired on every crossing (n=2..9 in a second).
+	local dips = replayHold(R, 929, { 960, 980, 995, 962, 977, 960, 977, 959, 967, 963, 977 })
+	T.eq(dips, 1, "one dip for the whole flap")
+	T.ok(R.GlyphHoldNewDip(false, 977, 995, 960, nil), "first dip: no earlier one")
+	T.ok(not R.GlyphHoldNewDip(false, 977, 1009, 960, 995), "peak only 14 past the last dip's: not re-armed")
+	T.ok(R.GlyphHoldNewDip(false, 1020, 1020, 990, 995), "peak 25 past the last dip's: a new dip")
+	T.ok(R.GlyphHoldNewDip(true, 1000, 1000, 970, nil), "a one-think drop of 25 counts while under the peak")
+	T.ok(not R.GlyphHoldNewDip(false, 980, 990, 980, nil), "no drop: no dip")
+end)
+
+T.test(
+	"glyph leave: a walk-out that dipped keeps the walk until the Glyph ends (game 110 t=546-553, Sniper)",
+	function()
+		local R = rules()
+		T.eq(R.GlyphHoldLatch("out", false, false, false), "out", "no dip yet: the mode acts")
+		T.eq(R.GlyphHoldLatch("out", true, false, false), "walk", "under the peak")
+		T.eq(R.GlyphHoldLatch("out", false, true, false), "walk", "dipped once: the hold keeps the walk")
+		T.eq(R.GlyphHoldLatch("out", false, true, true), "out", "retreating at the goal: the retreat acts")
+		T.eq(R.GlyphHoldLatch("out", true, true, true), "walk", "back under the peak: the walk again")
+		T.eq(R.GlyphHoldLatch(nil, true, true, false), nil, "Glyph over: the hold ends")
+		T.eq(R.GlyphHoldLatch("walk", false, false, false), "walk")
+		-- Sniper's laning mode walked him in each time he got out: past the first dip, every later think is a walk.
+		local dips, states = replayHold(R, 867, { 1000, 1160, 1132, 1160, 1190, 1200, 1200, 1200 })
+		T.eq(dips, 1, "one dip")
+		for i = 3, #states do
+			T.eq(states[i], "walk", "think " .. i .. " after the dip")
+		end
+		T.eq(states[2], "out", "before the dip the mode had the bot")
+	end
+)
+
+T.test("glyph leave: repath once per second, stand at the goal", function()
+	local R = rules()
+	T.ok(R.GlyphHoldRepathDue(nil, 1955), "first repath")
+	T.ok(not R.GlyphHoldRepathDue(1955, 1955.5), "half a second later: wait")
+	T.ok(R.GlyphHoldRepathDue(1955, 1956), "a second later")
+	T.ok(not R.GlyphHoldRepathDue(1955, nil))
+	T.ok(R.GlyphHoldAtGoal(true, 80), "dipped, at the goal")
+	T.ok(not R.GlyphHoldAtGoal(true, 150), "dipped, still walking")
+	T.ok(not R.GlyphHoldAtGoal(false, 10), "not dipped: the stall check stays")
+	T.ok(not R.GlyphHoldAtGoal(true, nil), "no goal yet")
+end)
+
+T.test("glyph leave: a retreat let go at the goal stays let go while it retreats", function()
+	local R = rules()
+	-- Think by think for a dipped walk-out of a retreating hero: { goal distance, under the peak }.
+	local thinks = { { 80, false }, { 150, false }, { 400, false }, { 600, true }, { 700, false } }
+	local want = { "out", "out", "out", "walk", "out" }
+	local released = false
+	for i, think in ipairs(thinks) do
+		local atGoal = R.GlyphHoldAtGoal(true, think[1])
+		released = R.GlyphHoldRelease(released, atGoal, true)
+		T.eq(R.GlyphHoldLatch("out", think[2], true, released), want[i], "think " .. i)
+	end
+	T.ok(released, "still retreating: still let go")
+	T.ok(not R.GlyphHoldRelease(true, false, false), "retreat over: the hold walks again")
+	T.ok(not R.GlyphHoldRelease(false, false, true), "retreating, not at the goal yet: no release")
+	T.ok(not R.GlyphHoldRelease(false, true, false), "at the goal, not retreating: stands there")
 end)
 
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
@@ -124,6 +218,168 @@ T.test("glyph leave: the walk-out goes back down the lane, not into their jungle
 	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
 end)
 
+T.test(
+	"glyph leave: no clear way straight out: along the lane, not into the trees (test game on 63eb5ea 39:45)",
+	function()
+		local R = rules()
+		-- Dire bottom T2 at about 6400,384, reach 868. Winter Wyvern at 6019,431 (west of it, the jungle trees behind her);
+		-- the lane toward Radiant runs south.
+		local exitLen, minDist = R.GlyphWalkExit(-381, 47, 0, -1118, 868)
+		T.near(exitLen, 958.5, 1, "Wyvern: the lane walk leaves the reach after about 958")
+		T.near(minDist, 347.5, 1, "the chord dips from 384 to about 348")
+		exitLen, minDist = R.GlyphWalkExit(-381, 47, -1118, 0, 868)
+		T.near(exitLen, 487.8, 1, "straight away: 488 to the edge (but into the trees)")
+		T.near(minDist, 383.9, 1, "never nearer than she is")
+		exitLen = R.GlyphWalkExit(-381, 47, -500, 0, 868)
+		T.eq(exitLen, nil, "a goal inside the reach never leaves it")
+		exitLen, minDist = R.GlyphWalkExit(-1000, 0, -1200, 0, 868)
+		T.eq(exitLen, 0, "a walk never inside the reach")
+		T.near(minDist, 1000, 1e-6)
+
+		local pick = R.GlyphLaneFallback(-381, 47, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil, "Wyvern: the lane point")
+		T.eq(pick.kind, "lane")
+		T.near(pick.exitLen, 958.5, 1)
+		T.near(pick.minDist, 347.5, 1)
+		pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = -200, y = -1100, kind = "lane", clear = false },
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+		}, 868)
+		T.eq(pick.x, 0, "a clear straight walk beats a shorter one that needs a path")
+		T.ok(pick.clear)
+		pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = 0, y = -1518, kind = "lane", clear = true },
+		}, 868)
+		T.eq(pick.y, -1518, "both clear: the one out of the reach sooner (926 against 958)")
+		pick = R.GlyphLaneFallback(-381, 47, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868)
+		T.ok(pick ~= nil and pick.clear == false, "nothing clear: the lane point by a pathed move")
+		-- Death Prophet at 5988,699 (519 out): the chord dips to about 309, still well clear of the tower's body.
+		pick = R.GlyphLaneFallback(-412, 315, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil, "Death Prophet: the lane point")
+		T.near(pick.minDist, 308.9, 1)
+		-- Viper at 928, already past the reach: the lane chord would take him back in to about 714. He stays.
+		local why
+		pick, why = R.GlyphLaneFallback(-928, 0, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "Viper: no walk back into the reach")
+		T.eq(why, "stay")
+		pick = R.GlyphLaneFallback(-1000, 0, { { x = -1200, y = 0, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil and pick.exitLen == 0, "past the reach: a walk that stays past it")
+		-- Beyond the tower (on their side): the lane point lies across the tower.
+		pick, why = R.GlyphLaneFallback(0, 500, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "no walk through the tower")
+		T.eq(why, "none", "inside the reach: the caller keeps its old goal")
+		pick, why = R.GlyphLaneFallback(-381, 47, { { x = -500, y = 0, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "a goal inside the reach")
+		T.eq(why, "none")
+		pick, why = R.GlyphLaneFallback(-381, 47, nil, 868)
+		T.eq(pick, nil, "no lane point (a base tower)")
+		T.eq(why, "none")
+
+		-- On the lane walk, a dip no deeper than the chord's own closest point is the walk, not a walk back in.
+		T.ok(R.GlyphFallbackDip(347.5, 330), "Wyvern on the chord at 330")
+		T.ok(not R.GlyphFallbackDip(347.5, 300), "deeper than the chord: a real dip")
+		T.ok(not R.GlyphFallbackDip(nil, 300), "no lane walk")
+		T.ok(not R.GlyphFallbackDip(347.5, 600, true), "once past the reach, a fall is a real one")
+	end
+)
+
+T.test(
+	"glyph leave: away from the enemy fountain, never nearer it (maintainer 2026-12-12, games 106 and 128)",
+	function()
+		local R = rules()
+		-- Game 128: Dire bottom T2 at about 6400,384; Dire fountain 6928,6372 (map_info.lua), so 528,5988 from the tower.
+		local ex, ey = 528, 5988
+		local fx, fy = R.GlyphFountainAwayGoal(-381, 47, ex, ey, 1118)
+		T.near(fx, -538.1, 1, "Wyvern: the ray away from their fountain runs south, down the lane")
+		T.near(fy, -980.0, 1)
+		local fx2, fy2 = R.GlyphFountainAwayGoal(-381, 47, ex, ey, 1518)
+		T.near(fx2, -601.4, 1)
+		T.near(fy2, -1393.8, 1)
+		T.eq(R.GlyphFountainAwayGoal(-381, 47, nil, nil, 1118), nil, "no fountain")
+		T.eq(R.GlyphFountainAwayGoal(1500, 0, -10000, 0, 1118), nil, "already past that radius, moving away")
+
+		local function check(name, ax, ay, pick)
+			T.ok(pick ~= nil, name .. ": a pick")
+			local gain = R.GlyphFountainGain(ax, ay, pick.x, pick.y, ex, ey)
+			T.ok(gain >= -R.GLYPH_FOUNTAIN_SLACK, name .. ": not nearer their fountain")
+		end
+		-- Wyvern: both rays leave the reach after about 767 (the lane point 958); the farther ray gains more.
+		local pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = fx, y = fy, kind = "fountain-away", clear = true },
+			{ x = fx2, y = fy2, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Wyvern: away from their fountain")
+		T.near(pick.exitLen, 767.4, 1)
+		T.near(pick.y, -1393.8, 1, "the tie goes to the larger gain")
+		T.near(pick.gain, 1457.5, 1)
+		check("Wyvern", -381, 47, pick)
+		-- Death Prophet: the ray leaves after about 981, the lane point after 1228.
+		local dx, dy = R.GlyphFountainAwayGoal(-412, 315, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(-412, 315, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = dx, y = dy, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Death Prophet")
+		T.near(pick.exitLen, 980.8, 1)
+		check("Death Prophet", -412, 315, pick)
+		-- Viper at 5548,353 (853 out): the ray is out of the reach after about 54.
+		local vx, vy = R.GlyphFountainAwayGoal(-852, -31, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(-852, -31, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = vx, y = vy, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Viper")
+		T.near(pick.exitLen, 53.7, 1)
+		check("Viper", -852, -31, pick)
+		-- A clear walk toward their fountain (north of the tower) fails the guard; nothing else: the caller's fallback.
+		local why
+		pick, why = R.GlyphLaneFallback(-381, 47, { { x = 0, y = 1118, kind = "lane", clear = true } }, 868, ex, ey)
+		T.eq(pick, nil, "no goal nearer their fountain")
+		T.eq(why, "none")
+		-- clearOnly: a walk that needs a path does not count, and nothing is no stay.
+		pick, why =
+			R.GlyphLaneFallback(-928, 0, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868, ex, ey, true)
+		T.eq(pick, nil, "clear walks only")
+		-- Beyond the tower (their side, 566 out): the ray toward our side passes the tower at about 391, a dip of 175.
+		local bx, by = R.GlyphFountainAwayGoal(400, 400, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(
+			400,
+			400,
+			{ { x = bx, y = by, kind = "fountain-away", clear = true } },
+			868,
+			ex,
+			ey,
+			true
+		)
+		T.eq(pick, nil, "first pass: not walked back past the tower (game 100)")
+		pick = R.GlyphLaneFallback(400, 400, { { x = bx, y = by, kind = "fountain-away", clear = true } }, 868, ex, ey)
+		T.ok(pick ~= nil and pick.minDist > 250, "after the ring goals: allowed, clear of the tower's body")
+
+		-- Game 106: Dire top T2 at about -129,6016, Dire fountain 7057,356 from it. Earth Spirit at -303,5769 walked to
+		-- 163,5238 (move=away) and died there, about 397 nearer their fountain.
+		local tx, ty = 7057, 356
+		local ok, gain = R.GlyphFountainOk(-174, -247, 292, -778, tx, ty)
+		T.ok(not ok, "Earth Spirit's away goal is refused")
+		T.near(gain, -396.7, 1)
+		local rx, ry = R.GlyphFountainAwayGoal(-174, -247, tx, ty, 1118)
+		T.near(rx, -1070.7, 1, "the ray runs west, down the top lane")
+		T.near(ry, -321.8, 1)
+		pick = R.GlyphLaneFallback(-174, -247, {
+			{ x = 292, y = -778, kind = "lane", clear = true },
+			{ x = -1171, y = 34, kind = "lane", clear = true },
+			{ x = rx, y = ry, kind = "fountain-away", clear = true },
+		}, 868, tx, ty)
+		T.eq(pick.kind, "fountain-away", "out of the reach after 643 against the lane point's 719")
+		T.ok(R.GlyphFountainGain(-174, -247, pick.x, pick.y, tx, ty) > 0, "farther from their fountain")
+		-- The slack: a lane that runs sideways near the tower may lose up to 100.
+		T.ok(R.GlyphFountainOk(0, 0, 0, 50, 0, 1000), "50 nearer: allowed")
+		T.ok(not R.GlyphFountainOk(0, 0, 0, 150, 0, 1000), "150 nearer: refused")
+		T.ok(R.GlyphFountainOk(0, 0, 0, 150, nil, nil), "no fountain: no guard")
+	end
+)
+
 T.test("glyph leave: a stalled walk-out goes straight away, then with no path (game 104 t=949-952)", function()
 	local R = rules()
 	-- Death Prophet held at 725 of 868 for 3 s without moving.
@@ -151,10 +407,28 @@ end)
 
 T.test("glyph leave: a push keeps the walk-out only under 40% HP (game 104 t=947, Earth Spirit at 0.29)", function()
 	local R = rules()
-	T.ok(R.GlyphHoldKeepInPush(0.29), "Earth Spirit")
-	T.ok(not R.GlyphHoldKeepInPush(0.4), "40% is not under 40%")
-	T.ok(not R.GlyphHoldKeepInPush(0.76), "healthy: the push walks out itself")
-	T.ok(not R.GlyphHoldKeepInPush(nil), "unknown HP")
+	T.ok(R.GlyphHoldKeepInPush(0.29, 900, 868, false, false), "Earth Spirit under 40%")
+	T.ok(not R.GlyphHoldKeepInPush(0.4, 900, 868, false, false), "40% is not under 40%")
+	T.ok(not R.GlyphHoldKeepInPush(0.76, 900, 868, false, false), "healthy: the push walks out itself")
+	T.ok(not R.GlyphHoldKeepInPush(nil, 900, 868, false, false), "unknown HP")
+	-- Game 111: keep while never past the reach, and while a latched walk-out is under its peak.
+	T.ok(R.GlyphHoldClear(900, 868), "maxDist past reach")
+	T.ok(not R.GlyphHoldClear(706, 868), "Earth Spirit t=2698 maxDist still inside")
+	T.ok(R.GlyphHoldKeepInPush(0.55, 706, 868, false, false), "not clear yet: keep in push")
+	T.ok(R.GlyphHoldKeepInPush(0.93, 999, 868, true, true), "latched under peak: keep (ES t=1154)")
+	T.ok(not R.GlyphHoldKeepInPush(0.93, 999, 868, false, true), "latched but past the peak: push may end")
+end)
+
+T.test("glyph leave: no cast yield after latch while under the peak or inside the reach (game 111)", function()
+	local R = rules()
+	T.ok(not R.GlyphHoldCastYield(true, true, 1095, 868), "latched under peak")
+	T.ok(not R.GlyphHoldCastYield(true, false, 461, 868), "latched inside the reach (Huskar 461)")
+	T.ok(R.GlyphHoldCastYield(true, false, 1095, 868), "latched, outside, not under peak: cast may finish")
+	T.ok(R.GlyphHoldCastYield(false, false, 700, 868), "not latched: cast may finish")
+	T.ok(R.GlyphHoldRefreshDirect(true, true, 999, 813), "latched fall under peak: re-aim (ES 999→813)")
+	T.ok(R.GlyphHoldRefreshDirect(true, false, 741, 461), "latched one-think drop of 25+: re-aim")
+	T.ok(not R.GlyphHoldRefreshDirect(true, true, 813, 850), "recovering under peak: keep the goal")
+	T.ok(not R.GlyphHoldRefreshDirect(false, true, 999, 813), "not latched: no refresh")
 end)
 
 T.test("glyph leave: dies first only when both times are known and the target's is shorter", function()
@@ -172,6 +446,52 @@ T.test("glyph leave: dies first only when both times are known and the target's 
 	T.ok(not R.DiesFirst(1, nil), "unknown bot time")
 	T.ok(R.DiesFirst(1, math.huge), "the bot does not die to the tower")
 	T.ok(not R.DiesFirst(math.huge, math.huge), "neither dies")
+end)
+
+T.test("glyph leave: damage per second divides by seconds per attack, not times attack speed (892011c1)", function()
+	local R = rules()
+	-- GetAttackSpeed is a multiplier (docs/BOT_API_RUNTIME.md): 150 damage, one hit every 0.9 s is 166.7 a second.
+	T.near(R.AttackDamagePerSecond(150, 0.9, R.TOWER_ATTACK_INTERVAL_MIN), 150 / 0.9, 1e-6, "one hit per interval")
+	T.near(R.AttackDamagePerSecond(150, 0.2, R.TOWER_ATTACK_INTERVAL_MIN), 300, 1e-6, "a tower interval floors at 0.5")
+	T.near(R.AttackDamagePerSecond(60, 0.25, R.HERO_ATTACK_INTERVAL_MIN), 240, 1e-6, "a fast hero is not floored")
+	T.eq(R.AttackDamagePerSecond(nil, 1, 0.5), nil, "unknown damage")
+	T.eq(R.AttackDamagePerSecond(150, nil, 0.5), nil, "unknown interval")
+	T.eq(R.AttackDamagePerSecond(150, 0, 0.5), nil, "a zero interval is a bad read")
+	T.eq(R.AttackDamagePerSecond(0, 1, 0.5), nil, "no damage")
+end)
+
+T.test("glyph leave: the target is not its own enemy hero (cursor review)", function()
+	local R = rules()
+	local target, other = { name = "target" }, { name = "other" }
+	T.eq(R.OtherHeroes({ target }, target), 0, "a hero target alone: no other hero")
+	T.eq(R.OtherHeroes({ target, other }, target), 1, "one more hero")
+	T.eq(R.OtherHeroes({ other }, { name = "creep" }), 1, "a creep target: every hero counts")
+	T.eq(R.OtherHeroes(nil, target), 0, "no list")
+	-- A 50-HP hero under the Glyph, the bot's 100 damage a second, the tower kills the bot in 5 s: finish.
+	T.ok(R.GlyphFinish(false, R.OtherHeroes({ target }, target), 0.5, 5), "finish the lone hero")
+	T.ok(not R.GlyphFinish(false, R.OtherHeroes({ target, other }, target), 0.5, 5), "another hero is near: leave")
+end)
+
+T.test("glyph leave: finish only inside the 2 s window and before the bot", function()
+	local R = rules()
+	T.eq(R.GLYPH_KILL_WINDOW, 2, "the window")
+	T.ok(R.GlyphFinish(false, 0, 2, 5), "dead in exactly 2 s")
+	T.ok(not R.GlyphFinish(false, 0, 2.1, 5), "a kill slower than 2 s: the bot eats the shots")
+	T.ok(not R.GlyphFinish(false, 0, 1, 0.8), "the bot dies first")
+	T.ok(not R.GlyphFinish(true, 0, 0.5, 5), "a Glyphed target is invulnerable")
+	T.ok(not R.GlyphFinish(false, 0, nil, 5), "unknown kill time")
+	T.ok(not R.GlyphFinish(false, 0, 1, nil), "unknown bot time")
+	T.ok(R.GlyphFinish(false, nil, 1, math.huge), "no count given, the tower cannot kill the bot")
+end)
+
+T.test("glyph leave: items and escape spells run after the walk-out move in retreat or under 40% HP", function()
+	local R = rules()
+	T.ok(R.GlyphLeaveEscape(true, 0.9, 900, 868), "retreat mode past the reach")
+	T.ok(R.GlyphLeaveEscape(false, 0.39, 900, 868), "low HP in any mode past the reach")
+	T.ok(not R.GlyphLeaveEscape(false, 0.4, 900, 868), "40% is not under 40%")
+	T.ok(not R.GlyphLeaveEscape(false, nil, 900, 868), "unknown HP outside retreat")
+	T.ok(not R.GlyphLeaveEscape(true, 0.56, 683, 868), "inside the reach: no escape yield (ES t=2696)")
+	T.ok(not R.GlyphLeaveEscape(false, 0.3, 700, 868), "low HP still inside: walk first")
 end)
 
 T.test("tower-deflect result: every attempt ends in one of four results", function()
@@ -654,4 +974,302 @@ T.test("lane: the creeps' HP share taken in the last 3s", function()
 	T.near(R.AggroLoss(samples, 14.2, 1000), 0.01, 1e-6, "900 and 860 are out of the window")
 	T.eq(R.AggroLoss({ { t = 1, hp = 500 }, { t = 2, hp = 600 } }, 2, 1000), 0, "HP rose")
 	T.eq(R.AggroLoss({}, 2, 1000), 0, "no samples")
+end)
+
+T.test("glyph leave: who had the bot when a latched walk-out fell back (games 114-115, #297 item 25)", function()
+	local R = rules()
+	T.eq(R.GlyphRefallWhy("disabled", 0.03, true, "walk"), "disabled", "a stun return before the hold think")
+	T.eq(R.GlyphRefallWhy(nil, 0.8, true, "walk"), "skipped", "no hold think for 0.8 s: another step had the bot")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk"), "turn", "still finishing the dip that latched it")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "released"), "released", "the retreat had the bot")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "escape"), "escape", "items and spells ran after the move")
+	T.eq(R.GlyphRefallWhy(nil, nil, true, nil), "walk", "nothing known: the hold's own move")
+	-- Phantom Lancer t=1349: latched at 957, lowest about 896 (refall=61), reach 852: never back inside the reach.
+	T.eq(R.GlyphLatchGap(896, 852), 44, "PL stayed 44 outside the reach")
+	T.ok(R.GlyphLatchGap(700, 868) < 0, "a walk back inside the reach reads under 0")
+	T.eq(R.GlyphLatchGap(nil, 868), nil, "no latch: no gap")
+end)
+
+T.test("glyph leave: a deeper fall is renamed, a long fall is not a turn (game 120, #297 item 27)", function()
+	local R = rules()
+	-- Techies t=2417-2418: latched at 846, "turn" at 36, then down to 538 (311) under the hold's own move.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 36), "turn", "a short overshoot after the dip")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 311), "walk", "311 is not a turn: the hold's own move")
+	T.eq(R.GlyphRefallUpdate("turn", "walk", false), "walk", "a turn that went on takes the new reason")
+	T.eq(R.GlyphRefallUpdate("turn", "turn", false), "turn", "still a turn")
+	T.eq(R.GlyphRefallUpdate("walk", "escape", false), "walk", "one fall keeps its first real reason")
+	T.eq(R.GlyphRefallUpdate("walk", "disabled", true), "disabled", "a return before the hold names the fall")
+	T.eq(R.GlyphRefallUpdate(nil, "turn", false), "turn", "a new fall")
+end)
+
+T.test("glyph leave: a fall the hold's own walk did not make is named by its mover (game 327, #297 item 28)", function()
+	local R = rules()
+	-- Sniper t=3455-3456 at the Dire bot T3 (6336,3031): the dip repath sent him due south (esc-back-far, goal
+	-- 6330,1493 from 6387,2105), and in the next thinks he moved north toward the tower at about walking pace.
+	local mover, cos, pace = R.GlyphRefallMover({
+		moveX = 0,
+		moveY = 10,
+		goalX = 6330 - 6387,
+		goalY = 1493 - 2105,
+		secs = 1 / 30,
+		speed = 320,
+	})
+	T.eq(mover, "override", "north while the straight move went south: another order stood")
+	T.ok(cos < -0.9, "the heading is almost opposite")
+	T.near(pace, 300, 0.5, "10 in a 30th of a second")
+	-- The hold's own walk toward its goal, a lane chord that runs a little across it, and too little to read.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = -10, goalX = -57, goalY = -612, secs = 1 / 30, speed = 320 }), nil)
+	T.eq(R.GlyphRefallMover({ moveX = 10, moveY = -1, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), nil)
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 5, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), nil)
+	-- No straight move went out (an engine path): no heading test, only the pace.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 10, secs = 1 / 30, speed = 320 }), nil, "a path may bend: no read")
+	-- 40 in a 30th of a second is 1200 a second: a knock-back, a pull or a jump, whatever the heading.
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = 40, secs = 1 / 30, speed = 320 }), "shove")
+	T.eq(R.GlyphRefallMover({ moveX = 0, moveY = -40, goalX = 0, goalY = -600, secs = 1 / 30, speed = 320 }), "shove")
+	T.eq(R.GlyphRefallMover(nil), nil, "nothing to read")
+	-- The label: after a turn, "override" names a walk think; a shove counts even in a turn; another act keeps its
+	-- own name.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "walk", 119, "override"), "override", "Sniper's fall of 119")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 39, "override"), "turn", "the first 39 still a turn")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 39, "shove"), "shove", "a shove is never a turn")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "released", 200, "override"), "released", "the retreat had the bot")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "escape", 200, "override"), "escape", "items and spells ran")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, true, "walk", 200, nil), "walk", "the hold's own walk")
+	-- One fall: a turn that went on, or a walk, takes the mover once it is seen; an override stays.
+	T.eq(R.GlyphRefallUpdate("turn", "override", false), "override", "turn, then another order")
+	T.eq(R.GlyphRefallUpdate("walk", "override", false), "override", "the fall is not the walk's alone")
+	T.eq(R.GlyphRefallUpdate("walk", "shove", false), "shove", "a shove names it too")
+	T.eq(R.GlyphRefallUpdate("override", "walk", false), "override", "an override stays")
+end)
+
+T.test("glyph leave: a forced attack names its own fall (headless 423 Underlord, #297 item 28)", function()
+	local R = rules()
+	-- Winter's Curse on Naga Siren made Underlord walk from 939 to 630 to hit her: no walk-out move, refallWhy=taunted.
+	local has = function(names)
+		return function(name)
+			return names[name] == true
+		end
+	end
+	T.eq(R.GlyphTauntBy(has({ modifier_winter_wyvern_winters_curse = true })), "winters_curse", "made to hit the ally")
+	T.eq(R.GlyphTauntBy(has({ modifier_axe_berserkers_call = true })), "berserkers_call")
+	T.eq(R.GlyphTauntBy(has({ modifier_legion_commander_duel = true })), "duel")
+	T.eq(R.GlyphTauntBy(has({ modifier_winter_wyvern_winters_curse_aura = true })), nil, "the cursed one is stunned")
+	T.eq(R.GlyphTauntBy(has({})), nil, "free")
+	T.eq(R.GlyphTauntBy(nil), nil, "nothing to read")
+	-- The first hold think after the taunt: the skip names the fall, a new one or one that went deeper.
+	T.eq(R.GlyphRefallWhy("taunted", 0.03, true, "walk", 309), "taunted", "the taunt had the bot")
+	T.eq(R.GlyphRefallUpdate("turn", "taunted", true), "taunted", "a turn that the taunt took on")
+	T.eq(R.GlyphRefallUpdate("walk", "taunted", true), "taunted", "a skip names the fall")
+end)
+
+T.test("glyph leave: a yield's death counts only after a think inside the reach (game 327 Io, #297 item 53)", function()
+	local R = rules()
+	-- Io t=991: the Tether yield at 949 from the Dire bot T2 (reach 868), died at about 990 to four heroes.
+	T.eq(R.GlyphYieldDiedIn("yes", 949, 868), "no", "past the reach on every yield think")
+	T.eq(R.GlyphYieldDiedIn("yes", 700, 868), "yes", "inside the reach during the yield")
+	T.eq(R.GlyphYieldDiedIn("yes", 868, 868), "yes", "at the reach")
+	T.eq(R.GlyphYieldDiedIn("no", 500, 868), "no", "lived")
+	T.eq(R.GlyphYieldDiedIn("no", nil, 868), "no", "lived, no dist")
+	T.eq(R.GlyphYieldDiedIn("yes", nil, 868), "-", "a tether-stop watch has no yield dist")
+	T.eq(R.GlyphYieldDiedIn("-", 500, 868), "-", "deaths unreadable")
+end)
+
+T.test("glyph leave: an escape miss counts only inside the reach (game 327 Largo, #297 item 34)", function()
+	local R = rules()
+	-- Largo t=2144: the dip repath at 987, past the 868 reach, found no lane walk that stays past it and held his
+	-- spot. That is the 12-28 rule, not a miss.
+	T.eq(R.GlyphEscMissCounts(987, 868), false, "past the reach: no miss")
+	T.eq(R.GlyphEscMissCounts(868, 868), true, "at the reach")
+	T.eq(R.GlyphEscMissCounts(500, 868), true, "inside the reach: a miss")
+	T.eq(R.GlyphEscMissCounts(nil, 868), false, "no distance")
+	T.eq(R.GlyphEscMissCounts(10, nil), false, "no reach: 0")
+end)
+
+T.test("glyph leave: straight walk-out goals are farther out and never come closer (game 120 Dire mid T3)", function()
+	local R = rules()
+	-- Tower at 0,0, the bot 846 east of it, our fountain to the south-west; goal radius 1146, short ring 1118.
+	local dx, dy = R.GlyphExitDir(846, 0, -7000, -6500)
+	local goals = R.GlyphRingGoals(846, 0, dx, dy, 1146, 1118)
+	T.ok(#goals >= 4, "several goals to try")
+	T.eq(goals[1].kind, "bent", "the bent exit first")
+	T.eq(goals[2].kind, "away", "then straight away")
+	T.eq(goals[3].kind, "rot-25", "then turned toward the bent side first")
+	local kinds = {}
+	for _, goal in ipairs(goals) do
+		kinds[goal.kind] = true
+		local r = math.sqrt(goal.x * goal.x + goal.y * goal.y)
+		T.ok(r > 846, goal.kind .. ": farther out than the bot")
+		T.ok(846 * goal.x >= 846 * 846 - 1e-6, goal.kind .. ": the straight walk never comes closer")
+	end
+	T.ok(kinds["rot+25"], "the other side too")
+	T.ok(not kinds["rot-50"] and not kinds["rot+50"], "50 degrees at 1146 would chord in from 846")
+	T.ok(kinds["near-away"], "the short ring after the full one")
+	T.eq(#R.GlyphRingGoals(0, 0, dx, dy, 1146, 1118), 0, "no bearing on the tower's centre")
+	local short = R.GlyphRingGoals(846, 0, 1, 0, 1146, 800)
+	for _, goal in ipairs(short) do
+		T.ok(string.sub(goal.kind, 1, 5) ~= "near-", "a short ring inside the bot is skipped")
+	end
+	T.eq(short[1].kind, "away", "a preferred direction equal to away is not tried twice")
+end)
+
+T.test("onslaught: no charge into a Glyphed tower's reach (games 240 and 215, #297 item 28)", function()
+	local R = rules()
+	-- The charge length: the target's distance, or longer when the charge time reaches max_distance at max_charge_time
+	-- (npc_dota_hero_primal_beast.txt: max_distance 2000, max_charge_time 1.7; unverified which one the game uses).
+	T.near(R.ChargeLength(1307, 1.507, 2000, 1.7), 1773, 1, "game 240: 1.507 s of charge may run past Earthshaker")
+	T.near(R.ChargeLength(300, 0.5, 2000, 1.7), 588, 1, "a short cast still runs its 0.5 s floor")
+	T.eq(R.ChargeLength(2500, 2.2, 2000, 1.7), 2000, "never past max_distance")
+	T.eq(R.ChargeLength(1307, nil, 2000, nil), 1307, "no charge time: the target's distance")
+	-- Game 240 t=4460, tower at 0,0: Primal Beast 1513 east of Dire's Glyphed T4, Earthshaker 1307 from him and about
+	-- 700 from the tower. The charge carried him to 810 (reach 868).
+	local px, py, tx, ty = 1513, 0, 354, 604
+	local d = math.sqrt((tx - px) ^ 2 + (ty - py) ^ 2)
+	local len = R.ChargeLength(d, 1.507, 2000, 1.7)
+	local why, lineDist = R.GlyphChargeBlock(px, py, px + (tx - px) / d * len, py + (ty - py) / d * len, 868)
+	T.eq(why, "glyph-end", "game 240: the line ends inside the Glyphed T4's reach")
+	T.near(lineDist, 699, 3, "its closest point is next to Earthshaker")
+	T.eq((R.GlyphChargeBlock(px, py, tx, ty, 868)), "glyph-end", "also when the charge stops at the target")
+	-- Game 215 t=4432: 948 from the Glyphed mid T3, the charge went to 498.
+	T.eq((R.GlyphChargeBlock(948, 0, 450, -150, 868)), "glyph-end", "game 215")
+	-- A line past the tower that ends outside the zone, and the zone's edge (reach + CHARGE_REACH_PAD).
+	why, lineDist = R.GlyphChargeBlock(1500, -700, -1500, -700, 868)
+	T.eq(why, "glyph-through", "runs through the reach")
+	T.near(lineDist, 700, 1e-6)
+	T.eq((R.GlyphChargeBlock(2000, 950, -2000, 950, 868)), "glyph-through", "inside the pad counts")
+	T.eq((R.GlyphChargeBlock(2000, 1000, -2000, 1000, 868)), nil, "past the pad does not")
+	-- From under the tower: deeper is refused, the way out and a sideways line are not.
+	T.eq((R.GlyphChargeBlock(800, 0, 300, 0, 868)), "glyph-end", "deeper in")
+	why, lineDist = R.GlyphChargeBlock(500, 0, 1800, 0, 868)
+	T.eq(why, nil, "the way out")
+	T.near(lineDist, 500, 1e-6, "the start is the closest point")
+	T.eq((R.GlyphChargeBlock(600, 0, 560, 900, 868)), nil, "sideways, never 50 closer")
+	-- Far from the tower, or no reach.
+	why, lineDist = R.GlyphChargeBlock(2500, 0, 1500, 1500, 868)
+	T.eq(why, nil, "far away")
+	T.ok(lineDist > 968, "the closest point stays outside the zone")
+	T.eq((R.GlyphChargeBlock(1513, 0, 0, 0, nil)), nil, "no reach: no block")
+end)
+
+T.test("glyph leave: past the reach, no walk by the engine's path (#297 items 28 and 30, games 273-301)", function()
+	local R = rules()
+	-- Game 301 t=1657: Invoker at 918 from the Dire top T2 (reach 868); the lane point 1853 out lay on a higher level, so
+	-- its straight walk was not clear and he took it by the engine's path (pick=lane-path): 918 -> 807, 61 inside.
+	local pick, why = R.GlyphLaneFallback(-918, 0, { { x = -400, y = -1810, kind = "lane", clear = false } }, 868)
+	T.eq(pick, nil, "Invoker: no pathed walk from past the reach")
+	T.eq(why, "stay", "he holds his spot")
+	pick = R.GlyphLaneFallback(-918, 0, { { x = -1853, y = 0, kind = "lane", clear = true } }, 868)
+	T.ok(pick ~= nil and pick.clear, "a clear walk that stays past the reach still goes")
+	-- Inside the reach a pathed walk is still the way out (the test game on 63eb5ea, Wyvern at 384).
+	pick = R.GlyphLaneFallback(-381, 47, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868)
+	T.ok(pick ~= nil and pick.clear == false, "inside: the pathed lane walk")
+	T.ok(R.GlyphPathedOk(807, 868), "inside the reach: a path is allowed")
+	T.ok(not R.GlyphPathedOk(918, 868), "past the reach: hold the spot")
+	T.ok(R.GlyphPathedOk(918, nil), "no reach known: allowed")
+end)
+
+-- A run of pathed picks as Usage.LeaveGlyphedTower keeps it (GlyphLeave.NoteGoal keeps the first track while the picks
+-- stay pathed): the dists of consecutive hold thinks; returns the think index of the first fall and its why.
+local function replayPath(R, chordMin, dists)
+	local track = { chordMin = chordMin }
+	for i, dist in ipairs(dists) do
+		local why = R.GlyphPathFell(track, dist)
+		if why ~= nil then
+			return i, why
+		end
+	end
+	return nil, nil
+end
+
+T.test("glyph leave: a pathed walk that leads back toward the tower is dropped (#297 item 30, game 322)", function()
+	local R = rules()
+	-- Invoker at the Dire top T2 (reach 868): lane-path picked at 815, its straight line never nearer than about 809
+	-- (the dip to 784 was not excused as the line's own); the latching dip re-picked the same path (the track stays),
+	-- then 748, 700, 682, dead at 658.
+	local at, why = replayPath(R, 809, { 815, 800, 784, 770, 748, 700, 682, 658 })
+	T.eq(at, 5, "Invoker: dropped at 748, not at 658")
+	T.eq(why, "deep", "deeper than the straight line goes")
+	-- Had the re-pick at 784 started a new track (its line's closest point 784), 748 would still pass.
+	T.eq(R.GlyphPathFell({ chordMin = 784 }, 748), nil, "why the run keeps its first track")
+	-- Made-up numbers: a path that took the bot out from 562 to 754, then back toward the tower.
+	at, why = replayPath(R, 552, { 562, 600, 700, 754, 730, 700, 658 })
+	T.eq(at, 6, "dropped at 700, 54 under the peak")
+	T.eq(why, "turn", "rose, then fell back")
+	-- A lane line that dips on purpose (the closest point 500 of 815) and then rises is a good walk.
+	T.eq(replayPath(R, 500, { 815, 760, 650, 520, 505, 560, 700, 900 }), nil, "the chord's own dip: kept")
+	-- A step back of 5 is no rise: the descent that follows is still the line's.
+	T.eq(replayPath(R, 500, { 815, 820, 760, 700 }), nil, "jitter on the way down: kept")
+	T.eq(replayPath(R, nil, { 815, 900, 870, 849 }), 4, "no line known: a fall of 51 from the peak")
+	T.eq(R.GlyphPathFell(nil, 700), nil, "no track")
+	T.eq(R.GlyphPathFell({ chordMin = 809 }, nil), nil, "no dist")
+end)
+
+T.test("glyph leave: a released retreat names its fall (#297 item 28, game 258 t=1076)", function()
+	local R = rules()
+	-- Primal Beast: released=yes, still finishing the latching dip (rose=false), fall 36 then 97.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "released", 36), "released", "not a turn: the retreat had him")
+	T.eq(R.GlyphRefallUpdate("turn", "released", false), "released", "a turn that became the retreat's walk")
+	T.eq(R.GlyphRefallWhy("disabled", 0.03, false, "released", 36), "disabled", "a stun return still comes first")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 36), "turn", "the hold's own walk: still a turn")
+end)
+
+T.test("glyph walk-out: a tower dive at its tower and Io's Tether have the bot (games 278 and 298, #297)", function()
+	local R = rules()
+	-- Game 278 t=1595: Sniper `tower-dive act=go why=tank target=puck tower=badguys_tower2_mid` (19 HP) while his
+	-- walk-out held at that tower (934, reach 868). Puck died at t=1597.
+	T.eq(R.GlyphWalkoutYield("badguys_tower2_mid", "badguys_tower2_mid", false), "dive", "the dive at the same tower")
+	T.eq(R.GlyphWalkoutYield("badguys_tower1_mid", "badguys_tower2_mid", false), nil, "a dive at another tower")
+	T.eq(R.GlyphWalkoutYield(nil, "badguys_tower2_mid", false), nil, "no dive: the walk-out goes on")
+	T.eq(R.GlyphWalkoutYield("badguys_tower2_mid", nil, false), nil, "a hold with no tower name")
+	-- Game 298 t=823: Io `tether-up why=save ally=invoker dist=1313` (past latch_distance 700: the pull) while his
+	-- walk-out held at the Dire mid T1 (929, reach 868); the pull took him to 166.
+	T.eq(R.GlyphWalkoutYield(nil, "badguys_tower1_mid", true), "tether", "Io's Tether is up")
+	T.eq(R.GlyphWalkoutYield("badguys_tower1_mid", "badguys_tower1_mid", true), "dive", "a dive is named first")
+	-- The refall a yield leaves behind is named by it (GlyphLeave.MarkSkip), not by the walk.
+	T.eq(R.GlyphRefallWhy("dive", 0.03, true, "walk", 514), "dive", "game 278: Sniper 934 -> 420 under the dive")
+	T.eq(R.GlyphRefallWhy("tether", 0.03, true, "walk", 763), "tether", "game 298: Io 929 -> 166 under the pull")
+end)
+
+T.test("glyph walk-out: the Tether holds Io only while the ally stays in the reach (game 314 t=2253, #297)", function()
+	local R = rules()
+	local function yield(...)
+		local why, stop = R.GlyphWalkoutYield(...)
+		return tostring(why) .. "/" .. tostring(stop)
+	end
+	-- Game 298 t=823: Invoker at 185 from the Dire mid T1 (reach 868), no walk-out of his own: Io keeps the Tether.
+	T.eq(yield(nil, "badguys_tower1_mid", true, false, 185, 868), "tether/nil", "the ally stays: the yield holds")
+	-- Game 314 t=2253: Invoker `glyph-leave why=zone dist=876 reach=868` at the Dire top T2 while Io yielded at 716.
+	T.eq(yield(nil, "badguys_tower2_top", true, true, 700, 868), "nil/ally-leaves", "the ally walks out of the Glyph")
+	T.eq(yield(nil, "badguys_tower2_top", true, false, 876, 868), "nil/ally-out", "the ally is past the reach")
+	-- The end is latched for that Glyph: Invoker's hold ended why=push at 2256 and he dipped back in (backIn=1).
+	T.eq(yield(nil, "badguys_tower2_top", true, false, 850, 868, "ally-out"), "nil/ally-out", "latched: no flip back")
+	-- Game 314 t=763: Sniper `glyph-wait dist=988 reach=868` at the Dire bot T1, outside the reach: Io walks out too.
+	T.eq(yield(nil, "badguys_tower1_bot", true, false, 988, 868), "nil/ally-out", "game 314 t=763")
+	-- An ally that cannot be read (an escape Tether on a creep): the yield holds, as before.
+	T.eq(yield(nil, "badguys_tower2_top", true, false, nil, 868), "tether/nil", "no ally distance")
+	T.eq(yield(nil, "badguys_tower2_top", true), "tether/nil", "the old three inputs")
+	-- A dive at the tower still comes first, and no Tether means no end reason.
+	T.eq(yield("badguys_tower2_top", "badguys_tower2_top", true, true, 900, 868), "dive/nil", "the dive first")
+	T.eq(yield(nil, "badguys_tower2_top", false, true, 900, 868), "nil/nil", "no Tether")
+end)
+
+T.test("glyph walk-out: an ally walking out of the same Glyph is no damage for the kill (#297)", function()
+	local R = rules()
+	local now = 1595
+	T.ok(R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now), "walking out there")
+	T.ok(not R.GlyphAllyLeaves("badguys_tower1_mid", "badguys_tower2_mid", now - 0.03, nil, now), "another tower")
+	T.ok(not R.GlyphAllyLeaves(nil, "badguys_tower2_mid", now - 0.03, nil, now), "no walk-out")
+	T.ok(not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 1.5, nil, now), "a stale hold")
+	T.ok(
+		not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, now - 0.03, now),
+		"it yields to a dive: it hits"
+	)
+	T.ok(
+		R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, now - 2, now),
+		"a yield 2 s ago: walking out again"
+	)
+	T.ok(
+		not R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now, "out"),
+		"past the reach with its mode acting: it may hit"
+	)
+	T.ok(R.GlyphAllyLeaves("badguys_tower2_mid", "badguys_tower2_mid", now - 0.03, nil, now, "walk"), "still walking")
 end)

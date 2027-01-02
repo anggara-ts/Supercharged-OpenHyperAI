@@ -331,3 +331,166 @@ T.test("deflect walk smoke: a walk that stands still ends on its third stalled s
 	Usage.WalkAfterDeflect()
 	T.eq(countPrinted("tower-deflect-walk-end why=stalled"), 2, "the re-armed walk ends on its first stall")
 end)
+
+-- The Glyph walk-out (Usage.LeaveGlyphedTower) on the same stub lane: the Radiant tower at -2000,3000 is Glyphed, the
+-- Dire bot stands inside its reach 700 on the Dire side (our side, east), and no straight walk is passable. Before
+-- #297 Q52 the walk-out took the lane point by the engine's path (pick=lane-path), which in game 322 led Invoker back
+-- toward the tower. Now every walk-out near a lane goes along it (maintainer 2026-12-29: "go forward or back, never
+-- aside of the lane"): back toward our base, straight, never by the engine's path, and a dip switches to the next
+-- lane point.
+T.test(
+	"glyph walk-out smoke: on our side of the tower the walk-out goes back along the lane, straight (#297 Q52)",
+	function()
+		local botX, botY = -1400, 3000
+		local bot, Usage, tower, orders = walkSetup(botX, botY)
+		local glyphOn = true
+		function tower:HasModifier(name)
+			return glyphOn and name == "modifier_fountain_glyph"
+		end
+		function bot:GetNearbyTowers(_, enemy)
+			return enemy and { tower } or {}
+		end
+		IsLocationPassable = function()
+			return false
+		end
+		local t0 = T.stub.time
+		-- 600 from the tower: the walk-out starts, back along the lane (east); nothing is passable, so the walk is blocked
+		-- but still a straight move (inside the reach the spot is never held).
+		Usage.LeaveGlyphedTower()
+		T.ok(bot._glyphLeaveHold ~= nil, "a walk-out holds")
+		T.eq(countPrinted("glyph-leave why=zone"), 1, "the zone leave line")
+		T.eq(
+			countPrinted("glyph-leave-switch why=lane pick=esc-back-out walk=blocked way=back"),
+			1,
+			"back along the lane"
+		)
+		T.eq(orders[#orders].kind, "direct", "a straight move")
+		T.ok(orders[#orders].x > botX + 300, "east, toward our base")
+		-- 570: a dip of 30. The re-pick leaves out the walk that dipped: the next lane point.
+		T.stub.time = t0 + 0.1
+		bot._loc = Vector(-1430, 3000, 0)
+		Usage.LeaveGlyphedTower()
+		T.eq(countPrinted("glyph-leave-switch why=dip pick=esc-back-far"), 1, "the next lane point")
+		-- 500: still falling.
+		T.stub.time = t0 + 0.2
+		bot._loc = Vector(-1500, 3000, 0)
+		Usage.LeaveGlyphedTower()
+		T.eq(countPrinted("pick=lane-path"), 0, "no lane walk by the engine's path")
+		T.eq(countPrinted("why=path-fell"), 0, "so no path to drop")
+		for _, order in ipairs(orders) do
+			T.eq(order.kind, "direct", "every order straight")
+			T.ok(math.abs(order.y - botY) < 1 and order.x > botX, "every order east along the lane line")
+		end
+		-- The Glyph ends.
+		glyphOn = false
+		T.stub.time = t0 + 8
+		bot._loc = Vector(-900, 3000, 0)
+		Usage.LeaveGlyphedTower()
+		T.eq(countPrinted("glyph-leave-end"), 1, "the end line")
+		T.eq(countPrinted("pathFell="), 0, "no dropped path")
+		T.eq(countPrinted("stayIn=0"), 1, "no hold inside the reach")
+	end
+)
+
+-- #297 Q52 (maintainer 2026-12-29: "go forward or back, never aside of the lane"; "if the bot position is closer
+-- toward enemy fountain, then they can walk out of range towards enemy fountain"): the Dire bot stands 600 past the
+-- Glyphed Radiant tower on the stub's top lane (west of it, toward the Radiant fountain). The older picks walked him
+-- back across the tower by the engine's path; now he walks forward along the lane, straight, and each stall switches
+-- to another lane point, never sideways and never the walk that stalled.
+T.test("glyph walk-out smoke: past the tower the walk-out goes forward along the lane (#297 Q52)", function()
+	local botX, botY = -2600, 3000
+	local bot, Usage, tower, orders = walkSetup(botX, botY)
+	local glyphOn = true
+	function tower:HasModifier(name)
+		return glyphOn and name == "modifier_fountain_glyph"
+	end
+	function bot:GetNearbyTowers(_, enemy)
+		return enemy and { tower } or {}
+	end
+	local t0 = T.stub.time
+	Usage.LeaveGlyphedTower()
+	local hold = bot._glyphLeaveHold
+	T.ok(hold ~= nil, "a walk-out holds")
+	T.eq(countPrinted("glyph-leave why=zone"), 1, "the zone leave line")
+	T.eq(countPrinted("tx=-2000 ty=3000"), 2, "the zone and switch lines name the tower's spot")
+	T.eq(countPrinted("glyph-leave-switch why=lane pick=esc-forward-out walk=clear way=forward"), 1, "forward first")
+	T.eq(hold.fallback, "escape", "kept as an escape walk")
+	local first = orders[#orders]
+	T.eq(first.kind, "direct", "a straight move, no engine path")
+	T.ok(first.x < botX - 300 and math.abs(first.y - botY) < 1, "west along the lane, past the reach")
+	-- Standing still: the first window starts, then a second with no gain is a stall.
+	T.stub.time = t0 + 0.5
+	Usage.LeaveGlyphedTower()
+	T.stub.time = t0 + 1.6
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-far"), 1, "a lane point a little farther")
+	T.ok(orders[#orders].x < first.x and math.abs(orders[#orders].y - botY) < 1, "farther west, still on the lane")
+	T.stub.time = t0 + 2.7
+	Usage.LeaveGlyphedTower()
+	T.stub.time = t0 + 3.8
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step300"), 1, "then the short step")
+	T.eq(countPrinted("same=1"), 0, "never the walk that stalled")
+	T.eq(countPrinted("pick=esc-back"), 0, "never back across the tower")
+	T.eq(countPrinted("pick=stay"), 0, "never a hold inside the reach")
+	for _, order in ipairs(orders) do
+		T.ok(math.abs(order.y - botY) < 1, "every order on the lane line (y=3000), none sideways")
+	end
+	-- The Glyph ends (7 s after the last Glyphed think: GLYPH_STRUCTURE_SECONDS, the stub has no modifier time).
+	glyphOn = false
+	T.stub.time = t0 + 12
+	Usage.LeaveGlyphedTower()
+	T.eq(countPrinted("glyph-leave-end"), 1, "the end line")
+	T.eq(countPrinted("stayIn=0 switches=3 escMissed=0 escOut=no"), 1, "no hold inside, three switches, never out")
+	-- Decision D10: the end line carries the last pick's planned dip and walk (the step300 walk along the lane line).
+	T.eq(countPrinted("escOut=no planDip=0 walk=clear"), 1, "the last pick: no planned dip, a clear walk")
+end)
+
+-- #297 item 30 (game 369 t=1920: Kunkka about 440 off the lane past the Dire bot T2 took the 200 step from his spot on
+-- the lane, 49 nearer the tower than he stood, and fell 133 toward it). The Dire bot stands 500 off the stub's top
+-- lane, past the Glyphed tower (583 from it). Every escape goal, the short steps too, ends no nearer the tower than
+-- he stands (goalGain= 0 or more), and each switch line names the walks it read (walks=).
+T.test("glyph walk-out smoke: off the lane, a short step never ends nearer the tower (#297 item 30)", function()
+	local bot, Usage, tower = walkSetup(-2300, 3500)
+	function tower:HasModifier(name)
+		return name == "modifier_fountain_glyph"
+	end
+	function bot:GetNearbyTowers(_, enemy)
+		return enemy and { tower } or {}
+	end
+	local t0 = T.stub.time
+	Usage.LeaveGlyphedTower()
+	T.ok(bot._glyphLeaveHold ~= nil, "a walk-out holds")
+	-- Standing still: each second with no gain is a stall, and the next lane point is picked.
+	for i = 1, 6 do
+		T.stub.time = t0 + 0.5 + (i - 1) * 1.1
+		Usage.LeaveGlyphedTower()
+	end
+	-- 500 off the lane both steps land on the first lane point whose walk dips 25 or less: one walk, step300.
+	T.eq(countPrinted("glyph-leave-switch why=stalled pick=esc-forward-step300"), 1, "the short step is reached")
+	T.eq(countPrinted("pick=esc-forward-step200"), 0, "no second name for the same lane point")
+	local switches, worst, goals = 0, nil, {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "glyph-leave-switch", 1, true) then
+			switches = switches + 1
+			local gain = tonumber(string.match(line, "goalGain=(%-?%d+)"))
+			T.ok(gain ~= nil, "goalGain= printed")
+			T.ok(string.find(line, "walks=forward-", 1, true) ~= nil, "walks= names the walks read")
+			if gain ~= nil and (worst == nil or gain < worst) then
+				worst = gain
+			end
+			if string.find(line, "step=yes", 1, true) then
+				local dip = tonumber(string.match(line, "planDip=(%-?%d+)"))
+				T.ok(dip ~= nil and dip <= 25, "a step's walk dips 25 or less: " .. tostring(dip))
+			end
+			if string.find(line, "cycle=no", 1, true) then
+				local gx, gy = string.match(line, "gx=(%-?%d+) gy=(%-?%d+)")
+				local goal = gx ~= nil and (gx .. "," .. gy) or nil
+				T.ok(goal ~= nil and goals[goal] == nil, "every pick before the cycle is another goal")
+				goals[goal or "-"] = true
+			end
+		end
+	end
+	T.ok(switches >= 3, "out, far, step300")
+	T.ok(worst ~= nil and worst >= 0, "no goal nearer the tower than the bot: " .. tostring(worst))
+end)

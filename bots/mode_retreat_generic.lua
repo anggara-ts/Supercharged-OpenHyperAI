@@ -2630,6 +2630,23 @@ local PUSH_LANE_SUFFIX = {
 function Retreat.MayDive(tower, gate)
 	return Fu.IsValidHero(botTarget) and Retreat.TowerDive.Allows(bot, botTarget, tower, gate) == true
 end
+-- Does this allied bot walk out of this tower's Glyph (#297, its walk-out bot._glyphLeaveHold in
+-- ability_item_usage_generic.lua; LaneTowerRules.GlyphAllyLeaves)? Then its damage is left out of the teamDamage below:
+-- it leaves, it does not hit the target (maintainer, 2026-12-28). A human ally has no walk-out and counts.
+function Retreat.LeavesGlyph(ally, tower)
+	local hold = ally._glyphLeaveHold
+	if hold == nil then
+		return false
+	end
+	return LaneTowerRules.GlyphAllyLeaves(
+		hold.towerName,
+		(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+		hold.liveAt,
+		hold.yieldAt,
+		DotaTime(),
+		hold.lastAct
+	)
+end
 local function TowerHoldCheck()
 	local hold = bot._towerChaseHold
 	if hold == nil then
@@ -3131,7 +3148,7 @@ local function HighGroundChaseRun()
 		targetHealth = botTarget:GetHealth()
 		teamDamage = bot:GetEstimatedDamageToTarget(true, botTarget, 2.0, DAMAGE_TYPE_ALL) or 0
 		for _, ally in pairs(bot:GetNearbyHeroes(1200, false, BOT_MODE_NONE) or {}) do
-			if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+			if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() and not Retreat.LeavesGlyph(ally, t3) then
 				teamDamage = teamDamage + (ally:GetEstimatedDamageToTarget(true, botTarget, 2.0, DAMAGE_TYPE_ALL) or 0)
 			end
 		end
@@ -3245,15 +3262,22 @@ local function TowerChaseRun()
 	local window = Clamp(shotEvery * 2, 1.5, 3.0)
 	local shotDamage = bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL) or 0
 	local teamDamage, targetHealth, backup = 0, 0, 0
+	local glyphOut = 0
 	if hasTarget and not approaching then
 		targetHealth = botTarget:GetHealth()
 		-- The tower-dive gate's backup count (TowerDive.Backup): a kill with enemy backup near is no stay.
 		backup = Retreat.TowerDive.Backup(bot, botTarget, botTarget:GetPlayerID())
 		teamDamage = bot:GetEstimatedDamageToTarget(true, botTarget, window, DAMAGE_TYPE_ALL) or 0
+		-- An ally walking out of this tower's Glyph leaves, so it does not count (Retreat.LeavesGlyph; glyphOut= on the
+		-- line below).
 		for _, ally in pairs(bot:GetNearbyHeroes(1200, false, BOT_MODE_NONE) or {}) do
 			if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
-				teamDamage = teamDamage
-					+ (ally:GetEstimatedDamageToTarget(true, botTarget, window, DAMAGE_TYPE_ALL) or 0)
+				if Retreat.LeavesGlyph(ally, tower) then
+					glyphOut = glyphOut + 1
+				else
+					teamDamage = teamDamage
+						+ (ally:GetEstimatedDamageToTarget(true, botTarget, window, DAMAGE_TYPE_ALL) or 0)
+				end
 			end
 		end
 	end
@@ -3335,7 +3359,7 @@ local function TowerChaseRun()
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s %s why=%s tower=%s target=%s hp=%d shot=%d every=%.2f range=%d dmg=%d targetHp=%d mode=%d enemyDmg=%d enemies=%d hold=%d dist=%d allies=%d hpr=%.2f inside=%.1f inMode=%d backup=%d",
+				"[SHy-RETREAT] t=%.0f %s %s why=%s tower=%s target=%s hp=%d shot=%d every=%.2f range=%d dmg=%d targetHp=%d mode=%d enemyDmg=%d enemies=%d hold=%d dist=%d allies=%d hpr=%.2f inside=%.1f inMode=%d backup=%d glyphOut=%d",
 				DotaTime(),
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				name,
@@ -3360,7 +3384,9 @@ local function TowerChaseRun()
 				insideSince ~= nil and DotaTime() - insideSince.since or -1,
 				insideSince ~= nil and insideSince.mode or -1,
 				-- Enemy heroes near the target or the bot (the tower-dive gate's count; 0 without a target).
-				backup
+				backup,
+				-- Allied bots near walking out of this tower's Glyph, left out of dmg= (#297).
+				glyphOut
 			)
 		)
 	end
@@ -3485,7 +3511,12 @@ function Retreat.ShouldRun()
 		then
 			local teamDamage = bot:GetEstimatedDamageToTarget(true, botTarget, 3.0, DAMAGE_TYPE_ALL) or 0
 			for _, ally in pairs(bot:GetNearbyHeroes(1200, false, BOT_MODE_NONE) or {}) do
-				if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+				if
+					Fu.IsValidHero(ally)
+					and ally ~= bot
+					and not ally:IsIllusion()
+					and not Retreat.LeavesGlyph(ally, diveTower)
+				then
 					teamDamage = teamDamage
 						+ (ally:GetEstimatedDamageToTarget(true, botTarget, 3.0, DAMAGE_TYPE_ALL) or 0)
 				end
