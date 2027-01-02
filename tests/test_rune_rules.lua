@@ -881,6 +881,30 @@ T.test("rune rules: no pick-up order where it never worked; let go at once (game
 	T.ok(R.RELEASE_STEP_DESIRE < 0.90, "the step stays under Valve's item mode (0.90)")
 end)
 
+T.test("rune rules: a river pick-up order's samples (game 310 Invoker: idle at 179, never walked)", function()
+	local R = load()
+	-- Game 310 t=124.8: never read the pick-up action, stood at 179.
+	local lost = {}
+	T.eq(R.PickupSample(lost, 0.03, "idle", 181), false, "a tick after the order: too early to call it left")
+	T.eq(lost.leftAt, nil, "not left yet")
+	T.eq(R.PickupSample(lost, 0.3, "idle", 179), true, "the first sample off the pick-up action is the snapshot")
+	T.eq(R.PickupSample(lost, 1.2, "idle", 179), false, "only once")
+	T.eq(lost.sawPickup, nil, "order=never")
+	T.eq(lost.leftAct, "idle", "left=idle")
+	T.near(lost.leftAt, 0.3, 0.001, "left at 0.3s")
+	T.eq(lost.minDist, 179, "minDist=179")
+	-- Game 314 t=240.4 Bloodseeker: read pickup from 187, walked in to 143, then idle once the rune was his.
+	local worked = {}
+	T.eq(R.PickupSample(worked, 0.1, "pickup", 187), false, "pick-up action: no snapshot")
+	T.eq(R.PickupSample(worked, 0.4, "idle", 143), true, "then idle: the snapshot")
+	T.eq(worked.sawPickup, true, "order=seen")
+	T.eq(worked.minDist, 143, "minDist=143")
+	T.eq(worked.leftAct, "idle", "left=idle")
+	-- No distance: the closest stays as it was.
+	T.eq(R.PickupSample(worked, 0.5, "idle", nil), false, "nil distance is fine")
+	T.eq(worked.minDist, 143, "minDist kept")
+end)
+
 T.test(
 	"passing grab (game 091): a closer ally walking to the rune keeps it, a much closer bot takes a claim over",
 	function()

@@ -194,6 +194,33 @@ end
 function RuneRules.RiverOrderWorks(id, runeType, topId, waterType)
 	return id == topId and waterType ~= nil and runeType == waterType
 end
+-- Watch a running river pick-up order (#32, game 310 t=124.8): Invoker ordered the top water rune from 179 away, his
+-- action read idle at once and he stood still (`moved=0`) for the 1.5s, so `worked=no`; game 063 Lina, the same from
+-- 186. In the other 100 or so top-spot water tries (games 063-435) the bots that worked stood within 152 of the rune
+-- or read `act=pickup` and walked in to 140-150 (one exception: game 212 Sniper, 177, worked while standing). What
+-- dropped the two orders is not in those logs, so each sample of a running order goes in here:
+-- track = { minDist, sawPickup, leftAt, leftAct } (leftAt / leftAct: the first sample that did not read the pick-up
+-- action, seconds after the order); since: seconds after the order; act: the action tag ("pickup", "idle", "move",
+-- "attack", "ability", "a<N>"); dist: bot to the rune spot. Returns true on the sample that first reads something
+-- other than "pickup" (the caller takes a snapshot of the bot there). The first
+-- PICKUP_SAMPLE_AFTER seconds don't count as a left order: an order shows on the hero about two ticks after it is given
+-- (docs/TICK_AND_PERFORMANCE.md, "After our functions return").
+RuneRules.PICKUP_SAMPLE_AFTER = 0.1
+function RuneRules.PickupSample(track, since, act, dist)
+	if dist ~= nil and (track.minDist == nil or dist < track.minDist) then
+		track.minDist = dist
+	end
+	if act == "pickup" then
+		track.sawPickup = true
+		return false
+	end
+	if track.leftAt ~= nil or since < RuneRules.PICKUP_SAMPLE_AFTER then
+		return false
+	end
+	track.leftAt = since
+	track.leftAct = act
+	return true
+end
 -- The no-order release (`river-release why=no-order`) lasts YIELD_FOR seconds once on the spot. Every take after a
 -- release on the spot came within 0.4s.
 RuneRules.YIELD_FOR = 1

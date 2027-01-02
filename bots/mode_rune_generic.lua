@@ -1143,9 +1143,48 @@ function RuneMode.RiverPickupTry(id, spawn)
 		itemMode = false,
 		others = false,
 		spawn = spawn,
+		-- RuneMode.RiverPickupSample: what happened to the order (RuneRules.PickupSample).
+		dist0 = GetUnitToLocationDistance(bot, spot),
+		track = {},
 	}
 	bot:Action_PickUpRune(id)
 	return true
+end
+-- One sample of a running pick-up order (RuneRules.PickupSample), from GetDesire (RiverPickupCheck) and Think, so a
+-- short pick-up action is seen too. On the first sample off the pick-up action it keeps what the bot was doing then
+-- (queued orders, using / casting / channelling, the active ability, the last cast ordered); the result line prints it.
+function RuneMode.RiverPickupSample()
+	local pickup = bot._riverPickup
+	if pickup == nil or pickup.track == nil then
+		return
+	end
+	local now = DotaTime()
+	local first = RuneRules.PickupSample(
+		pickup.track,
+		now - pickup.at,
+		ActTag(bot:GetCurrentActionType()),
+		GetUnitToLocationDistance(bot, GetRuneSpawnLocation(pickup.id))
+	)
+	if not first then
+		return
+	end
+	local active = bot:GetCurrentActiveAbility()
+	local lastCast = "-"
+	if bot._lastCastAbility ~= nil and bot._lastCastAt ~= nil then
+		local okName, lastName = pcall(function()
+			return bot._lastCastAbility:GetName()
+		end)
+		lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - bot._lastCastAt)
+	end
+	pickup.track.snapshot = string.format(
+		"queued=%d using=%s casting=%s channel=%s active=%s last=%s",
+		bot:NumQueuedActions(),
+		tostring(bot:IsUsingAbility()),
+		tostring(bot:IsCastingAbility()),
+		tostring(bot:IsChanneling()),
+		active ~= nil and not active:IsNull() and active:GetName() or "-",
+		lastCast
+	)
 end
 -- Has this bot let go of the rune at spot `id` of the spawn at `spawn` (RuneMode.RiverReleaseDesire)? The water
 -- stay doesn't hold it there again for that spawn.
@@ -1261,10 +1300,12 @@ function RuneMode.RiverPickupCheck()
 	if not pickup.others and OtherHeroAtSpot(GetRuneSpawnLocation(pickup.id)) then
 		pickup.others = true
 	end
+	RuneMode.RiverPickupSample()
 	if DotaTime() < pickup.at + 1.5 then
 		return
 	end
 	bot._riverPickup = nil
+	local track = pickup.track or {}
 	local gone = RawGetRuneStatus(pickup.id) ~= RUNE_STATUS_AVAILABLE
 	local worked = not gone and "no" or (pickup.itemMode or pickup.others) and "unsure" or "yes"
 	if worked == "no" then
@@ -1274,7 +1315,8 @@ function RuneMode.RiverPickupCheck()
 	pcall(
 		print,
 		string.format(
-			"[SHy-RUNE] t=%.1f %s river-pickup-try id=%d worked=%s type=%s gold+=%d mode=%s itemMode=%s others=%s now=%s stop=%s",
+			"[SHy-RUNE] t=%.1f %s river-pickup-try id=%d worked=%s type=%s gold+=%d mode=%s itemMode=%s others=%s now=%s stop=%s"
+				.. " dist0=%d minDist=%d order=%s left=%s %s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			pickup.id,
@@ -1285,7 +1327,15 @@ function RuneMode.RiverPickupCheck()
 			tostring(pickup.itemMode),
 			tostring(pickup.others),
 			ModeTag(bot:GetActiveMode()),
-			worked == "no" and "yes" or "no"
+			worked == "no" and "yes" or "no",
+			-- What became of the order (RuneMode.RiverPickupSample): the distance at the order and the closest after it,
+			-- order=seen when a sample read the pick-up action (never: refused or replaced before the first sample), left=
+			-- the first action off it and when, then the bot's state at that sample.
+			pickup.dist0 or -1,
+			track.minDist or -1,
+			track.sawPickup and "seen" or "never",
+			track.leftAct ~= nil and string.format("%s@%.1f", track.leftAct, track.leftAt) or "-",
+			track.snapshot or "queued=- using=- casting=- channel=- active=- last=-"
 		)
 	)
 	-- After a failed order on the spot: let go for Valve's item mode (RuneMode.RiverReleaseDesire).
@@ -2418,6 +2468,9 @@ end
 local nextPreHoldMoveTime = -math.huge
 function Think()
 	bot._runeDo = "fall"
+	if bot._riverPickup ~= nil then
+		pcall(RuneMode.RiverPickupSample)
+	end
 	-- A release stepping back onto its river spot (RuneMode.RiverReleaseDesire).
 	local release = bot._riverRelease
 	if release ~= nil and release.step then
