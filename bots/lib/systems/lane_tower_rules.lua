@@ -1307,12 +1307,22 @@ end
 -- the bot's move speed from the first pick's dist could reach the edge: secs < (reach - fromDist) / speed), or no.
 -- Games 369-395: 44 escOut=no lines, 31 of them deaths (all to 2 or more heroes but two tower dives that started the
 -- walk-out below 20% HP) and 7 holds that ended within 0.5 s.
+-- A hold that ended under GLYPH_ESC_MIN_SECS after the first pick is short too, whatever the distance: the walk formula
+-- assumes full speed from the pick's think, but the turn and the first move order take part of that time. Game 436
+-- t=2187 (#297 item 69): Puck's straight step at 789 of 868, 335 move speed, the Glyph ended 0.3 s later; he had gained
+-- 52 (789, 799, 841: walk=clear, refall=0), while the formula gave him 0.24 s, so it printed no. Games 420-441: every
+-- other escOut=no end held 1.0 s or more, its first pick in the hold's first second, so none of them turns short.
+-- Tuning value, unverified in game data.
+LaneTowerRules.GLYPH_ESC_MIN_SECS = 0.5
 function LaneTowerRules.GlyphEscOut(why, farthest, reach, secs, fromDist, speed)
 	if type(farthest) == "number" and type(reach) == "number" and farthest > reach then
 		return "yes"
 	end
 	if why == "death" then
 		return "dead"
+	end
+	if type(secs) == "number" and secs < LaneTowerRules.GLYPH_ESC_MIN_SECS then
+		return "short"
 	end
 	if
 		type(secs) == "number"

@@ -215,7 +215,19 @@ T.test("glyph escape: escOut names why a walk-out did not get out (#297 item 33)
 	-- Game 395 t=2473: Viper had 2.3 s for 111.
 	T.eq(R.GlyphEscOut("glyph-ended", 843, 868, 2.3, 757, 300), "no", "time enough: a real miss")
 	T.eq(R.GlyphEscOut("push", 843, 868, nil, 757, 300), "no", "no first-pick time: no")
-	T.eq(R.GlyphEscOut("push", 843, 868, 0.1, 757, 0), "no", "no speed: no")
+	T.eq(R.GlyphEscOut("push", 843, 868, 1.5, 757, 0), "no", "no speed: no")
+end)
+
+T.test("glyph escape: a hold under half a second after the first pick is short (#297 item 69)", function()
+	local R = rules()
+	-- Game 436 t=2187: Puck's straight step at 789 of 868, 335 move speed, the Glyph ended 0.3 s later at 841. The
+	-- walk formula alone gives 79 / 335 = 0.24 s, under the 0.3 he had: it printed no.
+	T.eq(R.GlyphEscOut("glyph-ended", 841, 868, 0.3, 789, 335), "short", "the turn and the first order")
+	T.eq(R.GlyphEscOut("push", 841, 868, 0.3, 789, nil), "short", "no speed read: still short")
+	T.eq(R.GlyphEscOut("death", 841, 868, 0.3, 789, nil), "dead", "a death stays dead")
+	-- Game 422 t=1921: KotL held 1.0 s from 560 and gained 128: past the bound, the formula decides.
+	T.eq(R.GlyphEscOut("glyph-ended", 688, 868, 1.0, 560, 330), "no", "a second is long enough to judge")
+	T.eq(R.GlyphEscOut("glyph-ended", 841, 868, R.GLYPH_ESC_MIN_SECS, 840, 335), "no", "the bound itself is no")
 end)
 
 T.test("tower hold: the retreat's hold counts while its timer runs (decision D5)", function()

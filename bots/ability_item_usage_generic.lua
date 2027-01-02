@@ -15749,8 +15749,11 @@ function GlyphLeave.OverrideWhy(towerName, tower, reach)
 	end
 	return why, stop
 end
--- [SHy-GLYPH] walkout-yield-stop why=tether stop=ally-leaves|ally-out tower= dist= reach= allyDist= hp= mode= with=
--- held=yes|no: Io's Tether no longer holds the walk-out at this Glyph (GlyphLeave.OverrideWhy). Once per Glyph and ally
+-- [SHy-GLYPH] walkout-yield-stop why=tether stop=ally-leaves|ally-out tower= dist= reach= allyAt= hp= mode= with=
+-- held=yes|no: Io's Tether no longer holds the walk-out at this Glyph (GlyphLeave.OverrideWhy). allyAt= the tethered
+-- ally's distance to the tower (-1: not read). It is not named allyDist= like walkout-yield's: a verify pattern for
+-- `walkout-yield why=tether` also matches this line (game 439 t=1324: the stop's allyDist=1216, an ally walking out
+-- past the reach, failed the yield's allyDist<=reach check; #297 item 55). Once per Glyph and ally
 -- (the latch), so at most one line per Glyph. It starts the same 10 s watch as a yield (GlyphLeave.YieldResult), named
 -- why=tether-stop: walkout-yield-result says whether Io (died=) and the ally (withDied=) lived after walking out.
 function GlyphLeave.TetherStopLog(stop, towerName, dist, reach, allyDist, ally)
@@ -15769,7 +15772,7 @@ function GlyphLeave.TetherStopLog(stop, towerName, dist, reach, allyDist, ally)
 	pcall(
 		print,
 		string.format(
-			"[SHy-GLYPH] t=%.0f %s walkout-yield-stop why=tether stop=%s tower=%s dist=%d reach=%d allyDist=%d hp=%.2f mode=%s with=%s held=%s",
+			"[SHy-GLYPH] t=%.0f %s walkout-yield-stop why=tether stop=%s tower=%s dist=%d reach=%d allyAt=%d hp=%.2f mode=%s with=%s held=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			stop,
