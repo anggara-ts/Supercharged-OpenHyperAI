@@ -15,6 +15,11 @@ local Rules = {}
 -- maintainer's 3000, Q48). A lane creep walks about 325 a second, so a real front is never this far from every creep
 -- of a wave that is near the bot.
 Rules.PIN_DIST = 3000
+-- A pin that has started holds until the gap is under this (hysteresis; maintainer, 2027-01-02, goodnight question 2 on
+-- #663: "apply the default answers"); a new pin still needs more than PIN_DIST. Games 325-395: 18 pin ends were on the
+-- gap, 13 of them at 2400-3000 (game 383 t=803: Ursa's pin ended on gap=2968, and t=809 printed `prep-drop why=behind
+-- behind=3015 pinned=0`), and 11 of the 18 had such a drop within 10 s after.
+Rules.HOLD_DIST = 2400
 -- Our creeps near the bot are the laning mode's list (GetNearbyLaneCreeps(1200, false)): with the bot within this of
 -- the engine's front every creep of that list is within PIN_DIST of it, so the creeps need no look (the normal case).
 Rules.SCAN_RADIUS = 1200
@@ -27,16 +32,17 @@ local function dist(a, b)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
--- True when the bot is close enough to the engine's front that no creep near it can be PIN_DIST away.
-function Rules.Near(botToFront)
-	return (botToFront or 0) + Rules.SCAN_RADIUS <= Rules.PIN_DIST
+-- True when the bot is close enough to the engine's front that no creep near it can be limit away (limit: GapLimit,
+-- nil: PIN_DIST). A started pin (HOLD_DIST) takes the shortcut only within 1200, so its gap is read out to 2400.
+function Rules.Near(botToFront, limit)
+	return (botToFront or 0) + Rules.SCAN_RADIUS <= (limit or Rules.PIN_DIST)
 end
 
 -- front: the engine's front { x, y }; creeps: { { x, y } } our lane creeps near the bot (alive); fountain: our fountain
--- { x, y }. Returns the index of the front-most creep (farthest from our fountain) when the front is pinned (more than
--- PIN_DIST from every creep), else nil; and the smallest creep-to-front distance (nil with no creep). No creep: not
--- pinned (nothing to tell it by).
-function Rules.Pinned(front, creeps, fountain)
+-- { x, y }; limit: GapLimit (nil: PIN_DIST). Returns the index of the front-most creep (farthest from our fountain)
+-- when the front is pinned (more than limit from every creep), else nil; and the smallest creep-to-front distance (nil
+-- with no creep). No creep: not pinned (nothing to tell it by).
+function Rules.Pinned(front, creeps, fountain, limit)
 	local gap, best, bestDist = nil, nil, -1
 	for index, creep in ipairs(creeps or {}) do
 		local d = dist(creep, front)
@@ -48,7 +54,7 @@ function Rules.Pinned(front, creeps, fountain)
 			best, bestDist = index, out
 		end
 	end
-	if gap == nil or gap <= Rules.PIN_DIST then
+	if gap == nil or gap <= (limit or Rules.PIN_DIST) then
 		return nil, gap
 	end
 	return best, gap
@@ -74,7 +80,7 @@ end
 Rules.EnemyGrace = 3
 
 -- Whether this think holds a pin. why: nil when the front-most creep is a pin candidate (the bot is far from the
--- engine's front, our creeps near, the gap over PIN_DIST and the creep on the lane path), else what failed: "near",
+-- engine's front, our creeps near, the gap over GapLimit and the creep on the lane path), else what failed: "near",
 -- "creeps", "gap" or "lane". state: the pin's state (Track) or nil; enemyCount: their live lane creeps near the bot
 -- (counted for a candidate only). Returns pinned, the reason it is not ("enemy" or the why given), and grace: seconds
 -- since the last think that counted an enemy creep (nil with no pin state).
@@ -110,11 +116,22 @@ Rules.HOLD_LOG = 15
 -- is read only on thinks with no last-hit or deny order, so a run of last hits must not restart it.
 Rules.STALE = 6
 
+-- Whether state (Track's) is a pin still running at now: seen within STALE s. An older one is over, and Track starts a
+-- new pin from it.
+function Rules.Started(state, now)
+	return state ~= nil and now - state.seenAt <= Rules.STALE
+end
+
+-- The gap a pin needs on this think: HOLD_DIST for a started pin, PIN_DIST for a new one (a stale state is no pin).
+function Rules.GapLimit(state, now)
+	return Rules.Started(state, now) and Rules.HOLD_DIST or Rules.PIN_DIST
+end
+
 -- state: { since, seenAt, logAt, enemyAt } or nil; pinned: this think's answer; now: game seconds; enemySeen: this
 -- think counted an enemy lane creep (a start always has one: Holds). enemyAt: the last think that did (EnemyGrace).
 -- Returns the log act or nil, and the new state.
 function Rules.Track(state, pinned, now, enemySeen)
-	if state ~= nil and now - state.seenAt > Rules.STALE then
+	if not Rules.Started(state, now) then
 		state = nil
 	end
 	if pinned then

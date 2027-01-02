@@ -8,19 +8,22 @@
 -- lane_pull, lane_pushed) still read the engine's.
 -- Cost: one answer per bot and frame (GameTime()), from the creep list the laning mode already holds
 -- (GetNearbyLaneCreeps(1200, false)); no unit scan of its own. With the bot within 1800 of the engine's front (the
--- normal case) it is one GetLaneFrontLocation and one distance; else Fu.IsValid, IsAlive and GetLocation per creep of
--- that list, and while pinned one GetAmountAlongLane (and for the wait spot a few GetLocationAlongLane steps and the
--- enemy front).
+-- normal case; within 1200 while a pin runs) it is one GetLaneFrontLocation and one distance; else Fu.IsValid, IsAlive
+-- and GetLocation per creep of that list, and while pinned one GetAmountAlongLane (and for the wait spot a few
+-- GetLocationAlongLane steps and the enemy front).
 -- [SHy-LANE] t= <hero> front-pinned act=start|hold|end lane= engine=x,y creep=x,y gap= botDist= creeps= enemy= laneDist=
---   secs= why= grace=   start once per pin (a gap of 6 s with no front read starts a new one), hold every 15 s while
---   it holds, end once; gap: the engine's front to the nearest of our creeps, rounded up (a pin needs more than
---   PIN_DIST, so a start line never shows gap=3000; game 383's two were about 3000.7, floored), botDist: the bot to the
---   creep front, creeps: our lane creeps near the bot, enemy: their live lane creeps near the bot (a start needs 1 or
---   more: maintainer, 2026-12-29; a started pin holds EnemyGrace s with 0, decision D7; -1 where they were not
---   counted), laneDist: the creep front's distance from the lane path, secs: since the pin started, why: on an end line
---   what ended it (enemy: no enemy creep for more than EnemyGrace s; gap: the engine's front within PIN_DIST of a creep;
+--   secs= why= grace= start= hold=   start once per pin (a gap of 6 s with no front read starts a new one), hold
+--   every 15 s while it holds, end once; gap: the engine's front to the nearest of our creeps, rounded up (a pin needs
+--   more than PIN_DIST, so a start line never shows gap=3000; game 383's two were about 3000.7, floored; a started pin
+--   holds while it is over HOLD_DIST, so a why=gap end shows 2400 or less), botDist: the bot to the creep front,
+--   creeps: our lane creeps near the bot, enemy: their live lane creeps near the bot (a start needs 1 or more:
+--   maintainer, 2026-12-29; a started pin holds EnemyGrace s with 0, decision D7; -1 where they were not counted),
+--   laneDist: the creep front's distance from the lane path, secs: since the pin started, why: on an end line what
+--   ended it (enemy: no enemy creep for more than EnemyGrace s; gap: the engine's front within HOLD_DIST of a creep;
 --   creeps: none of ours near; lane: the front creep off the lane path; near: the bot near the engine's front), "-" on
---   start and hold, grace: seconds since the last think that counted an enemy creep (-1: no pin state)
+--   start and hold, grace: seconds since the last think that counted an enemy creep (-1: no pin state), start: the gap
+--   a new pin needs (PIN_DIST), hold: the gap a started pin holds over (HOLD_DIST; maintainer, 2027-01-02, goodnight
+--   question 2 on #663)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_front_rules")
 local BurstRules = require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
@@ -35,7 +38,7 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s front-pinned act=%s lane=%d engine=%d,%d creep=%d,%d gap=%d botDist=%d creeps=%d enemy=%d laneDist=%d secs=%.1f why=%s grace=%.1f",
+			"[SHy-LANE] t=%.0f %s front-pinned act=%s lane=%d engine=%d,%d creep=%d,%d gap=%d botDist=%d creeps=%d enemy=%d laneDist=%d secs=%.1f why=%s grace=%.1f start=%d hold=%d",
 			DotaTime(),
 			shortName(bot),
 			act,
@@ -51,7 +54,9 @@ local function logPin(bot, act, state, lane, engine, creepLoc, gap, creeps, enem
 			laneDist ~= nil and math.floor(laneDist) or -1,
 			state ~= nil and now - state.since or 0,
 			why or "-",
-			grace or -1
+			grace or -1,
+			Rules.PIN_DIST,
+			Rules.HOLD_DIST
 		)
 	)
 end
@@ -72,7 +77,10 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 	local engine = GetLaneFrontLocation(GetTeam(), lane, 0)
 	local candidate, gap, laneDist, amount, count, enemyCount = nil, nil, nil, nil, 0, nil
 	local why = "near"
-	if not Rules.Near(GetUnitToLocationDistance(bot, engine)) then
+	local old = bot._laneFrontPin
+	-- A started pin holds over HOLD_DIST, a new one needs PIN_DIST (maintainer, 2027-01-02, question 2 on #663).
+	local limit = Rules.GapLimit(old, now)
+	if not Rules.Near(GetUnitToLocationDistance(bot, engine), limit) then
 		local units, points = {}, {}
 		for _, creep in pairs(creeps) do
 			if Fu.IsValid(creep) and creep:IsAlive() then
@@ -84,7 +92,7 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 		count = #points
 		local fountain = Fu.GetTeamFountain()
 		local index
-		index, gap = Rules.Pinned({ x = engine.x, y = engine.y }, points, { x = fountain.x, y = fountain.y })
+		index, gap = Rules.Pinned({ x = engine.x, y = engine.y }, points, { x = fountain.x, y = fountain.y }, limit)
 		why = gap == nil and "creeps" or "gap"
 		if index ~= nil then
 			local ok, along = pcall(GetAmountAlongLane, lane, units[index])
@@ -98,7 +106,6 @@ local function compute(bot, lane, creeps, enemyCreeps, now)
 			end
 		end
 	end
-	local old = bot._laneFrontPin
 	local pinned, endWhy, grace = Rules.Holds(old, why, enemyCount, now)
 	local pinnedAt = pinned and candidate or nil
 	local act, state = Rules.Track(old, pinned, now, Rules.WavesMet(enemyCount))
