@@ -318,8 +318,9 @@ Raw frames of game 335 (lobby, nine bots, 60 minutes; a frame with more than 13.
   engine's "Script function ... took" warnings name `GetDesire`, `ItemUsageThink` and the mode thinks alike.
 - **It is one longer tick, not the level and not the fall.** One tick in about 4.5 s is 4 to 10 ms longer. In the
   capture the worst frame of such a second is 2 ms longer than in other seconds early and 4 to 5 ms longer late (45
-  to 47 against 41 to 42 ms). On the mean the long step is about 0.06 ms a tick (0.04 per team). All the ticks in
-  which a collection frees memory cost more together, 0.14 ms a tick per team ("What a dear tick holds").
+  to 47 against 41 to 42 ms). On the mean the long step is about 0.06 ms a tick in these games (the leak games
+  below read 0.04 per team). All the ticks in which a collection frees memory cost more together, 0.14 ms a tick per
+  team ("What a dear tick holds").
 - **The memory**: 8.5 to 9.8 MB per team when the scripts load. A minute later it is 28 to 29 MB in the lobby game,
   30 s before the horn with no creep on the map (20 to 36 MB at the same age in the headless games). So most of it
   is our own tables. During a game the readings swing between about 20 and 55 MB (the highest about twice the
@@ -328,7 +329,7 @@ Raw frames of game 335 (lobby, nine bots, 60 minutes; a frame with more than 13.
 - **Why the collector's work does not grow on the mean**: with that pacing the work per second follows how much we
   allocate, not how large the heap is. The timed calls of a bot end 0.3 to 0.6 MB a second higher than they started
   (`kb/s=` of `[SHy-PERFSUM]`; 0.6 in game 244), 2.5 to 2.6 MB a second for a team, and 0.1 MB a second more
-  appears between our calls (games 403, 407 and 414 to 419, to minute 48).
+  appears between our calls (games 403, 407, 414, 415 and 417 to 419, to minute 48).
 - **It cannot be switched off for a game** (maintainer's question, 2027-01-02). At that rate a team would pile up
   about 8 GB in 50 minutes. Switching it off for a fight and catching up in a calm moment is the script-run
   collector of "The Lua collector's settings" below.
@@ -464,9 +465,10 @@ frame is not measured.
     before them are not in it.
   - What a collection adds grows with the rounds of the tick (0.7, 2.7, 4.8 and 5.6 ms): the collector works in
     step with what a tick allocates, and a desire round allocates.
-  - Most dear collection ticks are not the one long step of a cycle. A team has 575 to 683 collection ticks at 8 ms
-    and more in those 2900 s and 240 to 410 cycles (one in 7 to 12 s): a freeing step that meets desire rounds is
-    dear too.
+  - About half of the dear collection ticks, at least, are not the one long step of a cycle. A team has 575 to 683
+    collection ticks at 8 ms and more in those 2900 s and 298 to 339 cycles (one in 8.6 to 9.7 s; four stock teams
+    of games 403, 407, 415 and 418, counted as runs of seconds in which calls freed memory): a freeing step that
+    meets desire rounds is dear too.
 - **The two teams are dear on different ticks**: correlation 0.03 to 0.08 between their ticks.
 
 ### The Lua collector's settings: tested, none taken
@@ -495,6 +497,8 @@ game; the far end from the tick samples of the whole games). Each cell: the chan
 - **Fewer cycles** means fewer dear ticks and worse worst ones. The one step of a cycle that cannot be split grows
   when a lot has piled up since the last cycle: the dearest collection tick in a hundred is 17.8 to 19.2 ms against
   13.7 to 14.2 ms. A stutter is a long frame, so this is not a gain.
+- The pause does what it says to the cycles: 126 and 134 in 2900 s at pause 400, 298 to 339 on the engine's own
+  settings, 488 and 546 at pause 150 (one team each of games 403, 407, 415 and 418 against the stock team beside it).
 - **More cycles** costs more dear ticks and does not trim the worst: the dearest collection tick in a hundred is
   13.4 to 13.6 ms against 13.8. The long step has a floor that the pacing does not move: what stays alive.
 - No setting makes the ticks more even, and the engine's own 200 / 200 is not worse than any of them on the ticks
