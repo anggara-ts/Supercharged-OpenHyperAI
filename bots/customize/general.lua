@@ -164,7 +164,8 @@ Customize.Push_Frequency = 1
 -- Urgent cases (an enemy hero within 1600 and no target, low HP, recently damaged by a hero or tower) still run
 -- every tick.
 -- Higher values improve FPS a bit but can make bots feel slower/dumber.
--- Valve mode GetDesire() still runs every frame for all modes — that part cannot be sampled away.
+-- GetDesire() of every mode still runs about 3 times a second per bot whatever this is set to (the engine's own
+-- clock, measured 3.2): that part cannot be sampled away.
 Customize.ThinkLess = 1
 
 -- Test only (#111): true hands the outpost mode to Valve's own for the whole game, to see whether it still captures

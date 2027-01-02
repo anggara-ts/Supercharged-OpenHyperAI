@@ -19,7 +19,12 @@ local tTalentTreeList = {
 	{ ["t25"] = { 10, 0 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 0 }, ["t10"] = { 0, 10 } },
 	{ ["t25"] = { 10, 0 }, ["t20"] = { 0, 10 }, ["t15"] = { 0, 10 }, ["t10"] = { 0, 10 } },
 }
-local tAllAbilityBuildList = { { 1, 3, 1, 2, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
+-- 1 Poison Touch, 2 Shallow Grave, 3 Shadow Wave, 6 Nothl Projection. #375 (maintainer, 2026-12-29, Q14): Grave's
+-- second rank at level 8 (it was level 13). Duration 4 / 4.5 / 5 / 5.5 s (scripts/npc/heroes/npc_dota_hero_dazzle.txt,
+-- 2026-12-11): from level 8 the grave TP home (3 s channel) gets a 1.0 s window instead of 0.5 s, and every save on an
+-- ally lasts 0.5 s longer. Valve's own build (the hero file's "Build") takes Grave at 4 / 8 / 9 / 11. Hero levels:
+-- Grave 4 / 8 / 14 / 16, Shadow Wave 2 / 9 / 11 / 13, Poison Touch 1 / 3 / 5 / 7 (level 10 and 15 are talents).
+local tAllAbilityBuildList = { { 1, 3, 1, 2, 1, 6, 1, 2, 3, 3, 6, 3, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 if sRole == "pos_1" then

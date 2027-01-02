@@ -48,10 +48,10 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
-- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A script
-  finds `ability_lamp_use` only during Valve's own visit, close to the watcher (game 118: `lamp=nil` on
-  `native-enter` 600-900 away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200), so a
-  replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
+- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A bot has
+  no `ability_lamp_use` until Valve's mode has lit a watcher once (game 118: `lamp=nil` on `native-enter` 600-900
+  away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200; games 306-314: nil on each
+  bot's first `native-enter`, ok on every later one), so a replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
@@ -148,7 +148,8 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   changes is seen once `Stub.time` moves too (a frame is `1 / 30`).
 - **A performance change is measured in a game** (maintainer, 2026-11-25: "the lua may call fewer API but overall
   CPU usage (API engine vs Lua) should be measured"). Fewer engine calls are not proof. Neither is a timing with the
-  tests' stub (for #251 its interpreted and its compiled run gave opposite answers), and neither are two games, one
+  tests' stub (for #251 its interpreted and its compiled run gave opposite answers; the game runs the interpreter,
+  `docs/TICK_AND_PERFORMANCE.md`, "What a CPU trace shows"), and neither are two games, one
   before and one after: two games of one build differ by 7% to 12% in script time (#153). Put the change behind a
   switch of the A/B harness (`PerfAb.Define` in `bots/dev/perf_ab.lua`; the steps are in
   `docs/MEASURING_PERFORMANCE.md`): it runs the change against the old code on neighbouring frames of one game, and
@@ -160,6 +161,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   - **An experiment does not stay.** Its `PerfAb.Define`, its switch tests and the code path that lost come out
     before the PR merges; a build that still has them is not merged, and `tools/export-bots.js` refuses to make a
     Workshop copy of it.
+- **The order of a tick and where its time goes** are in `docs/TICK_AND_PERFORMANCE.md`: the order the engine calls our
+  functions in (`ItemUsageThink` before the active mode's `Think`), what each gives back, and the performance
+  findings of #543. Read it before moving a rule between a think function and a `GetDesire`.
 - Bot chat stays short (maintainer, 2026-11-23): a line that narrates a decision ("Going for X", "Pushing top",
   "Defend mid", lotus / shrine) goes through `ChatRules.SayDecision` (`bots/lib/systems/chat_rules.lua`), which says
   it only while the team's `!chatty` chat mode is on. There is no `!debug` command (maintainer, 2026-11-24: "we
@@ -212,6 +216,16 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    `vscripts/bots` to the clone; the tool refuses to write through a link, so rename it, e.g. `bots-dev`.)
    Start a Custom Lobby, server **Local Host**, bots set to **Local Dev Script** (Valve
    only offers bot scripts in lobbies, and third-party scripts only load on a Local Host server).
+   - **When the lobby drops Local Dev Script** (since 2027-01-02 the lobby resets both teams' bot scripts to Default
+     Bots: ValveSoftware/Dota2-Gameplay#38854; the console's lobby record shows `bot_radiant: 0` / `bot_dire: 0` and
+     the bots get Valve names instead of `pos1 (Bot)`): launch the client on the map instead, from Steam, with
+     `-applaunch 570 -condebug -console -novid -fill_with_bots +sv_cheats 1 +sv_lan 1 +dota_force_gamemode 1
+     +dota_surrender_on_disconnect 0 +map dota`. The console then shows `Radiant bot scripting using script path
+     ...\vscripts\bots`, but the draft passes with the human alone. The human types `jointeam bad` (or `good`) and
+     `dota_bot_populate` in the console, and our bots join (game 435, 2027-01-02). Limits: the bots join after the
+     draft, so they get random heroes, not the lineup; no lobby bot difficulty (#234); `-netconport` does not open a
+     remote console. This launch writes only `console.log`, which the next launch overwrites and the splitter does
+     not read: copy it to `console.<15-digit id>.log` in the same folder before `after-game.js`.
 2. Launch Dota with `-condebug` so the console is written to `game/dota/console*.log`.
 3. The game prints `[SHy-BUILD]` (exact commit) at the start. After the game, `node tools/after-game.js` splits
    the console (`tools/split-console.js`) and writes the review skeleton (see Reviewing a game).
@@ -227,8 +241,12 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    - What it cannot decide: items that need a human, the lobby bot difficulty or the client FPS stay pending, and no
      strategy decision or open question is settled from a headless game. Write it down for the maintainer (the
      `/goodnight` morning report, the issue card or PR) with the default answer and the evidence.
-   - A headless pass counts like any game pass for an item's verdict. A behaviour change the maintainer decided on
-     still waits for one game the maintainer watched before its PR merges.
+   - A headless pass counts like any game pass for an item's verdict, and a PR whose items all settle from the logs
+     merges on headless passes, a behaviour change the maintainer decided on included (maintainer, 2027-01-02: "if
+     the items can be settled using only logs, then you can merge. unless you need human to spectate"). A watched
+     game is needed only for an item whose effect a log line cannot show; write such an item as "needs the maintainer
+     watching" and say why the log can't settle it. An item that needs a human playing (a ping, an order, a chat
+     command, a human near a spot) still waits for a lobby game.
    - Never while the maintainer plays: a server takes a CPU core from the game. With the client idle in the menu it may
      run (maintainer, 2026-12-27: "allow running dedicated cli when i'm idle"): the tool reads the client's console,
      refuses while it is in a match and stops every server as soon as it starts one (`docs/HEADLESS_GAME.md`). Export first: the servers play Dota's `vscripts/bots`, like a lobby game.
@@ -402,6 +420,10 @@ came with (or a small `docs/` PR).
   command or a human on Dire) and which lineup hero the seat leaves out. Pick the seat that leaves out the
   lineup hero whose pending items matter least. Record every decision the maintainer makes on the issue card or PR it is about (a comment
   that quotes it), so later sessions and agents see it.
+- **Commits and pushes do not wait for a match** (maintainer, 2027-01-02: "you can commit and push even when i'm in a
+  match. why'd you waiting?"). A commit with its hook, a push, a PR, a GitHub comment and a wait for CI go ahead
+  while the maintainer plays. What waits is what takes a CPU core for minutes: a headless server (Testing in a
+  game, item 4) or a render.
 - **Questions come with a default** (maintainer, 2026-12-23: "when need a decision for me, please always give your
   default answer with reasoning. but final verdict is from me"). Every question to the maintainer (in chat, a
   morning report, an issue or PR) states the answer you would pick and why, from the log, the game data or the code.

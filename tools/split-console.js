@@ -643,9 +643,24 @@ async function main() {
 		}
 	}
 
-	const games = [];
+	const index = [];
+	let count = 0;
 	let current = null;
-	// One console at a time: all of them (1.5 GB after 250 games) as one list of lines ran out of memory (2026-12-27).
+	// Write a game and drop its lines as soon as the next one opens (its result is known by then), so memory holds
+	// one game at a time. One console at a time was not enough: every game's lines kept until the end ran out of
+	// memory at 2.9 GB of consoles (game 343, #687); all of them as one list of lines already did at 1.5 GB (2026-12-27).
+	const flush = (g) => {
+		const num = String(g.number).padStart(3, "0");
+		const result = g.ended ? `${g.winner || "unknown"}-win` : "unfinished";
+		const file = `game-${num}_${result}.log`;
+		const summary = `game-${num}_${result}.summary.txt`;
+		fs.writeFileSync(path.join(out, file), g.lines.join("\n") + "\n", "utf8");
+		fs.writeFileSync(path.join(out, summary), summarize(g), "utf8");
+		index.push(
+			`${file}\tlines=${g.lines.length}\tmatch=${g.matchId || "?"}\tversion=${g.version || "?"}\tradiant=${g.radiant || "?"}\tdire=${g.dire || "?"}\tsummary=${summary}`
+		);
+		g.lines = null;
+	};
 	for (const log of logs) {
 		const id = path.basename(log).match(/^console\.(\d+)\.log$/)[1];
 		for (const line of fs.readFileSync(log, "utf8").split(/\r?\n/)) {
@@ -655,8 +670,11 @@ async function main() {
 				const rank = PHASE_RANK[phase];
 				const wentBack = current !== null && current.rank[team] !== undefined && rank < current.rank[team];
 				if (phase !== "end" && (current === null || current.ended || wentBack)) {
-					current = newGame(games.length + 1);
-					games.push(current);
+					if (current !== null) {
+						flush(current);
+					}
+					count += 1;
+					current = newGame(count);
 				}
 				if (current !== null) {
 					current.rank[team] = Math.max(current.rank[team] ?? rank, rank);
@@ -690,20 +708,11 @@ async function main() {
 		}
 	}
 
-	const index = [];
-	for (const g of games) {
-		const num = String(g.number).padStart(3, "0");
-		const result = g.ended ? `${g.winner || "unknown"}-win` : "unfinished";
-		const file = `game-${num}_${result}.log`;
-		const summary = `game-${num}_${result}.summary.txt`;
-		fs.writeFileSync(path.join(out, file), g.lines.join("\n") + "\n", "utf8");
-		fs.writeFileSync(path.join(out, summary), summarize(g), "utf8");
-		index.push(
-			`${file}\tlines=${g.lines.length}\tmatch=${g.matchId || "?"}\tversion=${g.version || "?"}\tradiant=${g.radiant || "?"}\tdire=${g.dire || "?"}\tsummary=${summary}`
-		);
+	if (current !== null) {
+		flush(current);
 	}
 	fs.writeFileSync(path.join(out, "index.txt"), index.join("\n") + "\n", "utf8");
-	console.log(`${games.length} game(s) written to ${out}`);
+	console.log(`${count} game(s) written to ${out}`);
 	for (const row of index) {
 		console.log("  " + row);
 	}
