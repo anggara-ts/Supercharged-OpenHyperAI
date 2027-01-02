@@ -644,12 +644,16 @@ local function installTeamInfo(Fu)
 					threat = threat + 1
 					-- A creep an enemy hero controls counts twice, like an ancient (#14): it reads IsDominated(); no unit
 					-- has modifier_dominated (docs/BOT_API_RUNTIME.md), so Helm and Enchant creeps counted once before.
+					-- The detail entry of a creep that counts twice ends in ":x2".
 					if
 						unit:IsAncientCreep()
 						or unit:HasModifier("modifier_chen_holy_persuasion")
 						or unit:IsDominated()
 					then
 						threat = threat + 1
+						if detail ~= nil then
+							detail[#detail] = detail[#detail] .. ":x2"
+						end
 					end
 				elseif string.find(unit:GetUnitName(), "spiderling") then
 					threat = threat + 0.1

@@ -40,5 +40,20 @@ T.test("dominated reads: a creep an enemy hero controls counts twice near the An
 	-- The unit lists are kept for a frame.
 	Stub.time = Stub.time + 1
 	dominated = true
-	T.eq(Fu.GetEnemiesAroundAncient(GetBot(), 3200), free + 1, "a controlled one counts once more, like an ancient")
+	local counted = {}
+	T.eq(
+		Fu.GetEnemiesAroundAncient(GetBot(), 3200, counted),
+		free + 1,
+		"a controlled one counts once more, like an ancient"
+	)
+	T.eq(#counted, 1, "one unit in the detail: " .. table.concat(counted, ","))
+	T.ok(
+		string.find(counted[1], "creep_goodguys_melee@2500:x2", 1, true) ~= nil,
+		"marked as counted twice: " .. counted[1]
+	)
+	Stub.time = Stub.time + 1
+	dominated = false
+	counted = {}
+	Fu.GetEnemiesAroundAncient(GetBot(), 3200, counted)
+	T.ok(string.find(counted[1], ":x2", 1, true) == nil, "a free creep is not marked: " .. counted[1])
 end)
