@@ -24,7 +24,9 @@
 --   [SHy-GCRUN] t= <side> init stop=<ok:returned> step= restart= lua= jit= mem=<kb> plan=<arms> total=<s> ceiling=<MB>
 --   [SHy-GCRUN] t= <side> arm i=<running number> mode= <its values> secs= mem=<kb>
 --   [SHy-GCRUN] t= <side> hold i= stop=<asked> secs=<game s> real=<s> kb0= kb1= rate=<kb per game s> drops= dropKb=
---               probe=<yes|no: the engine-call probe ran in this tick, so its script time is not a collector cost>
+--               probe=<yes|no: the engine-call probe ran right after the stop, before kb0 was read>
+--   [SHy-GCRUN] t= <side> catch i= stop= secs=<game s since the restart> ticks=<the team's ticks in them, see below>
+--               maxAfter=<game s after the restart of the longest tick>
 --   [SHy-GCRUN] t= <side> probe hero= calls= line=i/n list=<engine call>=<bytes a call>/<length of its answer>,...
 --   [SHy-GCRUN] t= <side> cycle i= mode= first=<yes: the engine had begun it> ticks= steps= ms= longest=<ms of one
 --               step> longestFreed=<kb> longestAt=<step number> second=<ms> over1=<steps of 1 ms and more>
@@ -34,8 +36,12 @@
 --   [SHy-GCRUN] t= <side> arm-end i= mode= secs= frames= kbMin= kbMax= kbEnd= drops=<times memory fell between two of
 --               our readings: a collection we did not run> dropKb= calls=<our collector calls> ms=<their sum>
 --               mean= max= hist=<calls under 0.25/0.5/1/2/4/8/16 ms and above> freedKb= cycles= holds= ceiling=
+--               ticks=<the arm's ticks> held=<those with the collector stopped by a hold>
+-- A ticks= value is <ticks>/<mean ms>/<standard deviation>/<longest>/<of 8 ms and more>/<of 15 ms and more>: the
+-- team's timed script time per tick (every Perf.Wrap call with one DotaTime() value), our collector calls included.
 --   [SHy-GCRUN] t= <side> error ...                                 once; the collector is restarted, the switch is off
 local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
+local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
 
 local R = {}
 R.ARM_SECS = 150
@@ -49,6 +55,8 @@ R.PROBE_CALLS = 200
 R.DROP_KB = 1
 R.BUCKETS = { 0.25, 0.5, 1, 2, 4, 8, 16 }
 R.STEP_CAP = 500000
+-- Game seconds after a hold's restart whose ticks are reported as the catching up.
+R.CATCH_SECS = 30
 
 -- What one engine call allocates: the name, and the call. Read with the collector stopped, so nothing is freed
 -- between the two memory readings. The two projectile lists are left out on purpose: the tracking one leaks in the
@@ -207,8 +215,76 @@ R.PROBES = {
 local state = nil -- nil: not looked yet; false: off; a table while the team's plan runs
 local MODES = {}
 
+local watching = false
+local tickAt, tickMs = nil, 0
+
 function R.Reset()
 	state = nil
+	tickAt, tickMs = nil, 0
+	if watching then
+		watching = false
+		Perf.Watch(nil, nil)
+	end
+end
+
+local function NewBucket()
+	return { n = 0, ms = 0, sq = 0, max = 0, maxAt = 0, over8 = 0, over15 = 0 }
+end
+
+local function Add(bucket, ms, at)
+	bucket.n = bucket.n + 1
+	bucket.ms = bucket.ms + ms
+	bucket.sq = bucket.sq + ms * ms
+	if ms > bucket.max then
+		bucket.max, bucket.maxAt = ms, at
+	end
+	if ms >= 8 then
+		bucket.over8 = bucket.over8 + 1
+	end
+	if ms >= 15 then
+		bucket.over15 = bucket.over15 + 1
+	end
+end
+
+local function BucketText(bucket)
+	local mean = bucket.n > 0 and bucket.ms / bucket.n or 0
+	local variance = bucket.n > 0 and bucket.sq / bucket.n - mean * mean or 0
+	return string.format(
+		"%d/%.2f/%.2f/%.2f/%d/%d",
+		bucket.n,
+		mean,
+		math.sqrt(math.max(variance, 0)),
+		bucket.max,
+		bucket.over8,
+		bucket.over15
+	)
+end
+
+-- Every timed call of the team ends here (Perf.Watch): its time is added to the tick it belongs to, and a finished
+-- tick goes to the arm, to the hold that has the collector stopped and to the catching up after one.
+function R.Timed(seconds)
+	if type(state) ~= "table" then
+		return
+	end
+	local now = DotaTime()
+	if now ~= tickAt then
+		local s = state.s
+		if tickAt ~= nil and s ~= nil then
+			Add(s.all, tickMs, tickAt)
+			if s.hold ~= nil then
+				Add(s.held, tickMs, tickAt)
+			end
+			if s.catch ~= nil then
+				Add(s.catch.bucket, tickMs, tickAt)
+			end
+		end
+		tickAt, tickMs = now, 0
+	end
+	tickMs = tickMs + seconds * 1000
+end
+
+local function After(seconds)
+	R.Timed(seconds)
 end
 
 local function Kb()
@@ -451,6 +527,23 @@ local function Probe()
 	end
 end
 
+-- The ticks since a hold's restart: what handing the collector back cost.
+local function EndCatch(s, now)
+	local c = s.catch
+	if c == nil then
+		return
+	end
+	s.catch = nil
+	Print(
+		"catch i=%d stop=%s secs=%.1f ticks=%s maxAfter=%.1f",
+		state.armNo,
+		tostring(c.stop),
+		now - c.t0,
+		BucketText(c.bucket),
+		c.bucket.maxAt - c.t0
+	)
+end
+
 -- Stop for entry.stop seconds once per period, then hand back to the engine. Memory should rise in a line and no
 -- reading should be lower than the one before it.
 MODES.hold = function(entry, s, now, kb)
@@ -460,9 +553,26 @@ MODES.hold = function(entry, s, now, kb)
 		local phase = (now - state.armStart) % (entry.period or 50)
 		local fresh = s.holdAt == nil or now - s.holdAt > stop + 1
 		if fresh and phase >= R.LEAD and phase < R.LEAD + 1 and now + stop < state.armEnd then
+			EndCatch(s, now)
 			Stop()
+			-- The engine-call probe needs the collector stopped; it runs before kb0 is read, so the rise and the
+			-- catching up are the game's own.
+			local probes = not s.probed
+			if probes then
+				s.probed = true
+				Probe()
+			end
 			s.holdAt = now
-			s.hold = { t0 = now, real0 = RealTime(), kb0 = Kb(), drops0 = s.drops, dropKb0 = s.dropKb }
+			s.hold = {
+				t0 = now,
+				real0 = RealTime(),
+				kb0 = Kb(),
+				drops0 = s.drops,
+				dropKb0 = s.dropKb,
+				probes = probes,
+			}
+		elseif s.catch ~= nil and now - s.catch.t0 >= R.CATCH_SECS then
+			EndCatch(s, now)
 		end
 		return
 	end
@@ -470,7 +580,6 @@ MODES.hold = function(entry, s, now, kb)
 		return
 	end
 	local secs = now - h.t0
-	local probes = not s.probed
 	Print(
 		"hold i=%d stop=%s secs=%.2f real=%.2f kb0=%.0f kb1=%.0f rate=%.0f drops=%d dropKb=%.0f probe=%s",
 		state.armNo,
@@ -482,15 +591,12 @@ MODES.hold = function(entry, s, now, kb)
 		(kb - h.kb0) / secs,
 		s.drops - h.drops0,
 		s.dropKb - h.dropKb0,
-		probes and "yes" or "no"
+		h.probes and "yes" or "no"
 	)
-	if probes then
-		s.probed = true
-		Probe()
-	end
 	Restart()
 	s.hold = nil
 	s.holds = s.holds + 1
+	s.catch = { t0 = now, stop = stop, bucket = NewBucket() }
 end
 
 -- One step(n) a tick. With restop (the default) the collector is stopped again after it, and a new cycle starts
@@ -584,9 +690,10 @@ local function EndArm(now, kb)
 	if entry.mode ~= "stock" then
 		Restart()
 	end
+	EndCatch(s, now)
 	Print(
 		"arm-end i=%d mode=%s %s secs=%.0f frames=%d kbMin=%.0f kbMax=%.0f kbEnd=%.0f drops=%d dropKb=%.0f calls=%d"
-			.. " ms=%.1f mean=%.3f max=%.2f hist=%s freedKb=%.0f cycles=%d holds=%d ceiling=%s",
+			.. " ms=%.1f mean=%.3f max=%.2f hist=%s freedKb=%.0f cycles=%d holds=%d ceiling=%s ticks=%s held=%s",
 		state.armNo,
 		entry.mode,
 		Params(entry),
@@ -605,7 +712,9 @@ local function EndArm(now, kb)
 		s.freedKb,
 		s.cycles,
 		s.holds,
-		s.ceiling and "yes" or "no"
+		s.ceiling and "yes" or "no",
+		BucketText(s.all),
+		BucketText(s.held)
 	)
 end
 
@@ -634,6 +743,8 @@ local function BeginArm(armNo, entry, startsAt, endsAt, kb)
 		holds = 0,
 		ceiling = false,
 		waiting = false,
+		all = NewBucket(),
+		held = NewBucket(),
 	}
 	Print("arm i=%d mode=%s %s secs=%d mem=%.0f", armNo, entry.mode, Params(entry), entry.secs, kb)
 	if entry.mode == "step" or entry.mode == "cycle" then
@@ -658,6 +769,8 @@ local function Body()
 			state = false
 			return
 		end
+		watching = true
+		Perf.Watch(nil, After)
 	end
 	local kb = Kb()
 	local s = state.s
@@ -712,6 +825,10 @@ function R.Tick()
 	local ok, problem = pcall(Body)
 	if not ok then
 		pcall(collectgarbage, "restart")
+		if watching then
+			watching = false
+			pcall(Perf.Watch, nil, nil)
+		end
 		local side = type(state) == "table" and state.side or "?"
 		pcall(print, string.format("[SHy-GCRUN] t=%.0f %s error %s", DotaTime(), side, tostring(problem)))
 		state = false

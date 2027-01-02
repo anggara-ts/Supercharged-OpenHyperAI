@@ -75,12 +75,17 @@ local function with(opts, fn)
 	end
 end
 
--- Game frames for this many seconds: memory grows, then one bot's item think ticks the switch.
+-- Game frames for this many seconds: memory grows, then one bot's item think ticks the switch. With s.timed, two
+-- timed calls of that many seconds end in every frame.
 local function run(s, seconds)
 	for _ = 1, math.floor(seconds * 30 + 0.5) do
 		Stub.time = Stub.time + 1 / 30
 		s.kb = s.kb + s.grow
 		s.Run.Tick()
+		if s.timed then
+			s.Run.Timed(s.timed)
+			s.Run.Timed(s.timed)
+		end
 	end
 end
 
@@ -165,6 +170,10 @@ T.test("gc run: a hold stops for its seconds, reports the rise and probes the en
 		local second = lines(" hold i=1 ")[2]
 		T.ok(has(second, " probe=no"), "the second hold of the arm does not probe again: " .. tostring(second))
 		T.eq(#lines(" probe "), 1)
+		local catch = lines(" catch i=1 ")
+		T.eq(#catch, 1, "the ticks after the first restart are reported when the next hold starts")
+		T.ok(has(catch[1], "catch i=1 stop=2 secs=1"), catch[1])
+		T.ok(has(catch[1], " ticks=0/0.00/0.00/0.00/0/0 maxAfter="), catch[1])
 	end)
 end)
 
@@ -223,6 +232,26 @@ T.test("gc run: a fall of memory between two readings is counted as a collection
 		T.ok(has(ended, " drops=1 dropKb=499 "), ended)
 		T.eq(s.count.restart, 1, "a stock arm does not restart the collector: only the init line did")
 	end)
+end)
+
+T.test("gc run: the team's script time per tick is summed for the arm (#543)", function()
+	local plan = { { mode = "stock", secs = 10 }, { mode = "stock", secs = 10 } }
+	with({ settings = { radiant = plan }, team = TEAM_RADIANT }, function(s)
+		s.timed = 0.002
+		run(s, 5)
+		s.Run.Timed(0.02)
+		run(s, 6)
+		local ended = lines(" radiant arm-end i=1 ")[1] or ""
+		local ticks, _, _, longest, over8, over15 =
+			string.match(ended, " ticks=(%d+)/([%d.]+)/([%d.]+)/([%d.]+)/(%d+)/(%d+) ")
+		T.ok(ticks ~= nil, ended)
+		T.ok(tonumber(ticks) >= 295 and tonumber(ticks) <= 301, "about 300 ticks in 10 s: " .. tostring(ticks))
+		T.eq(longest, "24.00", "two calls of 2 ms and one of 20 ms in one tick")
+		T.eq(over8, "1", "one tick of 8 ms and more")
+		T.eq(over15, "1", "and of 15 ms and more")
+		T.ok(has(ended, " held=0/0.00/0.00/0.00/0/0"), ended)
+	end)
+	T.eq(require(GetScriptDirectory() .. MODULE).Timed(0.002), nil, "with the switch off a timed call is not summed")
 end)
 
 T.test("gc run: a refused call ends the switch before any arm (#543)", function()
