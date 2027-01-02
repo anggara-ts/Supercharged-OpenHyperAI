@@ -87,6 +87,8 @@ Measured on the maintainer's laptop (build bebd18b, Dota client closed):
 
 - **At most three servers at a time** (maintainer, 2026-12-31: "4 headless is too much, next we run max 3"). With four side by
   side, four cores ran at full load and the other eight stayed low ("why only 4 cpu at max util? other 8 low util").
+- **Name a console by its last nine digits, not four.** The ids of two rounds can end alike: on 2027-01-02 a reader
+  that took "the console ending 3601" found two files and left that game out.
 - **The exception: three more on the efficiency cores.** Pinned by CPU affinity, three servers on the performance cores
   and three on the efficiency cores ran together (maintainer approved it as a trial, 2026-12-31). On this laptop the
   masks were `0xC03` (performance) and `0x3FC` (efficiency), set about a minute after each server starts (PowerShell

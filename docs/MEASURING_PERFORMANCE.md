@@ -120,6 +120,21 @@ share of `off`, and `faster=` / `slower=` / `sign=` the same comparison by count
   row (a cache that lives longer than a frame) is not measured fairly this way.
 - **A frame nobody timed.** Only the entry points wrapped by `Perf.Wrap` count.
 
+## A change the harness cannot split: one team per arm
+
+The arms of the harness share one Lua state. A change that acts on the whole state is the same for every arm: a
+setting of the Lua collector, memory that is kept (the leak of `GetIncomingTrackingProjectiles()`), a cache that
+lives longer than a frame. Two builds in two games do not tell it either (7 to 12% apart by themselves).
+
+- Each team has its own Lua state, so one game holds both arms: the changed team and the stock team.
+- Swap the sides for a second run and take the change with the side taken out. Three headless games a run on the
+  performance cores gave the same answer in both runs for every collector setting of 2027-01-02
+  (`docs/TICK_AND_PERFORMANCE.md`, "The Lua collector's settings").
+- Write the pass line and what you expect before the games, and read the far end (the dearest tick in a thousand,
+  the ticks at 15 ms and more) as well as the share at 8 ms: pause 400 passed its line on the share and made the
+  worst ticks worse.
+- The switch is test-only: a line in the exported copy in `vscripts/bots`, not a setting that ships.
+
 ## Where the script time goes: the five-minute lines
 
 Every bot prints its timed script time every 5 game minutes (`bots/lib/systems/perf.lua`), in every build whose
