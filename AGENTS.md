@@ -216,6 +216,16 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
    `vscripts/bots` to the clone; the tool refuses to write through a link, so rename it, e.g. `bots-dev`.)
    Start a Custom Lobby, server **Local Host**, bots set to **Local Dev Script** (Valve
    only offers bot scripts in lobbies, and third-party scripts only load on a Local Host server).
+   - **When the lobby drops Local Dev Script** (since 2027-01-02 the lobby resets both teams' bot scripts to Default
+     Bots: ValveSoftware/Dota2-Gameplay#38854; the console's lobby record shows `bot_radiant: 0` / `bot_dire: 0` and
+     the bots get Valve names instead of `pos1 (Bot)`): launch the client on the map instead, from Steam, with
+     `-applaunch 570 -condebug -console -novid -fill_with_bots +sv_cheats 1 +sv_lan 1 +dota_force_gamemode 1
+     +dota_surrender_on_disconnect 0 +map dota`. The console then shows `Radiant bot scripting using script path
+     ...\vscripts\bots`, but the draft passes with the human alone. The human types `jointeam bad` (or `good`) and
+     `dota_bot_populate` in the console, and our bots join (game 435, 2027-01-02). Limits: the bots join after the
+     draft, so they get random heroes, not the lineup; no lobby bot difficulty (#234); `-netconport` does not open a
+     remote console. This launch writes only `console.log`, which the next launch overwrites and the splitter does
+     not read: copy it to `console.<15-digit id>.log` in the same folder before `after-game.js`.
 2. Launch Dota with `-condebug` so the console is written to `game/dota/console*.log`.
 3. The game prints `[SHy-BUILD]` (exact commit) at the start. After the game, `node tools/after-game.js` splits
    the console (`tools/split-console.js`) and writes the review skeleton (see Reviewing a game).
