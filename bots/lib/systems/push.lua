@@ -2820,14 +2820,24 @@ function Push.HgReadyRead(bot, lane, front)
 	local holdUntil = state ~= nil and state.holdUntil or nil
 	if not ok then
 		if holdUntil == nil or now >= holdUntil then
+			-- Each hero by its own spot, not by index: a filter may drop members from hps / xs / ys (#87's
+			-- Push.HgReadyDropFarHumans compacts them, not units), so only a unit whose spot is still in the read counts.
 			local farWho = {}
-			for i = 1, n do
-				local apart = math.sqrt((xs[i] - cx) ^ 2 + (ys[i] - cy) ^ 2)
-				if apart > PushRules.AEGIS_HG_GROUP then
-					local okBot, isBot = pcall(IsPlayerBot, units[i]:GetPlayerID())
+			for _, unit in ipairs(units) do
+				local loc = unit:GetLocation()
+				local kept = false
+				for i = 1, n do
+					if xs[i] == loc.x and ys[i] == loc.y then
+						kept = true
+						break
+					end
+				end
+				local apart = math.sqrt((loc.x - cx) ^ 2 + (loc.y - cy) ^ 2)
+				if kept and apart > PushRules.AEGIS_HG_GROUP then
+					local okBot, isBot = pcall(IsPlayerBot, unit:GetPlayerID())
 					farWho[#farWho + 1] = string.format(
 						"%s:%s:%.0f",
-						ShortHeroName(units[i]),
+						ShortHeroName(unit),
 						okBot and (isBot and "bot" or "human") or "-",
 						apart
 					)
@@ -10453,36 +10463,41 @@ end
 -- 304). Hits that land (LaneSwitchRules.StayReal, #615): in reach STAY_REAL_AFTER s with no measured loss ends the stay
 -- (act=finish-end why=no-real-damage; no stay at that tower for STAY_END_SECONDS); under the Glyph the bot waits out of
 -- reach (glyph=1). Returns act, extra or nil. The hold's line: tower-no-creep-hold act=finish-here holdFall= arrive=
--- glyph= real5s= checkFall= taken= share=.
+-- glyph= real5s= checkFall= taken= share=. A stay answer (bot._stayHere) lets the tower back-off walk-out yield
+-- (Push.StayDeflectYield); when this function drops a stay it gave within the last STAY_DEFLECT_FRESH s, one line says
+-- why (Push.NoCreepStayStop).
 function Push.NoCreepStayHere(bot, tower, holdFallSecs)
-	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS or not tower:CanBeSeen() then
-		return nil
-	end
 	local now = DotaTime()
+	if holdFallSecs == nil or holdFallSecs > Push.LaneSwitchRules.STAY_FALL_SECONDS then
+		return Push.NoCreepStayStop(bot, tower, now, "hold-fall", holdFallSecs)
+	end
+	if not tower:CanBeSeen() then
+		return Push.NoCreepStayStop(bot, tower, now, "unseen", holdFallSecs)
+	end
 	local ended = bot._stayEnded
 	if ended ~= nil and ended.tower == tower and now < ended.untilAt then
 		return nil
 	end
 	-- Not while this bot's window-end walk home runs (headless game 307 t=1884).
 	if Push.WindowEndWalkOn(bot, now) then
-		return nil
+		return Push.NoCreepStayStop(bot, tower, now, "walk-home", holdFallSecs)
 	end
 	local real5s = Push.TowerRealDamage5s(tower)
 	local speed = bot:GetCurrentMovementSpeed()
 	local arriveSecs = math.max(0, GetUnitToUnitDistance(bot, tower) - TowerReach(bot, tower))
 		/ ((speed ~= nil and speed > 0) and speed or 300)
 	local damageOk, damage = Push.LaneSwitchTowerDamage(bot, tower)
-	if
-		not Push.LaneSwitchRules.StayHere({
-			holdFallSecs = holdFallSecs,
-			damageOk = damageOk,
-			arriveSecs = arriveSecs,
-			hpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
-			real5s = real5s,
-		}) or not Push.StayT4Safe(tower)
-	then
+	local stayOk = Push.LaneSwitchRules.StayHere({
+		holdFallSecs = holdFallSecs,
+		damageOk = damageOk,
+		arriveSecs = arriveSecs,
+		hpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
+		real5s = real5s,
+	})
+	if not stayOk or not Push.StayT4Safe(tower) then
 		bot._stayReach = nil
-		return nil
+		local why = not damageOk and "damage-check" or (not stayOk and "stay-rule" or "t4-unsafe")
+		return Push.NoCreepStayStop(bot, tower, now, why, holdFallSecs, real5s)
 	end
 	-- Hits that land (LaneSwitchRules.StayReal): the time in reach of this tower, the Glyph, the measured loss.
 	local inReach = bot._stayReach
@@ -10500,6 +10515,7 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 	if realAct == "no-real-damage" then
 		bot._stayEnded = { tower = tower, untilAt = now + Push.LaneSwitchRules.STAY_END_SECONDS }
 		bot._stayReach = nil
+		bot._stayHere = nil
 		return "finish-end",
 			string.format(" why=no-real-damage holdFall=%.1f inReach=%.1f real5s=0", holdFallSecs, now - inReach.since)
 	end
@@ -10513,8 +10529,11 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 				TowerReach(bot, tower) + PushRules.STEP_OUT_PAST_REACH
 			)
 		)
+		-- Under the Glyph the stay walks out of reach itself: no back-off yield.
+		bot._stayHere = nil
 	else
 		bot:Action_AttackUnit(tower, true)
+		bot._stayHere = { tower = tower, at = now, towerHp = tower:GetHealth() }
 	end
 	return "finish-here",
 		string.format(
@@ -10527,6 +10546,74 @@ function Push.NoCreepStayHere(bot, tower, holdFallSecs)
 			damage.taken ~= nil and string.format("%.0f", damage.taken) or "-",
 			math.floor((damage.hpShare or 0) * (damage.health or 0))
 		)
+end
+-- Push.NoCreepStayHere drops a stay: when this bot's last finish-here answer on `tower` is at most STAY_DEFLECT_FRESH s
+-- old, one line names why (#327 item 62: game 314 t=2907-2911 three finish-here bots turned to other work with no line
+-- saying what ended the stay). why: hold-fall (the hold's read is over STAY_FALL_SECONDS or gone), unseen, walk-home,
+-- damage-check (this bot fails the tower damage check), stay-rule (LaneSwitchRules.StayHere: the tower not hit yet, or
+-- the bot can't get there before it falls), t4-unsafe. A finish-end line (no real damage) has its own act. Returns nil.
+-- Line: [SHy-PUSH] stay-stop why= tower= towerHp= was= holdFall= real5s= age=.
+function Push.NoCreepStayStop(bot, tower, now, why, holdFallSecs, real5s)
+	local stay = Push.StayFresh(bot, tower, now)
+	bot._stayHere = nil
+	if stay == nil then
+		return nil
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s stay-stop why=%s tower=%s towerHp=%d was=%d holdFall=%s real5s=%s age=%.1f",
+			now,
+			ShortHeroName(bot),
+			why,
+			(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+			tower:GetHealth(),
+			stay.towerHp or -1,
+			holdFallSecs ~= nil and string.format("%.1f", holdFallSecs) or "-",
+			real5s ~= nil and string.format("%.0f", real5s) or "-",
+			now - stay.at
+		)
+	)
+	return nil
+end
+-- This bot's last finish-here answer when it is on `tower` and fresh (LaneSwitchRules.StayDeflectYields), else nil.
+function Push.StayFresh(bot, tower, now)
+	local stay = bot._stayHere
+	if stay == nil then
+		return nil
+	end
+	local s = { stayTower = stay.tower, stayAt = stay.at, tower = tower, now = now }
+	return Push.LaneSwitchRules.StayDeflectYields(s) and stay or nil
+end
+-- The item think asks (ability_item_usage_generic.lua Usage.DeflectStayYield): does this bot's tower back-off
+-- walk-out (no creep of ours to click while `tower` shoots it) yield to its stay on that tower
+-- (LaneSwitchRules.StayDeflectYields, #327 item 62)? The deflect's own escape yields (retreat, channel, under 40% HP)
+-- come first. Line (once per 3 s per bot): [SHy-PUSH] stay-deflect-yield tower= towerHp= was= hp= dist= reach= age=.
+function Push.StayDeflectYield(bot, tower)
+	local now = DotaTime()
+	local stay = Push.StayFresh(bot, tower, now)
+	if stay == nil then
+		return false
+	end
+	if now >= (bot._stayDeflectLogAt or -999) then
+		bot._stayDeflectLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s stay-deflect-yield tower=%s towerHp=%d was=%d hp=%.2f dist=%d reach=%d age=%.1f",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				tower:GetHealth(),
+				stay.towerHp or -1,
+				Fu.GetHP(bot),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				math.floor(TowerReach(bot, tower)),
+				now - stay.at
+			)
+		)
+	end
+	return true
 end
 -- This bot's window-end walk home runs: push.lua's window-end withdraw (bot._windowEndWithdraw, active within the last
 -- second, as FarmMode.WindowEndWalkStarting) or the farm mode's withdraw walk (bot._farmWithdrawUntil).

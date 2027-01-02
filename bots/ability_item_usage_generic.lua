@@ -13887,12 +13887,13 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|switch|stalled|out|timeout phase=start|walk:
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|finish|switch|stay|stalled|out|timeout phase=start|walk:
 -- the walk-out is not
 -- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
 -- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); finish: its
 -- finish hold on a low tower keeps it hitting (Usage.DeflectFinishYield); switch: the team's fresh lane switch at this
--- T3 keeps it hitting (Usage.DeflectSwitchYield); stalled: three
+-- T3 keeps it hitting (Usage.DeflectSwitchYield); stay: its stay on the tower the group is finishing keeps it hitting
+-- (Usage.DeflectStayYield); stalled: three
 -- stalled seconds; out / timeout: it got past the exit distance, or its time ran out. Once per walk-out: the hold is
 -- gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
@@ -13953,6 +13954,11 @@ function Usage.WalkAfterDeflect(force)
 	-- ... and for the team's fresh lane switch at this T3 (Usage.DeflectSwitchYield, headless game 291).
 	if walk.from ~= nil and not walk.waiting and Usage.DeflectSwitchYield(tower) then
 		Usage.EndDeflectWalk("switch", "walk", dist)
+		return false
+	end
+	-- ... and for this bot's stay on that tower (Usage.DeflectStayYield, #327 item 62).
+	if walk.from ~= nil and not walk.waiting and Usage.DeflectStayYield(tower) then
+		Usage.EndDeflectWalk("stay", "walk", dist)
 		return false
 	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
@@ -14643,6 +14649,17 @@ function Usage.DeflectSwitchYield(tower)
 	end
 	return require(GetScriptDirectory() .. "/lib/systems/push").LaneSwitchDeflectYield(bot, tower)
 end
+-- A back-off walk-out (no creep to click) yields to this bot's stay on the tower the group is finishing (push.lua
+-- Push.StayDeflectYield, which prints [SHy-PUSH] stay-deflect-yield): the stay's last answer (act=finish-here, not
+-- under the Glyph) on this tower is at most 1.5 s old (LaneSwitchRules.StayDeflectYields). The stay passed this bot's
+-- tower damage check; it ends after 3 s in reach with no real damage (LaneSwitchRules.StayReal). In the 55 games of
+-- 346-434 with a stay, 133 of 297 finish-here lines were followed within 3 s by the bot's walk-out. True: no walk-out.
+function Usage.DeflectStayYield(tower)
+	if bot._stayHere == nil then
+		return false
+	end
+	return require(GetScriptDirectory() .. "/lib/systems/push").StayDeflectYield(bot, tower)
+end
 function Usage.DeflectFinishYield(tower, from, phase)
 	local hold = bot._finishHold
 	if hold == nil or hold.tower ~= tower then
@@ -15084,6 +15101,11 @@ function Usage.BackOffTower(tower, why)
 	if Usage.DeflectSwitchYield(tower) then
 		return "switch"
 	end
+	-- This bot's stay on the tower the group is finishing (push.lua Push.StayDeflectYield, #327 item 62): no walk-out,
+	-- the stay hits it (walk=stay on the skip line).
+	if Usage.DeflectStayYield(tower) then
+		return "stay"
+	end
 	local now = DotaTime()
 	-- A walk-out on this tower just ended stalled (LaneTowerRules.DeflectWalkGiveUp): the mode acts for
 	-- DEFLECT_STALL_REST before the next one (logged walk=stalled on the skip line).
@@ -15121,7 +15143,7 @@ end
 -- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
 -- At most one line per 3s per bot. A back-off (why=siege-only|no-creep, Usage.BackOffTower) has its own 3s stamp, so a
 -- repeat/failed line does not hide it, and ends in walk=walk (the walk-out started) or the reason it did not
--- (retreat, channel, low-hp, finish, none).
+-- (retreat, channel, low-hp, finish, switch, stay, stalled, none).
 function Usage.LogDeflectSkip(tower, why, creeps, walkWhy)
 	local now = DotaTime()
 	local stampKey = walkWhy ~= nil and "_deaggroBackOffLogAt" or "_deaggroSkipLogAt"

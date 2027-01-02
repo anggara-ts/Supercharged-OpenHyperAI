@@ -287,6 +287,25 @@ function LaneSwitchRules.StayReal(s)
 	return "stay"
 end
 
+-- The tower back-off walk-out (ability_item_usage_generic.lua Usage.BackOffTower: no creep of ours to click while the
+-- tower shoots the bot) yields to this bot's stay on that tower (#327 item 62). In the 55 games of 346-434 with a stay,
+-- 133 of 297 `act=finish-here` lines were followed within 3 s by that bot's `tower-deflect-walk
+-- from=no-creep|siege-only`, and only 44 were printed in reach (past<=0); headless game 359
+-- t=2599-2616: Magnus and Invoker at the Dire mid T3 (2232 HP) walked out on every tower shot, the tower lost 87-137
+-- per 5 s and fell 568 s later. The stay already passed the tower damage check for this bot (StayHere: the maintainer's
+-- "keep the tower damage check for the decision whether to switch lane or back off", as the switch's yield), and
+-- StayReal ends it after 3 s in reach with no real damage. s: stayTower, stayAt (the bot's last finish-here answer),
+-- tower, now. True while that answer is on this tower and at most STAY_DEFLECT_FRESH s old (the item think runs before
+-- the mode's Think, so the answer is the last frame's). A choice, not game data.
+LaneSwitchRules.STAY_DEFLECT_FRESH = 1.5
+function LaneSwitchRules.StayDeflectYields(s)
+	if s.stayTower == nil or s.stayTower ~= s.tower or s.stayAt == nil or s.now == nil then
+		return false
+	end
+	local age = s.now - s.stayAt
+	return age >= 0 and age <= LaneSwitchRules.STAY_DEFLECT_FRESH
+end
+
 -- The lane the high-ground no-creep hold switches to from `current`, or nil and why. lanes: [lane] = { t2Down,
 -- t3Standing, seen, protected, dist (from the held tower) } (LaneSwitchRules.Candidate); avoid: a lane not to go back to
 -- (the fresh team record's from, while the team is on the record's lane: without the old own-creeps gate a bot at the

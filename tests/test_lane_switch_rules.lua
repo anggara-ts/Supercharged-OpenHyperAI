@@ -506,6 +506,18 @@ T.test("lane switch: the stay ends with no real damage after 3 s in reach (headl
 	T.eq(R.StayReal({ glyph = true, inReachSecs = 5, real5s = 0 }), "glyph-wait", "the Glyph: wait it out")
 end)
 
+-- #327 item 62 (headless game 359 t=2599-2616): the tower back-off walk-out yields to a fresh stay on that tower only.
+T.test("lane switch: the back-off walk-out yields to a fresh stay on the same tower (headless game 359)", function()
+	local R = rules()
+	local tower, other = {}, {}
+	T.eq(R.StayDeflectYields({ stayTower = tower, stayAt = 100, tower = tower, now = 100.5 }), true, "fresh")
+	T.eq(R.StayDeflectYields({ stayTower = tower, stayAt = 100, tower = tower, now = 101.5 }), true, "1.5 s old")
+	T.eq(R.StayDeflectYields({ stayTower = tower, stayAt = 100, tower = tower, now = 101.6 }), false, "stale")
+	T.eq(R.StayDeflectYields({ stayTower = tower, stayAt = 100, tower = other, now = 100.5 }), false, "another tower")
+	T.eq(R.StayDeflectYields({ stayTower = nil, stayAt = nil, tower = tower, now = 100 }), false, "no stay")
+	T.eq(R.StayDeflectYields({ stayTower = tower, stayAt = 101, tower = tower, now = 100 }), false, "a future stamp")
+end)
+
 -- Headless game 301 t=3184-3200 (#615's agent): the open-lane lock chose goodguys_tower3_top and the no-creep hold's
 -- act=leave-hg walked the bot off it. The hold leaves #615's live target to the push, and push.lua loads open_lane once.
 T.test("no-creep hold: leaves #615's open-lane target to the push (headless game 301 t=3200)", function()

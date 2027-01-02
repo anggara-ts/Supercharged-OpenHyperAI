@@ -196,3 +196,31 @@ T.test("finish yield: no back-off walk-out while the hold yields, and a running 
 	T.eq(Usage.WalkAfterDeflect(), true, "a hold on another tower: still walking")
 	T.eq(countPrinted("tower-deflect-walk-end why=finish"), 1, "no second end line")
 end)
+
+-- #327 item 62 (headless game 359 t=2599-2616: Magnus and Invoker walked out of the Dire mid T3's reach on each tower
+-- shot while their stay, act=finish-here, had them hit it): the back-off walk-out yields to a fresh stay on that tower.
+T.test(
+	"stay yield: no back-off walk-out while the bot's stay is fresh on that tower, and a running one ends",
+	function()
+		local bot, Usage, tower, orders = walkSetup()
+		local t0 = T.stub.time
+		bot._stayHere = { tower = tower, at = t0 - 0.2, towerHp = 1800 }
+		T.eq(Usage.BackOffTower(tower, "no-creep"), "stay", "the stay yields: no walk-out")
+		T.eq(bot._deaggroWalk, nil, "no walk state, so no mode hold")
+		T.eq(#orders, 0, "no move order")
+		T.eq(countPrinted("stay-deflect-yield tower=goodguys_tower1_top"), 1, "the yield line")
+		T.eq(Usage.BackOffTower(tower, "no-creep"), "stay", "still yields")
+		T.eq(countPrinted("stay-deflect-yield"), 1, "no second line within 3 s")
+		-- A stale stay: the walk-out starts; a fresh stay then ends it.
+		bot._stayHere.at = t0 - 2
+		T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "stale stay: the walk-out starts")
+		T.stub.time = t0 + 0.3
+		bot._stayHere = { tower = tower, at = T.stub.time, towerHp = 1800 }
+		T.eq(Usage.WalkAfterDeflect(), false, "the walk-out ends")
+		T.eq(countPrinted("tower-deflect-walk-end why=stay phase=walk"), 1, "the walk end line")
+		-- A stay on another tower does not stop a walk-out.
+		local other = T.stub.newUnit({ name = "npc_dota_goodguys_tower2_top", team = TEAM_RADIANT, hero = false })
+		bot._stayHere = { tower = other, at = T.stub.time, towerHp = 2000 }
+		T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "another tower: the walk-out starts")
+	end
+)
